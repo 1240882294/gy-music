@@ -79,13 +79,18 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
+      - name: 接受许可并安装 SDK 组件
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
       - name: 构建 APK
         working-directory: clients/android
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: 归档
         run: |
@@ -118,14 +123,19 @@ jobs:
 
       - name: 构建
         working-directory: clients/windows
-        run: tauri build --ci
+        run: tauri build --ci --bundles nsis
 
       - name: 归档
         shell: bash
         run: |
           mkdir -p dist
           VER="${GITHUB_REF_NAME#v}"
-          SETUP=$(ls clients/windows/src-tauri/target/release/bundle/nsis/*.exe | head -1)
+          SETUP=$(ls clients/windows/src-tauri/target/release/bundle/nsis/*.exe 2>/dev/null | head -1)
+          if [ -z "$SETUP" ]; then
+            echo "未找到 NSIS 产物，列出 bundle 目录："
+            ls -R clients/windows/src-tauri/target/release/bundle || true
+            exit 1
+          fi
           cp "$SETUP" "dist/GY-Music_${VER}_x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
