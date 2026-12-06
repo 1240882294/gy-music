@@ -26,11 +26,20 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        val client = OkHttpClient.Builder().build()
-        // 流式接口要鉴权，所以把 token 塞进每个请求头
-        val headers = mapOf("Authorization" to "Bearer ${Store.token}")
+        // 流式接口要鉴权。这里必须每次请求现取 token：
+        // Service 往往在用户登录之前就被 MediaController 拉起，
+        // 若在 onCreate 里把 token 快照进 header，登录后仍然是空的，播放会一直 401。
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val t = Store.token
+                val req = chain.request()
+                chain.proceed(
+                    if (t.isBlank()) req
+                    else req.newBuilder().header("Authorization", "Bearer $t").build(),
+                )
+            }
+            .build()
         val dataSource = OkHttpDataSource.Factory(client)
-            .setDefaultRequestProperties(headers)
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))

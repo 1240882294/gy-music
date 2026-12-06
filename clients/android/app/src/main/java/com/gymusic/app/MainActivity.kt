@@ -43,7 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
@@ -106,6 +109,23 @@ private fun Root(controller: MediaController?) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var showUpdate by remember { mutableStateOf(false) }
+
+    // 把播放器的真实状态和错误接到界面上。
+    // 之前没有任何监听，遇到 401/404 时用户只看到"没声音、进度不动"，无从判断。
+    DisposableEffect(controller) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) {
+                error = "播放失败：${e.errorCodeName}（${e.message ?: "无详情"}）"
+                playing = false
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (current != null) playing = isPlaying
+            }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
 
     LaunchedEffect(loggedIn) {
         if (!loggedIn) return@LaunchedEffect

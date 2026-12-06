@@ -11,7 +11,7 @@ android {
         applicationId = "com.gymusic.app"
         minSdk = 26          // 26+ 才稳定支持 MediaSession 的前台服务与通知样式
         targetSdk = 34
-        versionCode = 2
+        versionCode = 3
         versionName = "0.2.0"
     }
 

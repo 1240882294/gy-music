@@ -158,6 +158,16 @@ class Api {
         )
     }
 
-    /** 流式地址。Media3 的 DataSource 会带 Authorization 头，这里不拼 token。 */
-    fun streamUrl(id: Long): String = "${Store.server.trimEnd('/')}/api/v1/stream/$id"
+    /**
+     * 流式地址。
+     *
+     * 正常情况下靠 PlaybackService 的拦截器带 Authorization 头；
+     * 这里额外拼上 ?token= 作为兜底——有些反向代理会丢掉 Authorization，
+     * 服务端对 /api/v1/stream/ 与 /api/v1/cover/ 两个路径也接受 query token。
+     */
+    fun streamUrl(id: Long): String {
+        val base = Store.server.trimEnd('/')
+        val t = Store.token
+        return if (t.isBlank()) "$base/api/v1/stream/$id" else "$base/api/v1/stream/$id?token=$t"
+    }
 }
