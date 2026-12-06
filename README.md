@@ -35,18 +35,30 @@ gy-music/
 
 ## 快速开始
 
-服务器上只需要 `compose/` 里的三个文件，不用拉源码：
+服务器上一条命令拉下来，改一个变量就能起：
 
 ```bash
-mkdir -p /opt/gymusic && cd /opt/gymusic
-# 把 compose/ 下的 docker-compose.yml、.env.example、install.sh 拷过来
+git clone https://github.com/1240882294/gy-music.git /opt/gymusic
+cd /opt/gymusic/compose
 cp .env.example .env
-vi .env          # 改 PG_PASSWORD / ADMIN_PASSWORD / JWT_SECRET，填 GITHUB_REPO
-mkdir -p music
+vi .env                # 必改：MUSIC_DIR 指向你真实的音乐目录；顺带改三个密码
 docker compose up -d
 ```
 
+镜像直接从 `ghcr.io/1240882294/gy-music-server` 拉，双架构（amd64 / arm64），
+NAS、树莓派、x86 小主机都能用，不需要在本地编译。
+
 后台 `http://<服务器>:8081`，账号是 `.env` 里的 `ADMIN_USER`。
+
+只想拿 compose 文件、不要整个仓库也可以：
+
+```bash
+mkdir -p /opt/gymusic && cd /opt/gymusic
+curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/.env.example
+cp .env.example .env && vi .env
+docker compose up -d
+```
 
 本地改代码时用构建覆盖文件：
 
@@ -65,7 +77,7 @@ docker compose -f compose/docker-compose.yml -f compose/docker-compose.build.yml
 
 ```
 打 tag v0.2.0
-  ├─ CI 构建镜像 → ghcr.io/<owner>/gy-music-server:0.2.0（amd64 + arm64）
+  ├─ CI 构建镜像 → ghcr.io/1240882294/gy-music-server:0.2.0（amd64 + arm64）
   ├─ CI 构建 APK / Windows 安装包
   ├─ CI 生成 latest.json（含每个包的 size 与 sha256）
   └─ 挂到 GitHub Release

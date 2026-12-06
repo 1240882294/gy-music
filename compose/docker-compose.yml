@@ -29,7 +29,7 @@ services:
 
   server:
     <<: *common
-    image: ${IMAGE_PREFIX:-ghcr.io/OWNER}/gy-music-server:${TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/1240882294}/gy-music-server:${TAG:-latest}
     labels:
       # 只让 Watchtower 动我们自己的容器
       com.centurylinklabs.watchtower.enable: "true"
@@ -46,7 +46,7 @@ services:
       GITHUB_REPO: ${GITHUB_REPO:-}
       # 也可以直接指定清单地址（自建镜像站 / 内网 Release 用）
       UPDATE_MANIFEST_URL: ${UPDATE_MANIFEST_URL:-}
-      UPDATE_IMAGE: ${IMAGE_PREFIX:-ghcr.io/OWNER}/gy-music-server:${TAG:-latest}
+      UPDATE_IMAGE: ${IMAGE_PREFIX:-ghcr.io/1240882294}/gy-music-server:${TAG:-latest}
       # 可选：覆盖默认加速源（逗号分隔，记得带结尾斜杠）
       UPDATE_MIRRORS: ${UPDATE_MIRRORS:-}
       # 可选：接 Watchtower 的 HTTP API 实现"后台一键更新"
@@ -71,7 +71,7 @@ services:
 
   admin:
     <<: *common
-    image: ${IMAGE_PREFIX:-ghcr.io/OWNER}/gy-music-admin:${TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/1240882294}/gy-music-admin:${TAG:-latest}
     labels:
       com.centurylinklabs.watchtower.enable: "true"
     ports:

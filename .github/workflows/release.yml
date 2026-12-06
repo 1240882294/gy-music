@@ -175,10 +175,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      # 分批下载：v4 的批量合并下载在 GitHub 侧偶发 "failed after 5 retries"，
+      # 而且会把 buildx 的 dockerbuild 缓存也拉进来，误发到 Release。
+      - name: 拉取安卓包
+        uses: actions/download-artifact@v4
         with:
+          name: android
           path: dist
-          merge-multiple: true
+
+      - name: 拉取桌面包
+        uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+
+      - name: 拉取鸿蒙源码包
+        uses: actions/download-artifact@v4
+        with:
+          name: harmony
+          path: dist
 
       - name: 生成 latest.json
         env:
