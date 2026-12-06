@@ -36,6 +36,8 @@ ghcr.io/1240882294/gy-music-admin:0.2.0
 
 ## 服务器部署（Docker Compose）
 
+> 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
+
 ### 环境要求
 
 | 项 | 要求 |
@@ -91,6 +93,31 @@ docker compose up -d
 ```bash
 docker compose -f compose/docker-compose.yml -f compose/docker-compose.build.yml --env-file compose/.env up -d --build
 ```
+
+### NAS 专用版
+
+NAS 上的三个坑——端口被系统占了、`ghcr.io` 拉不动、对音乐父目录只读挂载导致 `read-only file system`——通用 compose 都没法替你先兜住。所以单独放了一份逐行注释的 [`compose/docker-compose.nas.yml`](compose/docker-compose.nas.yml)：
+
+```bash
+cd /volume1/docker/gymusic
+curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/docker-compose.nas.yml
+curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/.env.nas.example
+mv docker-compose.nas.yml docker-compose.yml
+cp .env.nas.example .env && vi .env     # 改 MUSIC_DIR 和三个密码
+docker compose up -d
+```
+
+与通用版的差异，都是为 NAS 让路：
+
+| 项 | 通用版 | NAS 版 | 为什么 |
+|---|---|---|---|
+| 端口 | `8080` / `8081` | `18080` / `18081` | NAS 的 8080 基本已被占用 |
+| 镜像源 | `ghcr.io` | `ghcr.dockerproxy.net` | 国内直连 ghcr 大概率超时，改 `IMAGE_REGISTRY=ghcr.io` 可切回 |
+| `extra_hosts` | 有 | 无 | 部分 NAS 的 docker 不认 `host-gateway`，会直接启动失败 |
+| 音乐目录 | 单目录 | 主目录 + 两个附加目录，分别挂到 `/music/Library`、`/music/LyraNest`、`/music/SQMusic` | 下载器的目录和主曲库通常不在一起，且不能对父目录做只读挂载 |
+| 数据库 | 命名卷 `pgdata` | 宿主机绝对路径 `${DATA_DIR}` | 方便在文件管理器里直接备份 |
+
+不需要附加目录就把 compose 里对应那两行挂载删掉，或者让 `.env` 里留空（会挂一个空目录，扫描自动跳过）。
 
 ### 配置项
 
@@ -310,10 +337,10 @@ gy-music/
 │  ├─ android/             Kotlin + Compose + Media3
 │  ├─ harmony/             ArkTS + AVPlayer + AVSession
 │  └─ windows/             Tauri v2（Rust 壳 + 同一套 UI）
-├─ compose/                docker compose、install.sh、.env.example
+├─ compose/                docker compose（通用版 / NAS 版）、install.sh、.env 模板
 ├─ deploy/                 多架构构建、清单生成、测速、SQMusic 模拟端
 ├─ .github/workflows/      打 tag 自动出镜像 + 安装包 + Release
-└─ docs/                   UI 规范、更新机制说明
+└─ docs/                   安装指导、UI 规范、更新机制说明
 ```
 
 各端构建方式：

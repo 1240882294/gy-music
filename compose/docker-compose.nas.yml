@@ -1,0 +1,130 @@
+# =============================================================================
+#  GY Music · NAS（群晖 / 绿联 UGOS / 威联通 / Unraid）部署版
+# -----------------------------------------------------------------------------
+#  放置位置：/volume1/docker/gymusic/docker-compose.yml
+#  配套文件：同目录下的 .env（从 .env.nas.example 复制改名）
+#
+#  启动：docker compose up -d
+#  查看：docker compose ps
+#  日志：docker compose logs -f server
+#  停止：docker compose down          （数据保留在 ./pgdata）
+#  升级：docker compose pull && docker compose up -d
+#
+#  与通用版 compose/docker-compose.yml 的差异，都是为了适配 NAS 环境：
+#    1. 端口默认 18080 / 18081 —— NAS 上 8080 基本都被系统或别的容器占了
+#    2. 镜像默认走 ghcr.dockerproxy.net —— 国内 NAS 直连 ghcr.io 多半超时
+#    3. 去掉 extra_hosts —— 部分 NAS 的 docker 版本不认 host-gateway，会直接报错
+#    4. 音乐目录改为「一个主目录 + 若干附加目录」分别挂载
+#       —— 下载器的目录和主曲库通常不在一起，不能对父目录做只读挂载
+#    5. 数据库文件用绝对路径落盘，方便在文件管理器里备份
+# =============================================================================
+
+name: gymusic
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL：唯一的数据存储，只有它需要持久化
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine          # 固定大版本，别写 latest，避免某天升到 17 读不了旧数据
+    restart: unless-stopped            # NAS 重启后自动拉起；手动 stop 的不会被拉起
+    networks: [gymusic]
+    environment:
+      POSTGRES_DB: gymusic             # 库名，服务端连接串里必须一致
+      POSTGRES_USER: gymusic           # 用户名，同上
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?请在 .env 中设置 PG_PASSWORD}   # 只在本容器网络内使用
+      TZ: ${TZ:-Asia/Shanghai}         # 时区，影响每日推荐的时间分桶
+    volumes:
+      # 数据库落在宿主机磁盘上，而不是匿名卷：
+      # 好处是备份 = 复制这个目录；坏处是删目录就等于删库，操作时看清楚
+      - ${DATA_DIR:-./pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      # 必须等到真的能接受连接，server 才会启动（见文件末尾 depends_on）
+      test: ["CMD-SHELL", "pg_isready -U gymusic -d gymusic"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # 不映射端口：数据库不需要从宿主机访问，暴露出去只会多一个被扫的风险
+
+  # ---------------------------------------------------------------------------
+  # 服务端：曲库扫描 / 鉴权 / 流式播放 / 版本更新
+  # ---------------------------------------------------------------------------
+  server:
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.2.0}
+    restart: unless-stopped
+    networks: [gymusic]
+    environment:
+      PORT: "8080"                     # 容器内端口，和下面的 ports 映射对应
+      # 连接串里的主机名 postgres 就是上面的服务名，由 compose 内网 DNS 解析
+      DATABASE_URL: postgres://gymusic:${PG_PASSWORD}@postgres:5432/gymusic?sslmode=disable
+      MUSIC_DIR: /music                # 容器内曲库根目录，和下面挂载点对应
+
+      # ---- 管理员账号 ----
+      # 只在「数据库里还没有任何用户」时生效，用于创建第一个管理员。
+      # 之后要改密码请在管理后台改；改这里的值重启不会覆盖已有账号。
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD}
+
+      # ---- 登录态签名密钥 ----
+      # 至少 32 位随机串。换掉它 = 所有客户端立即掉登录，需要重新登录。
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+
+      TZ: ${TZ:-Asia/Shanghai}
+
+      # ---- 版本与自动更新 ----
+      # 服务端定期拉这个仓库的 latest.json，用来判断有没有新版本
+      GITHUB_REPO: ${GITHUB_REPO:-1240882294/gy-music}
+      # 更新时去拉哪个镜像。开了自动更新（watchtower）就是靠这个地址
+      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.2.0}
+      # 可选：覆盖客户端下载安装包时用的加速源，逗号分隔，结尾斜杠别丢
+      UPDATE_MIRRORS: ${UPDATE_MIRRORS:-}
+
+    volumes:
+      # ===== 音乐目录 =====
+      # 全部以 :ro 只读挂载。服务只读不写，删歌请用 NAS 的文件管理器，
+      # 这样可以彻底杜绝「容器把整库删掉」这类事故。
+      #
+      # 关键点：每个目录单独挂到 /music 下的一个子目录，
+      # 不要对它们的父目录整体挂载 —— 父目录一旦是只读，
+      # 容器里任何 mkdir 都会报 "read-only file system"。
+      - ${MUSIC_DIR:?请在 .env 中设置 MUSIC_DIR}:/music/Library:ro
+      # 附加目录（下载器产物等）。不需要就整行删掉；
+      # 保留默认值时挂的是一个空目录，扫描会跳过，不影响启动。
+      - ${MUSIC_DIR_2:-./.empty}:/music/LyraNest:ro
+      - ${MUSIC_DIR_3:-./.empty}:/music/SQMusic:ro
+
+    ports:
+      # 左边是 NAS 宿主机端口（客户端要连的就是它），右边是容器内端口，别改右边。
+      # 18080 是避开 NAS 上被占用的 8080；你如果确认 8080 空着，可以改成 8080:8080
+      - "${API_PORT:-18080}:8080"
+
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 20s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
+
+    depends_on:
+      postgres:
+        # 等数据库健康再启动，否则首次启动会连不上库然后退出重启，来回好几次
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # 管理后台：静态页面，只负责改配置，不放业务逻辑
+  # ---------------------------------------------------------------------------
+  admin:
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-0.2.0}
+    restart: unless-stopped
+    networks: [gymusic]
+    ports:
+      # 后台只需要你自己访问。想更安全就把左边改成 127.0.0.1:18081:80，
+      # 然后通过 SSH 隧道访问，不给局域网其他人看到入口。
+      - "${ADMIN_PORT:-18081}:80"
+    depends_on:
+      - server
+
+networks:
+  # 三个容器共用一条内部网络，互相用服务名访问，对外只暴露上面映射的端口
+  gymusic:
+    driver: bridge

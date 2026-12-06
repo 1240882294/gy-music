@@ -17,3 +17,6 @@ deploy-out/
 .gh_token
 .device_code
 .user_code
+
+# NAS compose 在附加目录留空时用的占位挂载点
+.empty/
