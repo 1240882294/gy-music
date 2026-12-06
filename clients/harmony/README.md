@@ -1,6 +1,26 @@
 # GY Music · HarmonyOS 客户端
 
-## 为什么仓库里只给源码，不给签好的 HAP
+## 直接取未签名 HAP
+
+Releases 里已经放了编译好的 `GY-Music_0.2.0_harmony_unsigned.hap`，不需要装 DevEco：
+
+| 项 | 值 |
+|---|---|
+| bundleName | `com.gymusic.app` |
+| versionName / versionCode | `0.2.0` / `2` |
+| targetAPIVersion | 12 |
+| deviceTypes | `phone`、`tablet`、`2in1` |
+| 编译 SDK | OpenHarmony 5.0.0.71（API 12），`compileSdkType: OpenHarmony` |
+
+用你自己的签名工具签完之后：
+
+```bash
+hdc install gy-music-signed.hap
+```
+
+HAP 的签名链绑定了证书、私钥和设备 UDID，只有你自己的账号能签出你手机认可的包，所以仓库不发已签名的成品。
+
+## 为什么不能代签
 
 HAP 和 Android 的 APK 不一样，**真机安装时校验签名链**：
 
@@ -55,6 +75,26 @@ P12_PASS=你的私钥密码 ./sign-hap.sh entry-default-unsigned.hap gy-music-si
 ```
 
 找不到 `hap-sign-tool.jar` 时用 `HAP_SIGN_TOOL=/绝对路径/hap-sign-tool.jar` 指定。
+
+## 复现这个未签名包
+
+发布用的 HAP 是在 Linux 上用 OpenHarmony 5.0.0.71（API 12）命令行构建的，不依赖 DevEco：
+
+```bash
+export DEVECO_SDK_HOME=/opt/ohos-sdk/linux      # 解压后的 SDK 根目录
+npm i @ohos/hvigor@5.8.9 @ohos/hvigor-ohos-plugin@5.8.9 --registry=https://repo.harmonyos.com/npm/
+
+# 去掉签名配置，产物就是未签名的
+node node_modules/@ohos/hvigor/bin/hvigor.js \
+  --mode module -p product=default -p buildMode=release assembleHap
+
+# 输出：entry/build/default/outputs/default/entry-default-unsigned.hap
+```
+
+两处容易踩的坑：
+
+- `hvigor/hvigor-config.json5` 需要有 `"modelVersion": "5.0.0"`，且不能带 `hvigorVersion` 字段（新版 schema 已移除）。
+- OpenHarmony SDK 要按 `sdk/{apiVersion}/ets` 的层级放，组件目录在根下会被判为 "SDK management mode has changed"。
 
 ## 工程结构
 

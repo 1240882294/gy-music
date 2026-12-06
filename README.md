@@ -14,7 +14,8 @@
 |---|---|---|---|
 | Android | [`gy-music-0.2.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/gy-music-0.2.0.apk) | 12.6 MB | 直接安装，支持覆盖升级 |
 | Windows | [`GY-Music_0.2.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/GY-Music_0.2.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-harmony-src-0.2.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/gy-music-harmony-src-0.2.0.zip) | 60 KB | 源码包，需自行签名后侧载 |
+| HarmonyOS | [`GY-Music_0.2.0_harmony_unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/GY-Music_0.2.0_harmony_unsigned.hap) | 126 KB | **未签名 HAP**，用你自己的签名工具签完即可侧载 |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.2.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/gy-music-harmony-src-0.2.0.zip) | 64 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
 | 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
 
@@ -28,7 +29,8 @@ ghcr.io/1240882294/gy-music-admin:0.2.0
 **关于签名**：
 
 - APK 使用仓库内固定的调试证书 `clients/android/keystore/debug.keystore`，好处是每个版本签名一致、可以直接覆盖安装；要上架应用商店需换成你自己的 keystore。
-- 鸿蒙 HAP 无法由他人代签。华为的安装校验是**证书 + 私钥 + 绑定设备 UDID 的调试 Profile** 三者成套，`.p7b` 由你的华为账号在 AGC 签发。所以这里只发源码，签名在你本机做，三分钟即可，步骤见 [鸿蒙安装](#harmonyos)。
+- 鸿蒙发的是**未签名 HAP**，不代签。签名链是「证书 + 私钥 + 绑定设备 UDID 的调试 Profile」，`.p7b` 由你的华为账号在 AGC 签发，只有你本机能生成。你用自己的签名工具签一次即可安装。
+- 这个 HAP 用 OpenHarmony 5.0.0（API 12）SDK 编译，包内 `compileSdkType` 为 `OpenHarmony`、`targetAPIVersion` 为 12。如果你的签名工具要求 HarmonyOS SDK 标识，用附带的源码包在 DevEco 里重新构建再签。
 
 ---
 
@@ -204,10 +206,28 @@ docker compose --profile auto-update up -d
 
 ### HarmonyOS
 
-HAP 必须用你自己的开发者证书签名，所以先下源码包：
+已提供构建好的**未签名 HAP**，直接用你自己的签名工具签，不用装 DevEco：
+
+| 项 | 值 |
+|---|---|
+| 文件 | `GY-Music_0.2.0_harmony_unsigned.hap`（126 KB） |
+| bundleName | `com.gymusic.app` |
+| versionName / versionCode | `0.2.0` / `2` |
+| targetAPIVersion | 12（HarmonyOS NEXT / API 12 及以上） |
+| deviceTypes | `phone`、`tablet`、`2in1` |
+
+签名后安装：
 
 ```bash
-# 解压后是一个完整的 DevEco 工程
+# 用你手机上的签名工具签完后，回到电脑执行
+hdc install gy-music-signed.hap
+```
+
+签名材料只有你账号里有，别人签的包你手机不认，所以这一步只能你自己做。
+
+想用 DevEco 的自动签名（它会替你申请证书和 profile）：
+
+```bash
 unzip gy-music-harmony-src-0.2.0.zip -d gy-music-harmony
 ```
 
@@ -216,14 +236,12 @@ unzip gy-music-harmony-src-0.2.0.zip -d gy-music-harmony
 3. **Build → Build Hap(s)**，产物在 `entry/build/default/outputs/default/entry-default-signed.hap`
 4. 手机开「开发者模式 + USB 调试」，连上电脑后 DevEco 右上角直接 Run，或命令行 `hdc install entry-default-signed.hap`
 
-第 2 步登录后 DevEco 会自动申请证书、生成 `.p12` 和 `.p7b`，不用去 AGC 填表。
-
-如果你的证书已经申请好了，也可以用工程里的脚本手动签：
+已经有证书的话，也可以用工程里的脚本离线签：
 
 ```bash
 cd gy-music-harmony
 mkdir -p signing && cp 你的证书/* signing/     # release.p12 / release.p7b / release.cer
-P12_PASS=私钥密码 ./sign-hap.sh entry-default-unsigned.hap gy-music-signed.hap
+P12_PASS=私钥密码 ./sign-hap.sh GY-Music_0.2.0_harmony_unsigned.hap gy-music-signed.hap
 ```
 
 系统要求 HarmonyOS NEXT（API 12）及以上。播放用 `AVPlayer` + `AVSession`，同样支持后台与锁屏控制。
