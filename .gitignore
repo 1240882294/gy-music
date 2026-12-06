@@ -10,3 +10,5 @@ build/
 *.msi
 node_modules/
 target/
+
+deploy-out/
