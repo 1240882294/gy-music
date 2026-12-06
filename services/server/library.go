@@ -182,7 +182,8 @@ func (s *Scanner) Run(ctx context.Context) (int, error) {
 	count := len(unchanged)
 	for r := range results {
 		if ctx.Err() != nil {
-			break
+			// 取消后也要把 channel 读空，否则生产端会永久阻塞在发送上。
+			continue
 		}
 		if err := s.upsert(ctx, r.item, r.meta); err != nil {
 			log.Printf("scan upsert %s: %v", r.item.rel, err)
