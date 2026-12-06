@@ -1,0 +1,163 @@
+package com.gymusic.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * GY Music 客户端 API。
+ *
+ * 选路策略与服务端、桌面端一致：
+ *   并发探测所有候选地址的 /healthz → 取最快 → 缓存 → 连续失败再重探。
+ */
+class Api {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val fastHttp = http.newBuilder()
+        .callTimeout(1200, TimeUnit.MILLISECONDS)
+        .build()
+
+    // ---------------------------------------------------------------- 选路
+
+    /** 探测单条链路，返回毫秒；不可达返回 null。 */
+    suspend fun probe(base: String): Long? = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val req = Request.Builder().url(base.trimEnd('/') + "/healthz").get().build()
+        try {
+            fastHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) System.currentTimeMillis() - start else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 并发探测，取最快。串行会在慢链路上卡好几秒，用户感知成"App 打不开"。 */
+    suspend fun pickServer(candidates: List<String>): Pair<String, Long>? = coroutineScope {
+        val jobs = candidates.distinct().filter { it.isNotBlank() }.map { c ->
+            async { probe(c)?.let { c.trimEnd('/') to it } }
+        }
+        jobs.mapNotNull { it.await() }.minByOrNull { it.second }
+    }
+
+    /** 解析服务器地址：优先用上一次成功的，失败再重新探测。 */
+    suspend fun resolveServer(force: Boolean = false): String {
+        if (!force && Store.server.isNotBlank()) return Store.server
+        val list = Store.candidates.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        if (list.isEmpty()) return ""
+        val hit = pickServer(list) ?: return ""
+        Store.server = hit.first
+        return hit.first
+    }
+
+    // ---------------------------------------------------------------- 请求
+
+    private fun request(
+        path: String,
+        method: String = "GET",
+        body: JSONObject? = null,
+        auth: Boolean = true,
+        base: String = Store.server,
+    ): String {
+        if (base.isBlank()) throw IllegalStateException("还没有配置服务器地址")
+        val r = Request.Builder().url(base.trimEnd('/') + path)
+        if (auth) {
+            if (Store.token.isBlank()) throw IllegalStateException("未登录")
+            r.header("Authorization", "Bearer ${Store.token}")
+        }
+        when (method) {
+            "GET" -> r.get()
+            else -> r.method(method, (body?.toString() ?: "{}").toRequestBody("application/json".toMediaType()))
+        }
+        http.newCall(r.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(text).optString("message") }.getOrDefault("HTTP ${resp.code}")
+                throw RuntimeException(msg.ifBlank { "HTTP ${resp.code}" })
+            }
+            return text
+        }
+    }
+
+    suspend fun login(username: String, password: String): JSONObject = withContext(Dispatchers.IO) {
+        val base = resolveServer(force = true).ifBlank { Store.server }
+        val body = JSONObject().put("username", username).put("password", password)
+        val text = request("/api/v1/auth/login", "POST", body, auth = false, base = base)
+        val o = JSONObject(text)
+        Store.token = o.optString("token")
+        Store.user = o.optString("user")
+        Store.displayName = o.optString("displayName")
+        Store.role = o.optString("role", "user")
+        o
+    }
+
+    suspend fun tracks(limit: Int = 100): List<Track> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/library/tracks?limit=$limit")
+        val arr = JSONObject(text).optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                add(
+                    Track(
+                        id = t.optLong("id"),
+                        title = t.optString("title", "未知曲目"),
+                        artist = t.optString("artist", "未知歌手"),
+                        album = t.optString("album", ""),
+                        format = t.optString("format", ""),
+                        duration = t.optInt("duration", 0),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun checkUpdate(): UpdateInfo = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/system/update/check")
+        val o = JSONObject(text)
+        val assets = mutableListOf<UpdateAsset>()
+        o.optJSONArray("assets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.getJSONObject(i)
+                assets.add(
+                    UpdateAsset(
+                        platform = a.optString("platform"),
+                        arch = a.optString("arch"),
+                        name = a.optString("name"),
+                        url = a.optString("url"),
+                        size = a.optLong("size"),
+                        sha256 = a.optString("sha256"),
+                    ),
+                )
+            }
+        }
+        val sources = mutableListOf<String>()
+        o.optJSONArray("sources")?.let { arr ->
+            for (i in 0 until arr.length()) sources.add(arr.getString(i))
+        }
+        Store.lastCheckAt = System.currentTimeMillis()
+        UpdateInfo(
+            current = o.optString("current"),
+            latest = o.optString("latest"),
+            hasUpdate = o.optBoolean("hasUpdate"),
+            mandatory = o.optBoolean("mandatory"),
+            notes = o.optString("notes"),
+            assets = assets,
+            sources = sources,
+            error = o.optString("error"),
+        )
+    }
+
+    /** 流式地址。Media3 的 DataSource 会带 Authorization 头，这里不拼 token。 */
+    fun streamUrl(id: Long): String = "${Store.server.trimEnd('/')}/api/v1/stream/$id"
+}

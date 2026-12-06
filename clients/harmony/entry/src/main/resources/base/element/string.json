@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "app_name", "value": "GY Music" },
+    { "name": "EntryAbility_desc", "value": "GY Music 自托管音乐客户端" },
+    { "name": "EntryAbility_label", "value": "GY Music" }
+  ]
+}

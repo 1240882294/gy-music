@@ -1,0 +1,9 @@
+{
+  "color": [
+    { "name": "background", "value": "#07070A" },
+    { "name": "surface", "value": "#121218" },
+    { "name": "primary", "value": "#A78BFA" },
+    { "name": "text", "value": "#ECECF1" },
+    { "name": "dim", "value": "#8B8B98" }
+  ]
+}

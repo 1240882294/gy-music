@@ -1,0 +1,48 @@
+name: ci
+
+# 日常提交只做"能不能编译"，不产出发布物。
+# 镜像和安装包只在打 tag 时构建（见 release.yml），避免每次 push 都跑 QEMU 交叉构建。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+          cache-dependency-path: services/server/go.sum
+      - name: 编译
+        working-directory: services/server
+        run: |
+          go vet ./...
+          go build -o /tmp/server .
+      - name: 冒烟（不带数据库，只验证二进制可执行）
+        run: /tmp/server --help || true
+
+  admin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: 语法检查
+        run: |
+          node --check clients/admin/app.js
+          node --check clients/ui/app.js
+          node --check clients/ui/api.js
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验 compose 文件
+        run: |
+          cp compose/.env.example compose/.env
+          docker compose -f compose/docker-compose.yml --env-file compose/.env config -q

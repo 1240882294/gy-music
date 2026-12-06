@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GY Music · 管理后台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 登录 -->
+<div id="login" class="login-wrap hidden">
+  <form class="login-card" onsubmit="return App.login(event)">
+    <div class="logo"><span>♪</span></div>
+    <h1>GY Music</h1>
+    <p class="muted">自托管音乐服务 · 管理后台</p>
+    <label>用户名<input id="lg-user" value="admin" autocomplete="username"></label>
+    <label>密码<input id="lg-pass" type="password" value="admin" autocomplete="current-password"></label>
+    <button class="btn primary block" type="submit">登录</button>
+    <p id="lg-err" class="err"></p>
+  </form>
+</div>
+
+<!-- 主界面 -->
+<div id="app" class="layout hidden">
+  <aside class="sidebar">
+    <div class="brand"><span class="dot"></span> GY Music</div>
+    <nav>
+      <a class="nav-item active" data-page="overview">概览</a>
+      <a class="nav-item" data-page="library">曲库</a>
+      <a class="nav-item" data-page="plugins">插件与音源</a>
+      <a class="nav-item" data-page="users">用户</a>
+      <a class="nav-item" data-page="downloads">下载任务</a>
+      <a class="nav-item" data-page="settings">设置</a>
+      <a class="nav-item" data-page="update">版本与更新</a>
+    </nav>
+    <div class="side-foot">
+      <span id="ver">v0.1.0</span>
+      <a onclick="App.logout()">退出</a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- 概览 -->
+    <section class="page" id="page-overview">
+      <header class="page-head">
+        <div><h2>概览</h2><p class="muted">服务状态与曲库统计</p></div>
+        <button class="btn ghost" onclick="App.scan()">重新扫描</button>
+      </header>
+      <div class="stats" id="stats"></div>
+      <div class="card">
+        <h3>接入状态</h3>
+        <div id="plugin-status" class="rows"></div>
+      </div>
+    </section>
+
+    <!-- 曲库 -->
+    <section class="page hidden" id="page-library">
+      <header class="page-head">
+        <div><h2>曲库</h2><p class="muted">来自本地目录的扫描结果</p></div>
+        <div class="row-gap">
+          <input id="lib-q" class="input" placeholder="搜索歌名 / 歌手 / 专辑" oninput="App.loadTracks()">
+          <button class="btn ghost" onclick="App.scan()">扫描</button>
+        </div>
+      </header>
+      <div class="card">
+        <table class="tbl">
+          <thead><tr><th>#</th><th>标题</th><th>歌手</th><th>专辑</th><th>格式</th><th>大小</th></tr></thead>
+          <tbody id="track-rows"><tr><td colspan="6" class="muted center">暂无曲目，点击"扫描"</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 插件 -->
+    <section class="page hidden" id="page-plugins">
+      <header class="page-head">
+        <div><h2>插件与音源</h2><p class="muted">外部下载器以 API 方式接入，不共享数据库</p></div>
+      </header>
+      <div class="plugin-grid" id="plugin-grid"></div>
+      <div class="card tip">
+        <h3>怎么接 SQMusic</h3>
+        <ol class="muted">
+          <li>SQMusic 单独用 docker 跑，暴露后端端口（例如 <code>8096</code>）。</li>
+          <li>这里填 <b>后端 API 地址</b>，不是 Web 页面地址。</li>
+          <li>填账号密码后点"测试连接"，成功即表示 token 获取正常。</li>
+          <li>它下载的文件会落到你挂载的同一个音乐目录，本服务扫一下就能播。</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 下载 -->
+    <section class="page hidden" id="page-downloads">
+      <header class="page-head">
+        <div><h2>下载任务</h2><p class="muted">数据来自 SQMusic 的 task/list</p></div>
+        <button class="btn ghost" onclick="App.loadDownloads()">刷新</button>
+      </header>
+      <div class="card"><pre id="dl-raw" class="raw muted">点击刷新加载</pre></div>
+    </section>
+
+    <!-- 用户 -->
+    <section class="page hidden" id="page-users">
+      <header class="page-head">
+        <div><h2>用户</h2><p class="muted">谁可以登录这个服务，以及他们的权限</p></div>
+        <button class="btn primary" onclick="App.openUserModal()">新建用户</button>
+      </header>
+      <div class="card">
+        <table class="tbl">
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th><th style="width:150px"></th></tr></thead>
+          <tbody id="user-rows"><tr><td colspan="5" class="muted center">加载中…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="card tip">
+        <h3>角色说明</h3>
+        <ol class="muted">
+          <li><b>管理员</b>：可以管理插件、扫描曲库、管理其他用户。</li>
+          <li><b>普通用户</b>：只能听歌、看推荐，不能改配置。</li>
+          <li>系统始终保留至少一个管理员，最后一个管理员无法被降级或删除。</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 版本与更新 -->
+    <section class="page hidden" id="page-update">
+      <header class="page-head">
+        <div><h2>版本与更新</h2><p class="muted">服务端镜像与三端客户端的版本分发</p></div>
+        <button class="btn ghost" onclick="App.checkUpdate(true)">检查更新</button>
+      </header>
+
+      <div class="card">
+        <div class="ver-head">
+          <div>
+            <div class="ver-label">当前服务端版本</div>
+            <div class="ver-now" id="ver-current">—</div>
+          </div>
+          <div id="ver-badge"></div>
+        </div>
+        <div class="rows" id="ver-meta"></div>
+        <div id="ver-actions" class="row-gap" style="margin-top:16px"></div>
+      </div>
+
+      <div class="card">
+        <h3>客户端安装包</h3>
+        <p class="muted small">由 GitHub Actions 在打 tag 时自动构建，客户端内置同一个地址做检查与下载。</p>
+        <table class="tbl">
+          <thead><tr><th>平台</th><th>架构</th><th>文件</th><th>大小</th><th class="right">操作</th></tr></thead>
+          <tbody id="ver-assets"><tr><td colspan="5" class="muted center">尚未获取版本清单</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card tip">
+        <h3>更新是怎么走的</h3>
+        <ol class="muted">
+          <li>打 tag <code>v0.2.0</code> → CI 构建镜像推 ghcr、构建三端安装包、生成 <code>latest.json</code> 挂到 Release。</li>
+          <li>服务端每 5 分钟拉一次 <code>latest.json</code>（有缓存），管理后台和客户端都问它。</li>
+          <li>启用 Watchtower 时，这里点"立即更新"会触发它 <code>pull</code> + 重建容器；没启用则给出命令。</li>
+          <li>客户端下载走"多源竞速 + 分片并发 + 断点续传 + SHA256 校验"，实测比单连接快 4 倍。</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="page hidden" id="page-settings">
+      <header class="page-head"><div><h2>设置</h2><p class="muted">运行参数（只读，改环境变量后重启）</p></div></header>
+      <div class="card"><div id="sys-info" class="rows"></div></div>
+
+      <div class="card">
+        <h3>网络</h3>
+        <label class="field" style="margin-bottom:10px">
+          <span>公网访问地址</span>
+          <input id="net-public" class="input" placeholder="https://music.example.com">
+        </label>
+        <label class="field" style="margin-bottom:10px">
+          <span>内网访问地址（逗号分隔，留空则由服务端自动探测）</span>
+          <input id="net-lan" class="input" placeholder="http://192.168.1.20:8080">
+        </label>
+        <div class="row-gap">
+          <button class="btn ghost" onclick="App.saveNetwork()">保存地址</button>
+          <span id="net-hint" class="muted small"></span>
+        </div>
+        <div id="net-info" class="rows" style="margin-top:14px"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 插件配置弹窗 -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-icon">⚙</div>
+      <div>
+        <h3>配置 SQMusic 插件</h3>
+        <p class="muted small">请填写 SQMusic <b>后端 API 地址</b>，而不是 Web 页面地址。</p>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <label class="field">
+        <span>显示名称</span>
+        <input id="pl-name" class="input" placeholder="SQMusic">
+      </label>
+
+      <label class="field">
+        <span>后端 API 地址</span>
+        <input id="pl-url" class="input" placeholder="http://192.168.0.2:8096">
+      </label>
+
+      <div class="field">
+        <span>登录账号（可选，用于 VIP 音源）</span>
+        <div class="two">
+          <input id="pl-user" class="input" placeholder="admin">
+          <input id="pl-pass" class="input" type="password" placeholder="密码">
+        </div>
+      </div>
+
+      <div class="field">
+        <span>启用音源</span>
+        <div class="sources" id="pl-sources"></div>
+      </div>
+
+    </div>
+
+    <div id="pl-result" class="test-result hidden"></div>
+
+    <div class="modal-foot">
+      <button class="btn text" onclick="App.closeModal()">取消</button>
+      <div class="row-gap">
+        <button class="btn ghost" id="btn-test-all" onclick="App.testPlugin()">测试连接</button>
+        <button class="btn primary" onclick="App.savePlugin()">保存配置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 用户弹窗 -->
+<div id="user-modal" class="modal hidden">
+  <div class="modal-card" style="max-width:440px">
+    <div class="modal-head">
+      <div class="modal-icon" style="background:linear-gradient(135deg,#8b7cf6,#6d5ef0)">☺</div>
+      <div>
+        <h3 id="user-modal-title">新建用户</h3>
+        <p class="muted small">密码至少 6 位，创建后可通过"重置密码"修改。</p>
+      </div>
+    </div>
+    <div class="modal-body">
+      <label class="field"><span>用户名</span><input id="u-name" class="input" placeholder="例如 alice"></label>
+      <label class="field"><span>显示名</span><input id="u-display" class="input" placeholder="可选"></label>
+      <label class="field"><span id="u-pass-label">密码</span><input id="u-pass" class="input" type="password" placeholder="至少 6 位"></label>
+      <label class="field"><span>角色</span>
+        <select id="u-role" class="input">
+          <option value="user">普通用户</option>
+          <option value="admin">管理员</option>
+        </select>
+      </label>
+      <div id="u-result" class="test-result hidden"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn text" onclick="App.closeUserModal()">取消</button>
+      <button class="btn primary" onclick="App.saveUser()">保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

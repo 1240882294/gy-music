@@ -1,0 +1,341 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+var (
+	version   = "0.1.0"
+	buildTime = "dev"
+)
+
+//go:embed migrations/*.sql
+var migrationFS embed.FS
+
+type Config struct {
+	Port        string
+	DatabaseURL string
+	MusicDir    string
+	AdminUser   string
+	AdminPass   string
+	Secret      string
+}
+
+type App struct {
+	cfg  Config
+	db   *sql.DB
+	sq   *SQMusic
+	scan *Scanner
+}
+
+// ---------------------------------------------------------------- router
+
+type route struct {
+	method  string
+	pattern []string
+	auth    bool
+	fn      http.HandlerFunc
+}
+
+type Router struct {
+	routes []route
+}
+
+func (r *Router) Handle(method, pattern string, auth bool, fn http.HandlerFunc) {
+	r.routes = append(r.routes, route{
+		method:  method,
+		pattern: strings.Split(strings.Trim(pattern, "/"), "/"),
+		auth:    auth,
+		fn:      fn,
+	})
+}
+
+func (r *Router) match(method, path string) (*route, map[string]string) {
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+	for i := range r.routes {
+		rt := &r.routes[i]
+		if rt.method != method && !(method == http.MethodHead && rt.method == http.MethodGet) {
+			continue
+		}
+		if len(rt.pattern) != len(segs) {
+			continue
+		}
+		params := map[string]string{}
+		ok := true
+		for j, p := range rt.pattern {
+			if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
+				params[p[1:len(p)-1]] = segs[j]
+				continue
+			}
+			if p != segs[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return rt, params
+		}
+	}
+	return nil, nil
+}
+
+// ---------------------------------------------------------------- main
+
+func main() {
+	cfg := Config{
+		Port:        env("PORT", "8080"),
+		DatabaseURL: env("DATABASE_URL", "postgres://music:music@localhost:5432/music?sslmode=disable"),
+		MusicDir:    env("MUSIC_DIR", "/music"),
+		AdminUser:   env("ADMIN_USER", "admin"),
+		AdminPass:   env("ADMIN_PASSWORD", "admin"),
+		Secret:      env("JWT_SECRET", "dev-secret-change-me"),
+	}
+
+	db, err := connectDB(cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("db: %v", err)
+	}
+	if err := migrate(db); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+
+	if err := ensureAdminOn(db, cfg); err != nil {
+		log.Fatalf("ensure admin: %v", err)
+	}
+
+	app := &App{cfg: cfg, db: db}
+	app.sq = NewSQMusic()
+	app.scan = NewScanner(db, cfg.MusicDir)
+
+	// 首次启动后台扫一次，不阻塞
+	go func() {
+		if n, err := app.scan.Run(context.Background()); err != nil {
+			log.Printf("initial scan: %v", err)
+		} else {
+			log.Printf("initial scan done: %d tracks", n)
+		}
+	}()
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           app,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("core-api %s listening on :%s (music=%s)", version, cfg.Port, cfg.MusicDir)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func connectDB(dsn string) (*sql.DB, error) {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
+	db.SetConnMaxLifetime(time.Hour)
+
+	var lastErr error
+	for i := 0; i < 30; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lastErr = db.PingContext(ctx)
+		cancel()
+		if lastErr == nil {
+			return db, nil
+		}
+		log.Printf("waiting for postgres (%d/30): %v", i+1, lastErr)
+		time.Sleep(2 * time.Second)
+	}
+	return nil, lastErr
+}
+
+func migrate(db *sql.DB) error {
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".sql") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		body, err := migrationFS.ReadFile("migrations/" + n)
+		if err != nil {
+			return err
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			return fmt.Errorf("%s: %w", n, err)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- http
+
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	// CORS（M0 允许全部，生产收紧到管理后台域名）
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	rt, params := a.routes().match(r.Method, r.URL.Path)
+	if rt == nil {
+		writeErr(w, http.StatusNotFound, "not_found", "no route for "+r.Method+" "+r.URL.Path)
+		return
+	}
+
+	if rt.auth {
+		tok := bearer(r)
+		// <audio>/<img> 这类标签没法加请求头，流式与封面额外接受 query token。
+		// 只对这两个路径放开，避免 token 出现在管理接口的 URL 里。
+		if tok == "" && (strings.HasPrefix(r.URL.Path, "/api/v1/stream/") || strings.HasPrefix(r.URL.Path, "/api/v1/cover/")) {
+			tok = r.URL.Query().Get("token")
+		}
+		name, role, err := a.verifyToken(tok)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), ctxUser, name))
+		r = r.WithContext(context.WithValue(r.Context(), ctxRole, role))
+	}
+
+	defer func() { a.logRequest(r, time.Since(start)) }()
+
+	ctx := context.WithValue(r.Context(), paramsKey{}, params)
+	rt.fn(w, r.WithContext(ctx))
+}
+
+func (a *App) logRequest(r *http.Request, d time.Duration) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/stream/") {
+		return // 流式请求不刷日志
+	}
+	log.Printf("%s %s %s", r.Method, r.URL.Path, d.Round(time.Millisecond))
+}
+
+func (a *App) routes() *Router {
+	r := &Router{}
+
+	r.Handle("GET", "/healthz", false, a.handleHealth)
+	r.Handle("GET", "/api/v1/system/info", false, a.handleSystemInfo)
+	r.Handle("POST", "/api/v1/auth/login", false, a.handleLogin)
+
+	// 插件（SQMusic 等外部下载器）
+	r.Handle("GET", "/api/v1/plugins", true, a.handleListPlugins)
+	r.Handle("PUT", "/api/v1/plugins/{id}", true, a.handleSavePlugin)
+	r.Handle("POST", "/api/v1/plugins/{id}/test", true, a.handleTestPlugin)
+
+	// 用户（多账号与角色）
+	r.Handle("GET", "/api/v1/users", true, a.handleListUsers)
+	r.Handle("POST", "/api/v1/users", true, a.handleCreateUser)
+	r.Handle("PATCH", "/api/v1/users/{id}", true, a.handleUpdateUser)
+	r.Handle("DELETE", "/api/v1/users/{id}", true, a.handleDeleteUser)
+
+	// 版本与更新
+	r.Handle("GET", "/api/v1/system/update/check", true, a.handleUpdateCheck)
+	r.Handle("POST", "/api/v1/system/update/apply", true, a.handleUpdateApply)
+	r.Handle("GET", "/api/v1/system/update/download", true, a.handleUpdateDownload)
+
+	// 网络（内外网识别辅助）
+	r.Handle("GET", "/api/v1/system/network", true, a.handleNetworkInfo)
+	r.Handle("PUT", "/api/v1/system/network", true, a.handleSetNetworkInfo)
+
+	// 曲库
+	r.Handle("POST", "/api/v1/library/scan", true, a.handleScan)
+	r.Handle("GET", "/api/v1/library/stats", true, a.handleStats)
+	r.Handle("GET", "/api/v1/library/tracks", true, a.handleTracks)
+	r.Handle("GET", "/api/v1/stream/{id}", true, a.handleStream)
+	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
+
+	// 搜索 / 下载
+	r.Handle("GET", "/api/v1/search", true, a.handleSearch)
+	r.Handle("GET", "/api/v1/downloads", true, a.handleListDownloads)
+	r.Handle("POST", "/api/v1/downloads", true, a.handleCreateDownload)
+
+	return r
+}
+
+// ---------------------------------------------------------------- helpers
+
+type paramsKey struct{}
+
+func params(r *http.Request) map[string]string {
+	v, _ := r.Context().Value(paramsKey{}).(map[string]string)
+	return v
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, kind, msg string) {
+	writeJSON(w, code, map[string]any{"error": kind, "message": msg})
+}
+
+func decode(r *http.Request, v any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+}
+
+// ensureAdminOn 在 users 表为空时创建初始管理员（密码取自 ADMIN_PASSWORD）。
+func ensureAdminOn(db *sql.DB, cfg Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	app := &App{cfg: cfg, db: db}
+	return app.ensureAdmin(ctx)
+}

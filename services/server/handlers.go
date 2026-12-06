@@ -1,0 +1,416 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
+	dbOK := true
+	if err := a.db.PingContext(r.Context()); err != nil {
+		dbOK = false
+	}
+	code := http.StatusOK
+	if !dbOK {
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{
+		"status":  map[bool]string{true: "ok", false: "degraded"}[dbOK],
+		"version": version,
+		"build":   buildTime,
+		"db":      dbOK,
+		"time":    time.Now().Format(time.RFC3339),
+	})
+}
+
+func (a *App) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.libraryStats(r.Context())
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	p, _ := a.loadPlugin(r.Context())
+	writeJSON(w, 200, map[string]any{
+		"version": version,
+		"build":   buildTime,
+		"musicDir": a.cfg.MusicDir,
+		"library": stats,
+		"plugins": []map[string]any{{
+			"id": p.ID, "name": p.Name, "configured": p.BaseURL != "", "enabled": p.Enabled,
+		}},
+	})
+}
+
+func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
+		return
+	}
+	u, err := a.loginWithDB(r.Context(), strings.TrimSpace(in.Username), in.Password)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"token":     a.signToken(u.Username, u.Role),
+		"user":      u.Username,
+		"role":      u.Role,
+		"displayName": u.DisplayName,
+		"expiresIn": int(tokenTTL.Seconds()),
+	})
+}
+
+// ---------------------------------------------------------------- plugins
+
+func (a *App) handleListPlugins(w http.ResponseWriter, r *http.Request) {
+	p, err := a.loadPlugin(r.Context())
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	// 不把密码回传给前端
+	if p.Password != "" {
+		p.Password = "******"
+	}
+	writeJSON(w, 200, map[string]any{"items": []PluginConfig{p}})
+}
+
+func (a *App) handleSavePlugin(w http.ResponseWriter, r *http.Request) {
+	id := params(r)["id"]
+	if id != "sqmusic" {
+		writeErr(w, 404, "not_found", "unknown plugin: "+id)
+		return
+	}
+	old, err := a.loadPlugin(r.Context())
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+
+	var in PluginConfig
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
+		return
+	}
+	if in.BaseURL != "" {
+		if !strings.HasPrefix(in.BaseURL, "http://") && !strings.HasPrefix(in.BaseURL, "https://") {
+			writeErr(w, 400, "invalid_base_url", "API 地址必须以 http:// 或 https:// 开头")
+			return
+		}
+	}
+	// 前端回传掩码时沿用旧密码
+	if in.Password == "******" {
+		in.Password = old.Password
+	}
+
+	in.ID = "sqmusic"
+	if in.Name == "" {
+		in.Name = "SQMusic"
+	}
+	if len(in.Sources) == 0 {
+		in.Sources = defaultSources
+	}
+	if err := a.savePlugin(r.Context(), in); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	a.sq.clearToken() // 配置变了，token 作废
+
+	out := in
+	if out.Password != "" {
+		out.Password = "******"
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *App) handleTestPlugin(w http.ResponseWriter, r *http.Request) {
+	if params(r)["id"] != "sqmusic" {
+		writeErr(w, 404, "not_found", "unknown plugin")
+		return
+	}
+	var in struct {
+		Source string `json:"source"`
+	}
+	_ = decode(r, &in)
+
+	cfg, err := a.loadPlugin(r.Context())
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if cfg.BaseURL == "" {
+		writeErr(w, 400, "not_configured", "请先填写后端 API 地址")
+		return
+	}
+
+	start := time.Now()
+	var result map[string]any
+
+	if in.Source != "" {
+		result, err = a.sqProbeSource(r.Context(), in.Source)
+	} else {
+		result, err = a.sqProbe(r.Context(), cfg)
+	}
+
+	// 记录最近一次测试结果
+	cfg.LastTestAt = time.Now()
+	cfg.LastTestOK = err == nil
+	cfg.LastError = ""
+	if err != nil {
+		cfg.LastError = err.Error()
+	}
+	_ = a.savePlugin(r.Context(), cfg)
+
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"ok": false, "error": err.Error(), "latencyMs": time.Since(start).Milliseconds(),
+		})
+		return
+	}
+	result["ok"] = true
+	writeJSON(w, 200, result)
+}
+
+// ---------------------------------------------------------------- library
+
+func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
+	if a.scan.Running() {
+		writeErr(w, http.StatusConflict, "scan_running", "已有扫描任务在进行")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		n, err := a.scan.Run(ctx)
+		if err != nil {
+			log.Printf("scan failed: %v", err)
+		} else {
+			log.Printf("scan done: %d tracks", n)
+		}
+	}()
+	writeJSON(w, 202, map[string]any{"status": "started"})
+}
+
+func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.libraryStats(r.Context())
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, stats)
+}
+
+func (a *App) handleTracks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	items, total, err := a.listTracks(r.Context(), q.Get("q"), limit, offset)
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	if items == nil {
+		items = []Track{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total})
+}
+
+func (a *App) handleStream(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(params(r)["id"], 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad_request", "invalid id")
+		return
+	}
+	rel, format, err := a.trackPath(r.Context(), id)
+	if err != nil || rel == "" {
+		writeErr(w, 404, "not_found", "track not found")
+		return
+	}
+	abs := filepath.Join(a.cfg.MusicDir, filepath.FromSlash(rel))
+	f, err := os.Open(abs)
+	if err != nil {
+		writeErr(w, 404, "file_missing", "文件不存在："+rel)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		writeErr(w, 500, "io_error", err.Error())
+		return
+	}
+
+	w.Header().Set("Content-Type", mimeFor(format))
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	// ServeContent 自带 Range / HEAD / 条件请求
+	http.ServeContent(w, r, filepath.Base(abs), st.ModTime(), f)
+}
+
+func (a *App) handleCover(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(params(r)["id"], 10, 64)
+	rel, _, err := a.trackPath(r.Context(), id)
+	if err != nil {
+		writeErr(w, 404, "not_found", "track not found")
+		return
+	}
+	dir := filepath.Dir(filepath.Join(a.cfg.MusicDir, filepath.FromSlash(rel)))
+	for _, name := range []string{"cover.jpg", "folder.jpg", "cover.png", "front.jpg", "albumart.jpg"} {
+		p := filepath.Join(dir, name)
+		if f, err := os.Open(p); err == nil {
+			defer f.Close()
+			st, _ := f.Stat()
+			if st != nil {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				http.ServeContent(w, r, name, st.ModTime(), f)
+				return
+			}
+		}
+	}
+	writeErr(w, 404, "no_cover", "该专辑没有封面文件")
+}
+
+// ---------------------------------------------------------------- search / download
+
+func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	keyword := strings.TrimSpace(q.Get("q"))
+	scope := q.Get("scope")
+	source := q.Get("source")
+	if keyword == "" {
+		writeErr(w, 400, "bad_request", "q 不能为空")
+		return
+	}
+	if source == "" {
+		source = "kw"
+	}
+
+	resp := map[string]any{}
+
+	if scope == "" || scope == "local" || scope == "all" {
+		items, total, err := a.listTracks(r.Context(), keyword, 20, 0)
+		if err != nil {
+			writeErr(w, 500, "db_error", err.Error())
+			return
+		}
+		if items == nil {
+			items = []Track{}
+		}
+		resp["local"] = map[string]any{"items": items, "total": total}
+	}
+
+	if scope == "" || scope == "online" || scope == "all" {
+		uv := strings.Join([]string{
+			"plugName=" + source,
+			"keyword=" + url.QueryEscape(keyword),
+			"pageSize=20",
+			"pageIndex=1",
+		}, "&")
+		raw, code, err := a.sqDo(r.Context(), http.MethodGet, "/api/music/searchSong?"+uv, nil)
+		switch {
+		case err != nil:
+			resp["online"] = map[string]any{"error": err.Error()}
+		case code >= 400:
+			resp["online"] = map[string]any{"error": "SQMusic 返回 " + strconv.Itoa(code)}
+		default:
+			var v any
+			_ = json.Unmarshal(raw, &v)
+			resp["online"] = v
+		}
+	}
+
+	writeJSON(w, 200, resp)
+}
+
+func (a *App) handleCreateDownload(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Source  string `json:"source"`
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Artist  string `json:"artist"`
+		Album   string `json:"album"`
+		Quality string `json:"quality"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
+		return
+	}
+	if in.Source == "" || in.ID == "" {
+		writeErr(w, 400, "bad_request", "source 与 id 必填")
+		return
+	}
+	if in.Quality == "" {
+		in.Quality = "flac"
+	}
+
+	body := map[string]any{
+		"plugName":   in.Source,
+		"id":         in.ID,
+		"name":       in.Name,
+		"artistName": in.Artist,
+		"albumName":  in.Album,
+		"brType":     in.Quality,
+	}
+	raw, code, err := a.sqDo(r.Context(), http.MethodPost, "/api/download/downloadSong", body)
+	if err != nil {
+		writeErr(w, 502, "downloader_unavailable", err.Error())
+		return
+	}
+	if code >= 400 {
+		writeErr(w, 502, "download_rejected", truncate(string(raw), 300))
+		return
+	}
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	writeJSON(w, 202, map[string]any{"accepted": true, "upstream": v})
+}
+
+func (a *App) handleListDownloads(w http.ResponseWriter, r *http.Request) {
+	raw, code, err := a.sqDo(r.Context(), http.MethodPost, "/api/task/list", map[string]any{
+		"pageSize": 20, "pageIndex": 1,
+	})
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"items": []any{}, "note": err.Error()})
+		return
+	}
+	if code >= 400 {
+		writeJSON(w, 200, map[string]any{"items": []any{}, "note": "SQMusic 返回 " + strconv.Itoa(code)})
+		return
+	}
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	writeJSON(w, 200, map[string]any{"raw": v})
+}
+
+// ---------------------------------------------------------------- misc
+
+func mimeFor(format string) string {
+	switch strings.ToLower(format) {
+	case "mp3":
+		return "audio/mpeg"
+	case "flac":
+		return "audio/flac"
+	case "m4a", "aac":
+		return "audio/mp4"
+	case "ogg", "opus":
+		return "audio/ogg"
+	case "wav":
+		return "audio/wav"
+	case "ape":
+		return "audio/x-ape"
+	default:
+		return "application/octet-stream"
+	}
+}

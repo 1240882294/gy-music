@@ -1,0 +1,12 @@
+compose/.env
+music/
+*.log
+.DS_Store
+dist/
+.claude/
+.gradle/
+build/
+*.apk
+*.msi
+node_modules/
+target/
