@@ -12,3 +12,8 @@ node_modules/
 target/
 
 deploy-out/
+
+# 认证临时文件，绝不能进仓库
+.gh_token
+.device_code
+.user_code

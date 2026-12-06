@@ -15,12 +15,22 @@ android {
         versionName = "0.2.0"
     }
 
+    // 固定调试证书：仓库里自带一份，保证每次 CI 打出来的包签名一致，
+    // 用户升级时可以直接覆盖安装，不会因为签名变化而必须先卸载。
+    signingConfigs {
+        create("release") {
+            storeFile = rootProject.file("keystore/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // 未配签名时 CI 打出来的包仍可安装（debug 签名）
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
