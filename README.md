@@ -1,73 +1,240 @@
 # GY Music
 
-自托管的音乐服务：曲库扫描、流式播放、每日推荐、歌单同步，配套 Android / HarmonyOS / Windows 三端客户端与一个只管配置的管理后台。
+自托管的音乐服务：曲库扫描、流式播放、每日推荐、歌单同步，配套 Android / HarmonyOS / Windows 三端客户端，以及一个只负责配置的管理后台。
 
-> 下载能力不自己造。像 SQMusic 这类多源下载器以**外部插件**的形式接入——填一个 API 地址就能用，它升级你不用跟着改代码。
-
-![客户端首页](docs/screenshots/ui-home.png)
-
-<p align="center">
-  <img src="docs/screenshots/ui-lyrics.png" width="32%" alt="歌词页" />
-  <img src="docs/screenshots/ui-stats.png" width="32%" alt="聆听报告" />
-  <img src="docs/screenshots/ui-desktop.png" width="32%" alt="桌面端" />
-</p>
+> 下载能力不自己造。SQMusic 这类多源下载器以**外部插件**的形式接入——填一个 API 地址就能用，它升级你不用跟着改代码。
 
 ---
 
-## 目录
+## 下载
+
+所有安装包统一放在 **[Releases](https://github.com/1240882294/gy-music/releases/latest)**，每个版本对应一个 tag。
+
+| 端 | 文件 | 大小 | 安装方式 |
+|---|---|---|---|
+| Android | [`gy-music-0.2.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/gy-music-0.2.0.apk) | 12.6 MB | 直接安装，支持覆盖升级 |
+| Windows | [`GY-Music_0.2.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/GY-Music_0.2.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
+| HarmonyOS | [`gy-music-harmony-src-0.2.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/gy-music-harmony-src-0.2.0.zip) | 60 KB | 源码包，需自行签名后侧载 |
+| 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
+
+镜像地址（公开，无需登录）：
 
 ```
-gy-music/
-├─ services/server/        Go 服务端（鉴权 / 曲库 / 流式 / 更新）
-├─ clients/
-│  ├─ admin/               管理后台（原生 JS，无构建步骤）
-│  ├─ ui/                  客户端共用 UI（Windows 直接复用，也是三端的设计基准）
-│  ├─ android/             Kotlin + Compose + Media3
-│  ├─ harmony/             ArkTS + AVPlayer + AVSession
-│  └─ windows/             Tauri v2（Rust 壳 + 同一套 UI）
-├─ compose/                docker compose、install.sh、.env.example
-├─ deploy/                 多架构构建、清单生成、测速、SQMusic 模拟端
-├─ .github/workflows/      打 tag 自动出镜像 + 安装包 + Release
-└─ docs/                   截图、UI 规范、更新机制说明
+ghcr.io/1240882294/gy-music-server:0.2.0    # linux/amd64 + linux/arm64
+ghcr.io/1240882294/gy-music-admin:0.2.0
 ```
+
+**关于签名**：
+
+- APK 使用仓库内固定的调试证书 `clients/android/keystore/debug.keystore`，好处是每个版本签名一致、可以直接覆盖安装；要上架应用商店需换成你自己的 keystore。
+- 鸿蒙 HAP 无法由他人代签。华为的安装校验是**证书 + 私钥 + 绑定设备 UDID 的调试 Profile** 三者成套，`.p7b` 由你的华为账号在 AGC 签发。所以这里只发源码，签名在你本机做，三分钟即可，步骤见 [鸿蒙安装](#harmonyos)。
 
 ---
 
-## 快速开始
+## 服务器部署（Docker Compose）
 
-服务器上一条命令拉下来，改一个变量就能起：
+### 环境要求
 
-```bash
-git clone https://github.com/1240882294/gy-music.git /opt/gymusic
-cd /opt/gymusic/compose
-cp .env.example .env
-vi .env                # 必改：MUSIC_DIR 指向你真实的音乐目录；顺带改三个密码
-docker compose up -d
-```
+| 项 | 要求 |
+|---|---|
+| Docker | 20.10 以上，带 compose v2 插件（`docker compose version` 有输出） |
+| 架构 | `linux/amd64` 或 `linux/arm64`（x86 小主机、群晖/威联通 NAS、树莓派 4 及以上均可） |
+| 内存 | 512 MB 可用即可，Postgres 会占约 100 MB |
+| 磁盘 | 音乐目录之外，镜像加数据约 400 MB |
+| 端口 | 默认占用 `8080`（API / 流媒体）、`8081`（管理后台） |
 
-镜像直接从 `ghcr.io/1240882294/gy-music-server` 拉，双架构（amd64 / arm64），
-NAS、树莓派、x86 小主机都能用，不需要在本地编译。
-
-后台 `http://<服务器>:8081`，账号是 `.env` 里的 `ADMIN_USER`。
-
-只想拿 compose 文件、不要整个仓库也可以：
+### 三步启动
 
 ```bash
 mkdir -p /opt/gymusic && cd /opt/gymusic
+
+# 1. 只取运行所需的三个文件，不用 clone 整个仓库
 curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/docker-compose.yml
 curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/.env.example
-cp .env.example .env && vi .env
+cp .env.example .env
+
+# 2. 改配置：至少改 MUSIC_DIR，顺手把三个密码换成随机串
+vi .env
+#   MUSIC_DIR=/volume1/music          ← 你服务器上真实的音乐目录
+#   ADMIN_PASSWORD=...                 ← 后台密码
+#   PG_PASSWORD=$(openssl rand -hex 16)
+#   JWT_SECRET=$(openssl rand -hex 32)
+
+# 3. 启动
+docker compose up -d
+docker compose logs -f server        # 看到 listening on :8080 即就绪
+```
+
+打开 `http://<服务器IP>:8081`，用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASSWORD` 登录。
+首次进去先点 **曲库 → 重新扫描**，扫描完成后客户端就能看到歌了。
+
+也可以用仓库里的安装脚本，它会自动生成随机密码，第一次运行停下让你改 `.env`，改完再跑一次就启动：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/1240882294/gy-music/main/compose/install.sh
+chmod +x install.sh && ./install.sh
+```
+
+想连源码一起拿到本地（改代码、自己构建时用）：
+
+```bash
+git clone https://github.com/1240882294/gy-music.git /opt/gymusic
+cd /opt/gymusic/compose && cp .env.example .env && vi .env
 docker compose up -d
 ```
 
-本地改代码时用构建覆盖文件：
+本地改完代码重新构建，用覆盖文件，不用改主 compose：
 
 ```bash
-cp compose/.env.example compose/.env
 docker compose -f compose/docker-compose.yml -f compose/docker-compose.build.yml --env-file compose/.env up -d --build
 ```
 
-> `MUSIC_DIR` 的相对路径按 **compose 文件所在目录**解析，默认 `../music` 即仓库根下的 `music/`。NAS 上建议直接写 `/volume1/music`。
+### 配置项
+
+只列会改到的，其余保持默认即可。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `MUSIC_DIR` | `../music` | 音乐目录。**相对路径按 compose 文件所在目录解析**，NAS 建议写绝对路径 |
+| `API_PORT` | `8080` | 客户端与服务端通信端口 |
+| `ADMIN_PORT` | `8081` | 管理后台端口 |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / 必填 | 首次启动创建的管理员；之后改这里无效，请在后台改密码 |
+| `PG_PASSWORD` | 必填 | Postgres 密码，只在容器内网使用 |
+| `JWT_SECRET` | 必填 | 登录 token 的签名密钥，至少 32 位随机串，**换掉会让所有客户端掉登录** |
+| `TAG` | `latest` | 镜像版本，建议钉死成 `0.2.0`，避免自动漂移 |
+| `GITHUB_REPO` | `1240882294/gy-music` | 拉取 `latest.json` 用，fork 后改成你自己的 |
+| `UPDATE_MIRRORS` | 空 | 覆盖默认加速源，逗号分隔，带结尾斜杠 |
+| `UPDATE_MANIFEST_URL` | 空 | 直接指定清单地址，内网自建更新源时用 |
+| `TZ` | `Asia/Shanghai` | 时区，影响日志和每日推荐的时间分桶 |
+
+### 目录与权限
+
+```yaml
+volumes:
+  - ${MUSIC_DIR}:/music:ro     # 只读挂载
+```
+
+`ro` 是刻意的：服务只读不写，删歌请走文件管理器，避免容器误删整库。
+
+扫描规则是 `歌手/专辑/序号 - 曲名.flac`，也兼容 `歌手 - 曲名.mp3` 平铺结构。支持 `flac / mp3 / m4a / aac / ogg / wav / ape / wv`。
+
+如果扫出来是 0 首，九成是 `MUSIC_DIR` 写错或者容器内无权读取。先确认：
+
+```bash
+docker compose exec server ls /music | head
+```
+
+### 常用操作
+
+```bash
+docker compose ps                     # 状态
+docker compose logs -f server         # 服务端日志
+docker compose restart server         # 重启
+docker compose down                   # 停止（数据卷保留）
+docker compose pull && docker compose up -d   # 升级镜像
+```
+
+数据库在 `pgdata` 卷里，`docker compose down -v` 会**连库一起删**，谨慎使用。
+
+备份只需要两样：`.env` 和 `pgdata` 卷。
+
+```bash
+docker run --rm -v gymusic_pgdata:/data -v $(pwd):/backup alpine \
+  tar czf /backup/pgdata-$(date +%F).tar.gz -C /data .
+```
+
+### 放到公网
+
+后台不要直接暴露到公网。标准做法是只反代 `8080`，后台走内网或加一层 Basic Auth：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name music.example.com;
+
+    # 流媒体要放开，否则大文件会卡
+    client_max_body_size 0;
+    proxy_read_timeout 3600s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Range 必须透传，否则拖进度条失效
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
+        proxy_buffering off;
+    }
+}
+```
+
+后台 `8081` 建议绑定到 `127.0.0.1`，需要时用 SSH 隧道访问：
+
+```bash
+ssh -L 8081:127.0.0.1:8081 user@服务器
+```
+
+### 开启自动更新（可选）
+
+```bash
+docker compose --profile auto-update up -d
+```
+
+会拉起 Watchtower，只更新带 `com.centurylinklabs.watchtower.enable=true` 标签的两个容器。后台「版本与更新」页的「立即更新」按钮会调它的 HTTP API；没开也不会报错，会退化成一条可复制的命令。
+
+> Watchtower 需要挂 `docker.sock`，等于给了容器 root 级权限。介意的话别开，手动 `docker compose pull` 也一样。
+
+---
+
+## 三端安装
+
+三端都做同一件事：**自动判断你在内网还是公网**。首次打开填服务器地址即可，之后会并发探测所有候选地址的 `/healthz`（超时 900ms），取最快的那个并缓存，连续失败两次才重新探测。整段过程不显示"探测中"，不会卡住界面。
+
+### Android
+
+1. 下载 `gy-music-0.2.0.apk`，手机上允许「安装未知来源应用」
+2. 安装后打开，填服务器地址：内网 `http://192.168.x.x:8080`，公网 `https://music.example.com`
+3. 登录后曲库自动同步
+
+系统要求 Android 8.0（API 26）及以上。播放用 Media3 + `MediaSessionService`，锁屏、通知栏、蓝牙耳机控制都可用，切到后台不会被挂起。
+
+### HarmonyOS
+
+HAP 必须用你自己的开发者证书签名，所以先下源码包：
+
+```bash
+# 解压后是一个完整的 DevEco 工程
+unzip gy-music-harmony-src-0.2.0.zip -d gy-music-harmony
+```
+
+1. DevEco Studio → **File → Open** → 选 `gy-music-harmony`，等 Sync 完成（首次拉依赖需要几分钟）
+2. **File → Project Structure → Signing Configs** → 勾 **Automatically generate signature** → **Sign In** 登录华为账号 → **OK**
+3. **Build → Build Hap(s)**，产物在 `entry/build/default/outputs/default/entry-default-signed.hap`
+4. 手机开「开发者模式 + USB 调试」，连上电脑后 DevEco 右上角直接 Run，或命令行 `hdc install entry-default-signed.hap`
+
+第 2 步登录后 DevEco 会自动申请证书、生成 `.p12` 和 `.p7b`，不用去 AGC 填表。
+
+如果你的证书已经申请好了，也可以用工程里的脚本手动签：
+
+```bash
+cd gy-music-harmony
+mkdir -p signing && cp 你的证书/* signing/     # release.p12 / release.p7b / release.cer
+P12_PASS=私钥密码 ./sign-hap.sh entry-default-unsigned.hap gy-music-signed.hap
+```
+
+系统要求 HarmonyOS NEXT（API 12）及以上。播放用 `AVPlayer` + `AVSession`，同样支持后台与锁屏控制。
+
+### Windows
+
+1. 下载 `GY-Music_0.2.0_x64-setup.exe`，双击安装
+2. 首次运行时 Windows 可能提示「已保护你的电脑」，点 **更多信息 → 仍要运行**（安装包未做代码签名，这是正常的）
+3. 填服务器地址，登录
+
+系统要求 Windows 10 及以上（x64）。Tauri 2 打包，安装后约 8 MB，比 Electron 同功能体积小一个量级。
 
 ---
 
@@ -87,30 +254,20 @@ docker compose -f compose/docker-compose.yml -f compose/docker-compose.build.yml
   └─ 客户端问同一个接口，拿版本 + 加速源列表
 ```
 
-**服务端更新**交给 Watchtower，只更新带标签的容器：
-
-```bash
-docker compose --profile auto-update up -d
-```
-
-开了之后，后台的「立即更新」会调 Watchtower 的 HTTP API 触发 pull + 重建；没开就退化成一条可复制的命令——不报错，不摆技术错误给用户看。
-
 **客户端更新**走四步：多源竞速 → 分片并发 → 断点续传 → SHA256 校验。实测数据见 [docs/UPDATE.md](docs/UPDATE.md)。
 
----
+### 下载慢，到底慢在哪
 
-## 下载慢，到底慢在哪
-
-在同一个网络下对同一个 8MB 文件测两种下法：
+同一个网络、同一个 8 MB 文件，两种下法：
 
 | 方式 | 速度 | 倍数 |
 |---|---|---|
 | 单连接 | 5.94 MB/s | 1.0× |
 | 8 连接分片 | **23.95 MB/s** | **4.0×** |
 
-这不是线路问题，是 CDN 的**单连接限速**。所以客户端的更新器把文件切 8 段并发拉，而不是换个"更快的源"。
+这不是线路问题，是 CDN 的**单连接限速**。所以更新器把文件切 8 段并发拉，而不是换个"更快的源"。
 
-对加速源的实测（同一台机器，4MB 采样）：
+对加速源的实测（同一台机器，4 MB 采样）：
 
 | 源 | 速度 | 结论 |
 |---|---|---|
@@ -120,31 +277,42 @@ docker compose --profile auto-update up -d
 | ghproxy.net | 0.01 MB/s | 几乎不可用 |
 | moeyy / llkk / gitmirror | 502 / 超时 / DNS 失败 | 不可用 |
 
-**结论：没有一个源能长期信任。** 所以不写死任何镜像，而是把候选列表随版本下发，客户端每次现场竞速。你换网络环境、某家镜像跑路，都不影响更新能不能成功。
+**结论：没有一个源能长期信任。** 所以不写死任何镜像，把候选列表随版本下发，客户端每次现场竞速。你换网络环境、某家镜像跑路，都不影响更新能不能成功。
 
 ---
 
-## 三端客户端
+## 项目结构
 
-| 端 | 技术 | 状态 | 构建方式 |
-|---|---|---|---|
-| Windows | Tauri v2 + 同一套 Web UI | 可用 | `cd clients/windows && tauri build`，CI 出 NSIS 安装包 |
-| Android | Kotlin + Compose + Media3 | 可用 | `cd clients/android && gradle assembleRelease`，CI 出 APK |
-| HarmonyOS | ArkTS + AVPlayer + AVSession | 可用 | DevEco Studio 打开 `clients/harmony` 构建 |
+```
+gy-music/
+├─ services/server/        Go 服务端（鉴权 / 曲库 / 流式 / 更新）
+├─ clients/
+│  ├─ admin/               管理后台（原生 JS，无构建步骤）
+│  ├─ ui/                  客户端共用 UI（Windows 直接复用，也是三端的设计基准）
+│  ├─ android/             Kotlin + Compose + Media3
+│  ├─ harmony/             ArkTS + AVPlayer + AVSession
+│  └─ windows/             Tauri v2（Rust 壳 + 同一套 UI）
+├─ compose/                docker compose、install.sh、.env.example
+├─ deploy/                 多架构构建、清单生成、测速、SQMusic 模拟端
+├─ .github/workflows/      打 tag 自动出镜像 + 安装包 + Release
+└─ docs/                   UI 规范、更新机制说明
+```
 
-**鸿蒙为什么不在 CI 出包**：HAP 必须用你自己的签名证书（`.p12` + `.p7b`），证书不该进仓库。CI 只产源码包，本地 DevEco 一键构建即可。这是刻意的取舍，不是没做完。
+各端构建方式：
 
-三个端的共同点：
-
-- **选路**：并发探测所有候选地址的 `/healthz`（超时 900ms），取最快，缓存结果；连续失败再重探。串行探测在慢链路上会卡 3 秒，用户直接感知成"App 打不开"。
-- **后台播放**：安卓用 `MediaSessionService`，鸿蒙用 `AVSession`。这两个不是可选项——没有它们，应用一进后台就被挂起。
-- **更新**：同一套算法，参数一致。
+| 端 | 命令 |
+|---|---|
+| 服务端 | `cd services/server && go build -o gymusic-server .` |
+| 管理后台 | 无构建，改完直接刷新 |
+| Android | `cd clients/android && gradle assembleRelease` |
+| Windows | `cd clients/windows && pnpm install && pnpm tauri build` |
+| HarmonyOS | DevEco Studio 打开 `clients/harmony` |
 
 ---
 
 ## 服务端
 
-Go 单二进制，22MB，无外部依赖（除 Postgres）。
+Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -176,7 +344,9 @@ Go 单二进制，22MB，无外部依赖（除 Postgres）。
 
 对接的是它真实的 API 契约：`/api/config/version`（探活，免登录）、`/api/config/login`（拿 JWT，请求头 `sqmusic: <token>`）、`/api/music/searchSong`、`/api/download/downloadSong`。
 
-**它没有 LICENSE 文件**，默认"保留所有权利"。所以架构上我们只调 API、不复制代码——这既是法律上的安全做法，也避免上游升级时跟着解冲突。
+**它没有 LICENSE 文件**，默认"保留所有权利"。所以架构上只调 API、不复制代码——既法律上安全，也避免上游升级时跟着解冲突。
+
+容器内访问宿主机上的 SQMusic，地址写 `http://host.docker.internal:8096`（compose 里已配 `host-gateway`，Linux 也能用）。
 
 ---
 
@@ -204,7 +374,7 @@ box-shadow:
 
 在 Docker 27 + Postgres 16 实机跑过：
 
-- 镜像构建（server 22MB / admin 48MB，alpine 多阶段）
+- 镜像构建（server 22 MB / admin 48 MB，alpine 多阶段）
 - 三容器编排、健康检查、依赖顺序
 - 登录 → token → 鉴权；普通用户访问管理接口返回 403
 - 目录扫描：`歌手/专辑/01 - 曲目.flac` 正确解析
