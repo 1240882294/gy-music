@@ -6,8 +6,20 @@ data class Track(
     val artist: String,
     val album: String,
     val format: String,
-    val duration: Int,
-)
+    val durationMs: Int,
+    val trackNo: Int = 0,
+    val year: Int = 0,
+    /** 服务端扫描时从音频文件里提取到内嵌封面 */
+    val hasCover: Boolean = false,
+) {
+    /** 列表右侧显示的时长。解析不出时长时返回空串，不显示 "--:--" 这种噪音。 */
+    val durationLabel: String
+        get() {
+            if (durationMs <= 0) return ""
+            val total = durationMs / 1000
+            return "%d:%02d".format(total / 60, total % 60)
+        }
+}
 
 data class UpdateAsset(
     val platform: String,

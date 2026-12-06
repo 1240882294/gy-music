@@ -101,14 +101,22 @@ func (a *App) savePlugin(ctx context.Context, p PluginConfig) error {
 // ---------------------------------------------------------------- tracks
 
 type Track struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	Artist     string `json:"artist"`
-	Album      string `json:"album"`
-	Format     string `json:"format"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	DurationMS int    `json:"durationMs"`
-	Path       string `json:"path,omitempty"`
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	Album       string `json:"album"`
+	AlbumArtist string `json:"albumArtist,omitempty"`
+	Genre       string `json:"genre,omitempty"`
+	TrackNo     int    `json:"trackNo,omitempty"`
+	DiscNo      int    `json:"discNo,omitempty"`
+	Year        int    `json:"year,omitempty"`
+	Format      string `json:"format"`
+	SizeBytes   int64  `json:"sizeBytes"`
+	DurationMS  int    `json:"durationMs"`
+	// 有内嵌封面。客户端据此决定要不要请求 /cover/{id}，
+	// 否则每一行都会打一次必然 404 的请求。
+	HasCover bool   `json:"hasCover"`
+	Path     string `json:"path,omitempty"`
 }
 
 type Stats struct {
@@ -162,8 +170,11 @@ func (a *App) listTracks(ctx context.Context, q string, limit, offset int) ([]Tr
 	}
 	args = append(args, limit, offset)
 	rows, err := a.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT id, title, artist, album, format, size_bytes, duration_ms, path
-		FROM tracks %s ORDER BY artist, album, title LIMIT $%d OFFSET $%d`,
+		SELECT id, title, artist, album, album_artist, genre, track_no, disc_no, year,
+		       format, size_bytes, duration_ms, cover_hash <> '', path
+		FROM tracks %s
+		ORDER BY artist, album, COALESCE(NULLIF(track_no,0), 9999), title
+		LIMIT $%d OFFSET $%d`,
 		where, len(args)-1, len(args)), args...)
 	if err != nil {
 		return nil, 0, err
@@ -172,7 +183,9 @@ func (a *App) listTracks(ctx context.Context, q string, limit, offset int) ([]Tr
 	var out []Track
 	for rows.Next() {
 		var t Track
-		if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.Format, &t.SizeBytes, &t.DurationMS, &t.Path); err != nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist, &t.Genre,
+			&t.TrackNo, &t.DiscNo, &t.Year, &t.Format, &t.SizeBytes, &t.DurationMS,
+			&t.HasCover, &t.Path); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, t)

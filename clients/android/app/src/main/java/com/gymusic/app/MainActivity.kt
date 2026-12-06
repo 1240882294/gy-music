@@ -172,7 +172,11 @@ private fun Root(controller: MediaController?) {
 
         LazyColumn(Modifier.weight(1f)) {
             items(tracks, key = { it.id }) { t ->
-                TrackRow(t, active = current?.id == t.id) {
+                TrackRow(
+                    t = t,
+                    active = current?.id == t.id,
+                    coverUrl = if (t.hasCover) api.coverUrl(t.id) else null,
+                ) {
                     current = t
                     controller?.apply {
                         setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
@@ -187,6 +191,7 @@ private fun Root(controller: MediaController?) {
 
         if (current != null) {
             MiniPlayer(
+                api = api,
                 track = current!!,
                 playing = playing,
                 onToggle = {
@@ -218,7 +223,7 @@ private fun Root(controller: MediaController?) {
 /* ---------------------------------------------------------------- 列表项 */
 
 @Composable
-private fun TrackRow(t: Track, active: Boolean, onClick: () -> Unit) {
+private fun TrackRow(t: Track, active: Boolean, coverUrl: String?, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -229,7 +234,7 @@ private fun TrackRow(t: Track, active: Boolean, onClick: () -> Unit) {
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverBox(t.title, 48, t.id.toInt())
+        CoverBox(t.title, 48, t.id.toInt(), coverUrl)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -242,14 +247,32 @@ private fun TrackRow(t: Track, active: Boolean, onClick: () -> Unit) {
             Spacer(Modifier.height(2.dp))
             DimText(listOf(t.artist, t.album).filter { it.isNotBlank() }.joinToString(" · "))
         }
-        if (t.format.isNotBlank()) DimText(t.format.uppercase(), 10)
+        Column(horizontalAlignment = Alignment.End) {
+            // 时长比"格式"对用户更有用：一眼知道还有多久。
+            // 解析不出时长时退回显示格式，不占一行空白。
+            if (t.durationLabel.isNotBlank()) {
+                DimText(t.durationLabel, 11)
+            } else if (t.format.isNotBlank()) {
+                DimText(t.format.uppercase(), 10)
+            }
+            if (t.durationLabel.isNotBlank() && t.format.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                DimText(t.format.uppercase(), 9)
+            }
+        }
     }
 }
 
 /* ---------------------------------------------------------------- 迷你播放条 */
 
 @Composable
-private fun MiniPlayer(track: Track, playing: Boolean, onToggle: () -> Unit, onNext: () -> Unit) {
+private fun MiniPlayer(
+    api: Api,
+    track: Track,
+    playing: Boolean,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -259,11 +282,16 @@ private fun MiniPlayer(track: Track, playing: Boolean, onToggle: () -> Unit, onN
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CoverBox(track.title, 40, track.id.toInt())
+            CoverBox(track.title, 40, track.id.toInt(), if (track.hasCover) api.coverUrl(track.id) else null)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = GYText, fontSize = 13.5.sp, maxLines = 1)
-                DimText(track.artist, 11)
+                DimText(
+                    listOf(track.artist, track.durationLabel)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
+                    11,
+                )
             }
             TextButton(onClick = onToggle) {
                 Text(if (playing) "暂停" else "播放", color = GYPrimary, fontSize = 13.sp)

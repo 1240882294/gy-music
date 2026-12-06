@@ -20,10 +20,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
+import coil.compose.AsyncImage
 
 /** GY Music 配色：近黑底 + 紫色主色，与 Web 端、鸿蒙端保持同一套 token。 */
 val GYBackground = Color(0xFF07070A)
@@ -49,8 +51,15 @@ fun GYTheme(content: @Composable () -> Unit) {
 }
 
 /** 封面占位：用歌名首字 + 渐变，和服务端没有封面时的兜底一致。 */
+/**
+ * 专辑封面。
+ *
+ * coverUrl 为空或加载失败时保持原来的做法：用曲名首字 + 按 id 生成的渐变色块。
+ * 这个兜底很重要——大量文件的标签里根本没有内嵌封面，
+ * 如果留白列表会显得支离破碎，有色块反而整齐。
+ */
 @Composable
-fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0) {
+fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? = null) {
     val a = (hueSeed * 37 % 360).toFloat()
     val brush = Brush.linearGradient(
         listOf(
@@ -71,6 +80,14 @@ fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0) {
             fontSize = (size * 0.34).sp,
             fontWeight = FontWeight.Medium,
         )
+        if (coverUrl != null) {
+            AsyncImage(
+                model = coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
     }
 }
 

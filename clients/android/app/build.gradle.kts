@@ -11,8 +11,8 @@ android {
         applicationId = "com.gymusic.app"
         minSdk = 26          // 26+ 才稳定支持 MediaSession 的前台服务与通知样式
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.0"
     }
 
     // 固定调试证书：仓库里自带一份，保证每次 CI 打出来的包签名一致，
@@ -72,6 +72,8 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.3.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 专辑封面：只做列表缩略图，不需要大图缓存策略
+    implementation("io.coil-kt:coil-compose:2.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 }

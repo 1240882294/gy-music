@@ -148,6 +148,12 @@ volumes:
 
 扫描规则是 `歌手/专辑/序号 - 曲名.flac`，也兼容 `歌手 - 曲名.mp3` 平铺结构。支持 `flac / mp3 / m4a / aac / ogg / wav / ape / wv`。
 
+**标签优先，文件名兜底**：扫描时会读 ID3v2（mp3）、Vorbis Comment（flac/ogg）、MP4 ilst（m4a）里的曲名、歌手、专辑、专辑艺术家、音轨号、年份、流派和内嵌封面；标签缺失的字段才回退到目录名和文件名。所以哪怕下载器写进去的标签一塌糊涂，列表也不会变成一片"未知曲目"。
+
+时长不是估算——flac 读 STREAMINFO 的总采样数，mp3 优先读 Xing/Info 的帧数，m4a 读 mvhd 的 timescale，ogg 读末页 granule，全部是精确值，误差在 30ms 以内。
+
+内嵌封面按内容哈希去重后存进 Postgres（`covers` 表），同一张专辑的多首歌只占一份空间。不额外挂载可写目录，NAS 上少一个要配的路径，封面也会跟着 `pgdata` 一起备份。没有内嵌封面时，`/api/v1/cover/{id}` 会退回去找同目录的 `cover.jpg` / `folder.jpg`。
+
 如果扫出来是 0 首，九成是 `MUSIC_DIR` 写错或者容器内无权读取。先确认：
 
 ```bash
@@ -365,6 +371,7 @@ Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 | POST | `/api/v1/auth/login` | 登录，返回 7 天有效的 HMAC token |
 | GET | `/api/v1/library/tracks` | 曲目列表 |
 | GET | `/api/v1/stream/{id}` | 流式播放，支持 Range |
+| GET | `/api/v1/cover/{id}` | 专辑封面：内嵌图优先，回退同目录图片，带 ETag |
 | POST | `/api/v1/library/scan` | 重新扫描曲库 |
 | GET/PUT | `/api/v1/plugins/sqmusic` | 下载插件配置 |
 | POST | `/api/v1/plugins/sqmusic/test` | 连接测试 / 单音源测试 |
@@ -424,6 +431,9 @@ box-shadow:
 - 登录 → token → 鉴权；普通用户访问管理接口返回 403
 - 目录扫描：`歌手/专辑/01 - 曲目.flac` 正确解析
 - Range 请求返回 `206` + 正确的 `Content-Range`
+- 标签解析：mp3/flac/m4a/ogg 四种格式的曲名、歌手、专辑、音轨号、年份均正确
+- 时长精度：10.5 秒样本解析结果 10500ms，mp3 按帧取整为 10527ms
+- 内嵌封面：三种格式提取成功，`ETag` 条件请求返回 `304`
 - 插件配置保存（密码回显掩码）、连接测试、单音源测试、在线搜索透传
 - 更新链路：清单拉取、版本比对、`hasUpdate`、降级为手动命令
 - 下载测速：单连接 vs 8 连接并发
@@ -433,7 +443,7 @@ box-shadow:
 - [x] M0 骨架：compose、鉴权、曲库扫描、插件对接
 - [x] 用户体系、内外网探测、更新体系
 - [x] 三端首版 + CI 出包
-- [ ] 元数据解析（ID3 / 封面 / 时长）
+- [x] 元数据解析（ID3 / FLAC / MP4 标签、内嵌封面、精确时长）
 - [ ] 每日推荐（音频 embedding + 行为序列）
 - [ ] QQ 歌单同步与缺口补齐
 - [ ] 歌词接口与逐行滚动

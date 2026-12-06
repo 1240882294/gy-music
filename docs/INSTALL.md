@@ -149,6 +149,16 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 返回 `200` 而不是 `206`，说明 Range 没生效，播放器里拖进度条会失效。
 
+再看一眼元数据有没有解析出来（时长和封面都是扫描阶段从文件里读的）：
+
+```bash
+curl -s "http://127.0.0.1:8080/api/v1/library/tracks?limit=3" \
+  -H "Authorization: Bearer <token>" | grep -o '"durationMs":[0-9]*\|"hasCover":[a-z]*'
+```
+
+`durationMs` 是 `0` 说明这个格式的时长还解析不出来（ape/wv/aiff 暂不支持，属正常）；
+`hasCover` 是 `false` 说明文件里没有内嵌封面，也没有同目录的 `cover.jpg`。
+
 ---
 
 ## 4. 安装客户端

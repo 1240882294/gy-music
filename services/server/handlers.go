@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -39,10 +40,10 @@ func (a *App) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := a.loadPlugin(r.Context())
 	writeJSON(w, 200, map[string]any{
-		"version": version,
-		"build":   buildTime,
+		"version":  version,
+		"build":    buildTime,
 		"musicDir": a.cfg.MusicDir,
-		"library": stats,
+		"library":  stats,
 		"plugins": []map[string]any{{
 			"id": p.ID, "name": p.Name, "configured": p.BaseURL != "", "enabled": p.Enabled,
 		}},
@@ -64,11 +65,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"token":     a.signToken(u.Username, u.Role),
-		"user":      u.Username,
-		"role":      u.Role,
+		"token":       a.signToken(u.Username, u.Role),
+		"user":        u.Username,
+		"role":        u.Role,
 		"displayName": u.DisplayName,
-		"expiresIn": int(tokenTTL.Seconds()),
+		"expiresIn":   int(tokenTTL.Seconds()),
 	})
 }
 
@@ -261,6 +262,31 @@ func (a *App) handleStream(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCover(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(params(r)["id"], 10, 64)
+
+	// 优先内嵌封面：扫描时已从音频文件里提取，并按内容哈希去重存进 covers 表。
+	// 这条路径对"整个专辑只有一个 mp3 带封面"的库特别关键。
+	var (
+		hash string
+		mime string
+		data []byte
+	)
+	err := a.db.QueryRowContext(r.Context(), `
+		SELECT c.hash, c.mime, c.data
+		FROM tracks t JOIN covers c ON c.hash = t.cover_hash
+		WHERE t.id = $1 AND t.cover_hash <> ''`, id).Scan(&hash, &mime, &data)
+	if err == nil && len(data) > 0 {
+		if mime == "" {
+			mime = "image/jpeg"
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		// ETag 用内容哈希：封面换了必然换哈希，客户端不用重新校验整个文件
+		w.Header().Set("ETag", `"`+hash+`"`)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+		return
+	}
+
+	// 没有内嵌封面，退回去找同目录的图片文件
 	rel, _, err := a.trackPath(r.Context(), id)
 	if err != nil {
 		writeErr(w, 404, "not_found", "track not found")

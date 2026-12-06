@@ -115,7 +115,11 @@ class Api {
                         artist = t.optString("artist", "未知歌手"),
                         album = t.optString("album", ""),
                         format = t.optString("format", ""),
-                        duration = t.optInt("duration", 0),
+                        // 服务端字段是 durationMs；老版本回退成秒的 duration，避免混版本时显示 0
+                        durationMs = t.optInt("durationMs", t.optInt("duration", 0) * 1000),
+                        trackNo = t.optInt("trackNo", 0),
+                        year = t.optInt("year", 0),
+                        hasCover = t.optBoolean("hasCover", false),
                     ),
                 )
             }
@@ -165,6 +169,16 @@ class Api {
      * 这里额外拼上 ?token= 作为兜底——有些反向代理会丢掉 Authorization，
      * 服务端对 /api/v1/stream/ 与 /api/v1/cover/ 两个路径也接受 query token。
      */
+    /**
+     * 封面地址。和 streamUrl 同理要带 query token——
+     * Coil 走的是自己的 OkHttp，拿不到播放服务里的拦截器。
+     */
+    fun coverUrl(id: Long): String {
+        val base = Store.server.trimEnd('/')
+        val t = Store.token
+        return if (t.isBlank()) "$base/api/v1/cover/$id" else "$base/api/v1/cover/$id?token=$t"
+    }
+
     fun streamUrl(id: Long): String {
         val base = Store.server.trimEnd('/')
         val t = Store.token
