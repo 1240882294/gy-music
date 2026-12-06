@@ -50,7 +50,7 @@ services:
   # 服务端：曲库扫描 / 鉴权 / 流式播放 / 版本更新
   # ---------------------------------------------------------------------------
   server:
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.2.0}
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.3.0}
     restart: unless-stopped
     networks: [gymusic]
     environment:
@@ -75,7 +75,7 @@ services:
       # 服务端定期拉这个仓库的 latest.json，用来判断有没有新版本
       GITHUB_REPO: ${GITHUB_REPO:-1240882294/gy-music}
       # 更新时去拉哪个镜像。开了自动更新（watchtower）就是靠这个地址
-      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.2.0}
+      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.3.0}
       # 可选：覆盖客户端下载安装包时用的加速源，逗号分隔，结尾斜杠别丢
       UPDATE_MIRRORS: ${UPDATE_MIRRORS:-}
 
@@ -114,7 +114,7 @@ services:
   # 管理后台：静态页面，只负责改配置，不放业务逻辑
   # ---------------------------------------------------------------------------
   admin:
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-0.2.0}
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-0.3.0}
     restart: unless-stopped
     networks: [gymusic]
     ports:

@@ -102,7 +102,7 @@ DATA_DIR=/volume1/docker/gymusic/pgdata
 API_PORT=18080
 ADMIN_PORT=18081
 IMAGE_REGISTRY=ghcr.dockerproxy.net             # 国内直连用这个前缀
-TAG=0.2.0
+TAG=0.3.0
 ```
 
 ### 2.3 启动
@@ -168,8 +168,8 @@ curl -s "http://127.0.0.1:8080/api/v1/library/tracks?limit=3" \
 
 | 端 | 文件 | 系统要求 |
 |---|---|---|
-| Android | `gy-music-0.2.0.apk` | Android 8.0（API 26）+ |
-| Windows | `GY-Music_0.2.0_x64-setup.exe` | Windows 10 x64 |
+| Android | `gy-music-0.3.0.apk` | Android 8.0（API 26）+ |
+| Windows | `GY-Music_0.3.0_x64-setup.exe` | Windows 10 x64 |
 | HarmonyOS | `GY-Music_0.2.0_harmony_unsigned.hap` | HarmonyOS NEXT / API 12+ |
 
 全部在 [Releases](https://github.com/1240882294/gy-music/releases/latest) 下载。
@@ -184,7 +184,7 @@ curl -s "http://127.0.0.1:8080/api/v1/library/tracks?limit=3" \
 
 ### Windows
 
-1. 双击 `GY-Music_0.2.0_x64-setup.exe`。
+1. 双击 `GY-Music_0.3.0_x64-setup.exe`。
 2. 首次运行 Windows 可能弹「已保护你的电脑」→ **更多信息 → 仍要运行**（安装包未做代码签名，属正常）。
 3. 填地址登录。Tauri 2 打包，装完约 8 MB。
 
@@ -200,7 +200,7 @@ hdc install gy-music-signed.hap
 包信息：`bundleName=com.gymusic.app`，`versionName=0.2.0`，`versionCode=2`，`targetAPIVersion=12`，
 `deviceTypes=phone/tablet/2in1`。
 
-想自己构建或让 DevEco 自动签名，下载 `gy-music-harmony-src-0.2.0.zip` 解压后用 DevEco Studio 打开：
+想自己构建或让 DevEco 自动签名，下载 `gy-music-harmony-src-0.3.0.zip` 解压后用 DevEco Studio 打开：
 **Project Structure → Signing Configs → Automatically generate signature → Sign In → OK**，
 然后 **Build → Build Hap(s)**。
 
