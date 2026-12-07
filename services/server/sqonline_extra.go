@@ -179,14 +179,24 @@ func firstArtistName(s string) string {
 // 之前下载是"交给 SQMusic 就完事了"，文件落盘后没人通知扫描器，
 // 手机端搜不到，用户以为下载失败。这里用一个短生命周期的轮询把
 // 「下载器完成 → 扫描入库」这条链接上，用户不用再去插件页点刷新。
+// watchSlots 限制同时盯着的任务数：一次下十首也只会开 8 个轮询，
+// 后面的跳过（下一次下载或手动刷新曲库一样能扫到），避免把上游打成靶子。
+var watchSlots = make(chan struct{}, 8)
+
 func (a *App) watchOnlineDownload(title, artist string) {
 	if strings.TrimSpace(title) == "" {
+		return
+	}
+	select {
+	case watchSlots <- struct{}{}:
+	default:
 		return
 	}
 	wantTitle := normName(title)
 	wantArtist := normName(firstArtistName(artist))
 
 	go func() {
+		defer func() { <-watchSlots }()
 		deadline := time.Now().Add(15 * time.Minute)
 		for time.Now().Before(deadline) {
 			time.Sleep(8 * time.Second)
