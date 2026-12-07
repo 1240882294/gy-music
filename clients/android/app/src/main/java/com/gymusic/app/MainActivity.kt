@@ -144,6 +144,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -328,7 +329,20 @@ private fun Root(controller: MediaController?) {
         return api.streamUrl(t)
     }
 
+    /**
+     * 这首歌现在能不能放。
+     *
+     * 在线时一切都能试（失败了还有服务端兜底）；离线时只有磁盘上有文件的才行——
+     * 没缓存的歌硬装进播放器，用户只会看到进度条不走、然后弹一条看不懂的错。
+     */
+    fun playableNow(t: Track): Boolean =
+        AudioStore.localFile(t) != null || !api.offline
+
     fun play(t: Track, list: List<Track>? = null) {
+        if (!playableNow(t)) {
+            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+            return
+        }
         current = t
         when {
             !list.isNullOrEmpty() -> queue = list
@@ -358,8 +372,9 @@ private fun Root(controller: MediaController?) {
         // 边听边存：边播边把整首拉进缓存目录，下次点同一首直接本地起播。
         // 在线歌也存一份（走服务端代理流），断网时榜单里听过的还能放。
         // 已经在本地/缓存里的不必再拉一遍——推荐里本地歌占一半，重复下载纯浪费流量。
+        // 离线时当然也没法存，直接跳过。
         // 单独开 IO 协程，慢网也不会卡住播放。
-        if (Store.cacheAuto && AudioStore.localFile(t) == null) {
+        if (Store.cacheAuto && !api.offline && AudioStore.localFile(t) == null) {
             scope.launch(Dispatchers.IO) {
                 runCatching { AudioStore.cache(api.streamUrl(t), t) }
                 cacheTick += 1
@@ -410,24 +425,32 @@ private fun Root(controller: MediaController?) {
         val q = queue.ifEmpty { tracks }
         if (q.isEmpty()) return
         if (shuffle && q.size > 1) {
-            val cand = q.filter { it.id != current?.id }
+            val cand = q.filter { it.id != current?.id && playableNow(it) }
             cand.randomOrNull()?.let { play(it, q) }
             return
         }
         val i = q.indexOfFirst { it.id == current?.id }
-        val nxt = when {
-            i in 0 until q.lastIndex -> q[i + 1]
-            // 最后一首：手动点就绕回第一首，自动播完则交给下面的分支停住
-            q.size > 1 && !auto -> q.first()
-            else -> null
+
+        // 从当前往后找第一首「现在能放」的。离线时没缓存的那几首直接跳过，
+        // 否则连按三次下一曲，三次都弹同一句"还没缓存"。
+        if (i >= 0) {
+            val end = if (auto) q.lastIndex else i + q.size - 1
+            for (k in i + 1..end) {
+                val cand = q[k % q.size]
+                if (playableNow(cand)) {
+                    play(cand, q)
+                    return
+                }
+            }
+            // 手动按了下一曲却一首能放的都没有：说清楚，别让人以为是按钮坏了
+            if (!auto && api.offline && q.size > 1) {
+                error = "离线模式：队列里其余 ${q.size - 1} 首还没缓存"
+                return
+            }
         }
-        when {
-            nxt != null -> play(nxt, q)
-            auto && radio -> extendRadio()
-            // 自动播完且没有续播：停在这里。单曲循环交给播放器的 repeat 模式，
-            // 我们不去主动重播，否则「播完下一首」会变成无限重来。
-            else -> Unit
-        }
+        if (auto && radio && !api.offline) extendRadio()
+        // 自动播完且没有续播：停在这里。单曲循环交给播放器的 repeat 模式，
+        // 我们不去主动重播，否则「播完下一首」会变成无限重来。
     }
 
     fun prev() {
@@ -439,10 +462,14 @@ private fun Root(controller: MediaController?) {
         val q = queue.ifEmpty { tracks }
         if (q.isEmpty()) return
         val i = q.indexOfFirst { it.id == current?.id }
-        when {
-            i > 0 -> play(q[i - 1], q)
-            // 第一首按上一曲：绕到最后，至少给个反馈，别像坏了一样
-            q.size > 1 -> play(q.last(), q)
+        if (i < 0) return
+        // 往前找第一首能放的；第一首按上一曲时绕到最后
+        for (k in 1 until q.size) {
+            val cand = q[Math.floorMod(i - k, q.size)]
+            if (playableNow(cand)) {
+                play(cand, q)
+                return
+            }
         }
     }
 
@@ -492,6 +519,16 @@ private fun Root(controller: MediaController?) {
 
     /** 拉榜单。refresh=true 是用户点了「立即刷新」，会强制服务端回源。 */
     fun loadRank(bang: String = rankBang, refresh: Boolean = false) {
+        // 先把这个榜的磁盘快照摆上：断网时切榜也能看到上次的内容，
+        // 不用等请求失败才回退（那中间的几秒界面是空的）。
+        if (!refresh) {
+            val cached = api.offlineRank(bang)
+            when {
+                cached?.items?.isNotEmpty() == true -> rank = cached
+                // 离线且这个榜从没拉过：宁可显示"没拉到"，也不要挂上一个榜的歌
+                api.offline -> rank = null
+            }
+        }
         if (refresh) rankRefreshing = true else rankLoading = true
         scope.launch {
             runCatching { api.onlineRank(bang, 50, refresh) }
@@ -500,7 +537,8 @@ private fun Root(controller: MediaController?) {
                     if (refresh) Store.rankRefreshedAt = System.currentTimeMillis()
                 }
                 .onFailure {
-                    error = if (refresh) "榜单刷新失败：${it.message}" else error
+                    // 离线时榜单已经用快照显示出来了，不再弹红条
+                    if (!api.offline) error = if (refresh) "榜单刷新失败：${it.message}" else error
                     Logs.add("rank", (it.message ?: "").toString())
                 }
             rankLoading = false
@@ -510,6 +548,9 @@ private fun Root(controller: MediaController?) {
 
     /** 换一批：服务端会按新的收听记录重算（要现搜音源，慢几秒）。 */
     fun loadGuess(refresh: Boolean = false) {
+        if (!refresh && guess == null) {
+            api.offlineGuess()?.let { if (it.items.isNotEmpty()) guess = it }
+        }
         if (refresh) guessRefreshing = true else guessLoading = true
         scope.launch {
             runCatching { api.guess(40, refresh) }
@@ -517,10 +558,23 @@ private fun Root(controller: MediaController?) {
                 .onFailure {
                     // 0.10.2 及更早的服务端没有这个接口，失败不该影响首页其他内容
                     Logs.add("guess", it.message ?: "")
-                    if (refresh) error = "重算推荐失败：${it.message}"
+                    if (refresh && !api.offline) error = "重算推荐失败：${it.message}"
                 }
             guessLoading = false
             guessRefreshing = false
+        }
+    }
+
+    /** 网络恢复后手动重试：把首屏几块整体再拉一遍。 */
+    fun retryOnline() {
+        error = ""
+        scope.launch {
+            runCatching { api.tracksAll() }.onSuccess { tracks = it }
+            reloadFavs()
+            runCatching { api.daily() }.onSuccess { daily = it }
+            runCatching { api.history() }.onSuccess { history = it }
+            loadRank(rankBang)
+            loadGuess()
         }
     }
 
@@ -528,9 +582,29 @@ private fun Root(controller: MediaController?) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
         error = ""
+
+        // 先铺磁盘快照：断网时这就是全部内容，联网成功后再被新数据覆盖。
+        // 顺序放在请求之前，是为了让"打开 App"第一帧就有东西，不是白屏等超时。
+        // 解析几百上千首 JSON 也不该占主线程，统一放 IO。
+        withContext(Dispatchers.IO) {
+            api.offlineTracks()?.let {
+                tracks = it
+                loading = false
+            }
+            api.offlineFavorites()?.let { if (it.isNotEmpty()) favorites = it }
+            api.offlineFavIds().let { if (it.isNotEmpty()) favIds = it }
+            api.offlineHistory()?.let { if (it.isNotEmpty()) history = it }
+            api.offlineDaily()?.let { if (it.isNotEmpty()) daily = it }
+            api.offlineGuess()?.let { if (it.items.isNotEmpty()) guess = it }
+        }
+
         runCatching { api.tracksAll() }
             .onSuccess { tracks = it }
-            .onFailure { error = it.message ?: "加载失败" }
+            .onFailure {
+                // 离线时顶部已经有专门的提示条，不必再堆一条红色错误
+                if (api.offline) Logs.add("offline", "曲库未能更新：${it.message}")
+                else error = it.message ?: "加载失败"
+            }
         reloadFavs()
         loading = false
 
@@ -574,13 +648,28 @@ private fun Root(controller: MediaController?) {
         val (t, pos) = saved
         resumePos = pos
         current = t
-        queue = listOf(t)
+        // 队列一起恢复：只记当前这首的话，重启后「上一首/下一首」就没得走了。
+        // 用落盘的那条队列，并把其中同一首替换成最新的这份（音质/封面可能是后来改的）。
+        val savedQueue = Store.loadQueue()
+        queue = if (savedQueue.any { it.id == t.id }) {
+            savedQueue.map { if (it.id == t.id) t else it }
+        } else {
+            listOf(t)
+        }
         // 播放服务还活着（从后台切回来）：不要重新 prepare，保留现有进度
         if (c.mediaItemCount > 0) return@LaunchedEffect
+        // 断网且这首没缓存：界面上仍显示它，但不往播放器里装必然失败的流
+        if (!playableNow(t)) return@LaunchedEffect
         c.setMediaItem(MediaItem.fromUri(playUrl(t)), pos)
         c.prepare()
         c.pause()
         playing = false
+    }
+
+    // 队列一变就落盘（切歌、加队列、换列表）。只写一条 JSON，几十 KB，
+    // 比每次播放都写省得多——saveLast 那个每 3 秒跑一次的循环不带它。
+    LaunchedEffect(queue) {
+        if (queue.isNotEmpty()) Store.saveQueue(queue)
     }
 
     // 播放中每 3 秒记一次位置。间隔太长会丢进度，太短则频繁写盘没有意义。
@@ -628,6 +717,10 @@ private fun Root(controller: MediaController?) {
         val c = controller ?: return
         val t = current
         if (c.mediaItemCount == 0 && t != null) {
+            if (!playableNow(t)) {
+                error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+                return
+            }
             // 优先用本地最近一次落盘的位置；手头没有就用内存里的
             val start = Store.loadLast()
                 ?.takeIf { it.first.id == t.id }
@@ -676,6 +769,26 @@ private fun Root(controller: MediaController?) {
         }
         delay(300)
         searching = true
+
+        // 离线：直接在曲库快照里过滤。此时 /search 必然失败，
+        // 与其弹一条"搜索失败"，不如让用户还能翻自己已经缓存下来的歌。
+        if (api.offline) {
+            val k = q.lowercase()
+            val hit = tracks.filter {
+                it.title.lowercase().contains(k) ||
+                    it.artist.lowercase().contains(k) ||
+                    it.album.lowercase().contains(k)
+            }
+            searchResults = hit
+            onlineSongs = emptyList()
+            searchNote = if (hit.isEmpty()) {
+                "离线模式：曲库快照里没有「$q」"
+            } else {
+                "离线模式：只在曲库快照里搜到 ${hit.size} 首"
+            }
+            searching = false
+            return@LaunchedEffect
+        }
 
         // 第一步：本地曲库。命中就直接用，不打扰网络音源。
         val local = runCatching { api.search(q) }
@@ -1000,6 +1113,37 @@ private fun Root(controller: MediaController?) {
                     modifier = Modifier.weight(1f),
                 )
                 Text("›", color = GYPrimary, fontSize = 15.sp)
+            }
+        }
+
+        // 离线提示：不是"出错"，是网络断了。界面上的曲库、榜单、推荐都来自
+        // 磁盘快照，已缓存的歌照常能放，所以用琥珀色而不是红色。
+        if (api.offline) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFF5B84E).copy(alpha = 0.12f))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("离线", color = Color(0xFFF5B84E), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "显示上次缓存的内容，已缓存的歌可正常播放",
+                    color = GYText.copy(alpha = 0.82f),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "重试",
+                    color = Color(0xFFF5B84E),
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.clickable { retryOnline() },
+                )
             }
         }
 

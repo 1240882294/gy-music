@@ -1,18 +1,49 @@
 package com.gymusic.app
 
 import android.app.Application
+import coil.Coil
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
 import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.Logs
+import com.gymusic.app.data.OfflineCache
 import com.gymusic.app.data.Store
 import java.io.File
 
-class GYApp : Application() {
+class GYApp : Application(), ImageLoaderFactory {
+
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
         AudioStore.init(this)
+        // 离线快照与封面缓存放 filesDir，和音频缓存彻底分开
+        OfflineCache.init(this)
+        // 显式安装单例，不依赖 AsyncImage 自己去查 Application 是不是 factory：
+        // 这条链路一旦没走通，封面就会落回 cacheDir，断网后全变灰块。
+        Coil.setImageLoader(newImageLoader())
         installCrashLog()
     }
+
+    /**
+     * 封面磁盘缓存指到 offline/images。
+     *
+     * Coil 默认放 cacheDir/image_cache —— 那是「可被系统随时清掉」的目录，
+     * 手机存储紧张时一清，断网打开首页所有封面全变灰块。放到 filesDir 之后：
+     *   - 我们自己的「清空音频缓存」不会碰它
+     *   - 系统回收缓存目录也不会带走它
+     * respectCacheHeaders(false)：封面是外链，很多源带 no-cache 头，
+     * 不忽略的话每张图都要回源，离线时必然加载失败。
+     */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .diskCache {
+            DiskCache.Builder()
+                .directory(File(filesDir, "offline/images"))
+                .maxSizeBytes(256L * 1024 * 1024)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .build()
 
     /**
      * 崩溃落盘。

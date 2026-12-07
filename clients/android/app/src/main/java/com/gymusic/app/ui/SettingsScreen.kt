@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.gymusic.app.data.Api
 import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.ChangelogEntry
+import com.gymusic.app.data.OfflineCache
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.update.Updater
@@ -112,6 +113,9 @@ fun SettingsScreen(
     var dlCount by remember { mutableStateOf(0) }
     var storeTick by remember { mutableStateOf(0) }
     var localSongs by remember { mutableStateOf<List<AudioStore.LocalSong>>(emptyList()) }
+    // 离线数据（接口快照 + 封面）单独计量：它和音频缓存是两套账，清音频时不删
+    var offlineBytes by remember { mutableStateOf(0L) }
+    var offlineCount by remember { mutableStateOf(0) }
     var serverVer by remember { mutableStateOf("") }
     // 在线音质：auto 交给服务端挑最高；其余按用户选的码率去要
     var quality by remember { mutableStateOf(Store.onlineQuality) }
@@ -161,6 +165,8 @@ fun SettingsScreen(
             dlBytes = AudioStore.downloadBytes()
             dlCount = AudioStore.downloadCount()
             localSongs = AudioStore.localSongs()
+            offlineBytes = OfflineCache.bytes()
+            offlineCount = OfflineCache.count()
         }
     }
 
@@ -568,6 +574,20 @@ fun SettingsScreen(
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
                     SettingRow("已缓存音频", AudioStore.fmtSize(audioCacheBytes))
                     SettingRow("已下载到本地", "$dlCount 首 · ${AudioStore.fmtSize(dlBytes)}")
+                    // 离线数据是另一套账：它是断网时首页还能用的全部依据，
+                    // 所以界面上单独列出来，并写明"清音频不会动它"。
+                    SettingRow(
+                        "离线数据",
+                        "${AudioStore.fmtSize(offlineBytes)} · $offlineCount 份快照",
+                    )
+                    Text(
+                        "曲库、榜单、推荐、歌单和封面图的快照。断网时全靠它把界面还原，" +
+                            "所以「清空音频缓存」不会删除它。",
+                        color = Color.White.copy(alpha = 0.32f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    )
 
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -616,7 +636,7 @@ fun SettingsScreen(
                                     AudioStore.clearCache()
                                     storeTick += 1
                                 }
-                                msg = "音频缓存已清空"
+                                msg = "音频缓存已清空，离线数据与封面已保留"
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -625,6 +645,14 @@ fun SettingsScreen(
                         Spacer(Modifier.weight(1f))
                         Text(AudioStore.fmtSize(audioCacheBytes), color = GYDim, fontSize = 11.5.sp)
                     }
+                    Text(
+                        "只删除边听边存下来的音频文件。下载、离线数据、封面缩略图都会保留，" +
+                            "清理后断网打开 App 仍有界面和已下载的歌。",
+                        color = Color.White.copy(alpha = 0.32f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    )
                 }
             }
 

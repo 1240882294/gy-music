@@ -146,6 +146,23 @@ object Store {
     }
 
     fun clearLast() {
-        sp.edit().remove("lastTrack").remove("lastPos").apply()
+        sp.edit().remove("lastTrack").remove("lastPos").remove("queue").apply()
+    }
+
+    // ---------------------------------------------------------------- 播放队列
+    // 只记「当前哪一首」是不够的：重启后队列里只剩一首，上一首/下一首就死了。
+    // 整条队列存成 JSON（100 首约几十 KB），切歌时写一次，不影响播放。
+    // 上限 300 首：再长的队列也没人真按上一首翻回去，反而拖慢启动。
+
+    fun saveQueue(list: List<Track>) {
+        if (list.isEmpty()) return
+        sp.edit().putString("queue", TrackCodec.encodeList(list.take(300))).apply()
+    }
+
+    fun loadQueue(): List<Track> =
+        TrackCodec.decodeList(sp.getString("queue", "")) ?: emptyList()
+
+    fun clearQueue() {
+        sp.edit().remove("queue").apply()
     }
 }

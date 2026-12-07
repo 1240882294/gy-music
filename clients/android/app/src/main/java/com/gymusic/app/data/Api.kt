@@ -1,5 +1,8 @@
 package com.gymusic.app.data
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -20,6 +23,17 @@ import java.util.concurrent.TimeUnit
  *   并发探测所有候选地址的 /healthz → 取最快 → 缓存 → 连续失败再重探。
  */
 class Api {
+
+    /**
+     * 最近一次请求是否因为「连不上服务器」失败。
+     *
+     * 用 Compose 的 state 而不是普通 Boolean：界面顶部要实时显示
+     * 「离线模式」，网络一恢复就得自动消失，不能等用户手动刷新。
+     * 只认 IOException（断网、DNS、超时），HTTP 4xx/5xx 不算离线——
+     * 那是服务端还活着，只是这次请求有问题。
+     */
+    var offline by mutableStateOf(false)
+        private set
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -91,15 +105,73 @@ class Api {
                     Logs.add("http", "$method $path → ${resp.code} ${msg.take(120)}")
                     throw RuntimeException(msg.ifBlank { "HTTP ${resp.code}" })
                 }
+                // 能收到响应就说明链路是通的
+                offline = false
                 return text
             }
         } catch (e: RuntimeException) {
             throw e
         } catch (e: Exception) {
             // 网络层异常（超时、DNS、连接被拒）最容易在日志里看出原因
+            if (e is java.io.IOException) offline = true
             Logs.add("http", "$method $path 失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim())
             throw e
         }
+    }
+
+    // ---------------------------------------------------------------- 离线快照
+    // 每个 key 用账号前缀隔离：同一台手机换个账号登录，断网时不能看到上一个人的曲库。
+    // 只有网络层失败才回退到快照；401/404 这类服务端明确的错误照常抛给调用方。
+
+    private fun ckey(name: String): String {
+        val who = Store.user.ifBlank { "anon" }.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        return "${who}__$name"
+    }
+
+    private fun cachePut(name: String, text: String) = OfflineCache.put(ckey(name), text)
+
+    private fun cacheGet(name: String): String? = OfflineCache.get(ckey(name))
+
+    /** 快照写入时间（毫秒），0 表示没有快照。 */
+    fun cachedAt(name: String): Long = OfflineCache.savedAt(ckey(name))
+
+    private fun trackSnapshot(name: String): List<Track>? =
+        TrackCodec.decodeList(cacheGet(name))
+
+    // ---------------------------------------------------------------- 首屏预铺
+    // 打开 App 时先同步读磁盘快照把界面填满，再去请求网络。
+    // 完全断网时不会白屏，也不会先等 3 秒连接超时才出内容。
+
+    fun offlineTracks(): List<Track>? = trackSnapshot("tracks")
+
+    fun offlineFavorites(): List<Track>? {
+        val local = trackSnapshot("favorites")
+        val online = offlineOnlineFavs()?.map { it.toTrack() }
+        if (local == null && online == null) return null
+        return local.orEmpty() + online.orEmpty()
+    }
+
+    fun offlineOnlineFavs(): List<OnlineSong>? =
+        cacheGet("online_favs")?.let { runCatching { parseOnlineFavs(it) }.getOrNull() }
+
+    fun offlineHistory(): List<Track>? = trackSnapshot("history")
+
+    fun offlineDaily(): List<Track>? = trackSnapshot("daily")
+
+    fun offlinePlaylists(): List<Playlist>? =
+        cacheGet("playlists")?.let { runCatching { parsePlaylists(it) }.getOrNull() }
+
+    fun offlineRank(bang: String): RankData? =
+        cacheGet("rank_$bang")?.let { runCatching { parseRank(it) }.getOrNull() }
+
+    fun offlineGuess(): GuessData? =
+        cacheGet("guess")?.let { runCatching { parseGuess(it) }.getOrNull() }
+
+    /** 收藏快照里的 id 集合：离线时爱心也得是点亮的。 */
+    fun offlineFavIds(): Set<Long> {
+        val local = trackSnapshot("favorites").orEmpty().map { it.id }
+        val online = offlineOnlineFavs().orEmpty().map { it.toTrack().id }
+        return (local + online).toSet()
     }
 
     /**
@@ -143,16 +215,33 @@ class Api {
         val out = ArrayList<Track>()
         var offset = 0
         var total = -1
-        while (true) {
-            val text = request("/api/v1/library/tracks?limit=$pageSize&offset=$offset")
-            val o = JSONObject(text)
-            val batch = parseTracks(text)
-            out.addAll(batch)
-            total = o.optInt("total", out.size)
-            offset += batch.size
-            if (batch.isEmpty() || batch.size < pageSize || out.size >= total) break
+        try {
+            while (true) {
+                val text = request("/api/v1/library/tracks?limit=$pageSize&offset=$offset")
+                val o = JSONObject(text)
+                val batch = parseTracks(text)
+                out.addAll(batch)
+                total = o.optInt("total", out.size)
+                offset += batch.size
+                if (batch.isEmpty() || batch.size < pageSize || out.size >= total) break
+            }
+        } catch (e: Exception) {
+            // 翻到一半断网：已经拿到的那些照用，别把整页清空。
+            // 但不要写快照——半份曲库覆盖掉完整的那份，下次离线就少歌了。
+            if (out.isNotEmpty()) {
+                Logs.add("library", "曲库翻页中断，先用已取到的 ${out.size} 首")
+                return@withContext out
+            }
+            if (offline) {
+                trackSnapshot("tracks")?.let {
+                    Logs.add("offline", "曲库读自离线快照：${it.size} 首")
+                    return@withContext it
+                }
+            }
+            throw e
         }
         Logs.add("library", "曲库全量 ${out.size} 首（服务端 $total）")
+        cachePut("tracks", TrackCodec.encodeList(out))
         out
     }
 
@@ -184,7 +273,12 @@ class Api {
 
     /** 只取 id：进曲库时一次拿到，列表里据此点亮爱心。 */
     suspend fun favoriteIds(): Set<Long> = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/favorites/ids")
+        val text = try {
+            request("/api/v1/favorites/ids")
+        } catch (e: Exception) {
+            if (offline) return@withContext offlineFavIds()
+            throw e
+        }
         val arr = JSONObject(text).optJSONArray("ids") ?: return@withContext emptySet()
         buildSet {
             for (i in 0 until arr.length()) add(arr.getLong(i))
@@ -192,16 +286,38 @@ class Api {
     }
 
     suspend fun favorites(): List<Track> = withContext(Dispatchers.IO) {
-        parseTracks(request("/api/v1/favorites?limit=500"))
+        val list = try {
+            parseTracks(request("/api/v1/favorites?limit=500"))
+        } catch (e: Exception) {
+            if (offline) trackSnapshot("favorites")?.let { return@withContext it }
+            throw e
+        }
+        cachePut("favorites", TrackCodec.encodeList(list))
+        list
     }
 
     suspend fun history(limit: Int = 50): List<Track> = withContext(Dispatchers.IO) {
-        parseTracks(request("/api/v1/history?limit=$limit"))
+        val list = try {
+            parseTracks(request("/api/v1/history?limit=$limit"))
+        } catch (e: Exception) {
+            if (offline) trackSnapshot("history")?.let { return@withContext it }
+            throw e
+        }
+        cachePut("history", TrackCodec.encodeList(list))
+        list
     }
 
     suspend fun daily(limit: Int = 30, refresh: Int = 0): List<Track> = withContext(Dispatchers.IO) {
         val extra = if (refresh > 0) "&refresh=$refresh" else ""
-        parseTracks(request("/api/v1/recommend/daily?limit=$limit$extra"))
+        val list = try {
+            parseTracks(request("/api/v1/recommend/daily?limit=$limit$extra"))
+        } catch (e: Exception) {
+            // 换一批失败时给上次那份，总比整块清空好
+            if (offline) trackSnapshot("daily")?.let { return@withContext it }
+            throw e
+        }
+        cachePut("daily", TrackCodec.encodeList(list))
+        list
     }
 
     /** 队列播完时补充的歌：同歌手/专辑/流派，排除近 2 小时听过的。 */
@@ -230,8 +346,19 @@ class Api {
     // ---------------------------------------------------------------- 歌单
 
     suspend fun playlists(): List<Playlist> = withContext(Dispatchers.IO) {
-        val arr = JSONObject(request("/api/v1/playlists")).optJSONArray("items") ?: return@withContext emptyList()
-        buildList {
+        val text = try {
+            request("/api/v1/playlists")
+        } catch (e: Exception) {
+            if (offline) cacheGet("playlists")?.let { return@withContext parsePlaylists(it) }
+            throw e
+        }
+        cachePut("playlists", text)
+        parsePlaylists(text)
+    }
+
+    private fun parsePlaylists(text: String): List<Playlist> {
+        val arr = JSONObject(text).optJSONArray("items") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val p = arr.getJSONObject(i)
                 add(
@@ -395,7 +522,20 @@ class Api {
     ): RankData = withContext(Dispatchers.IO) {
         val q = "/api/v1/plugins/sqmusic/rank?bang=$bang&limit=$limit" +
             if (refresh) "&refresh=1" else ""
-        val o = JSONObject(request(q))
+        val text = try {
+            request(q).also { cachePut("rank_$bang", it) }
+        } catch (e: Exception) {
+            // 断网时把上次这份榜单原样拿回来，点歌仍能播缓存过的
+            if (offline) {
+                cacheGet("rank_$bang")?.let { return@withContext parseRank(it) }
+            }
+            throw e
+        }
+        parseRank(text)
+    }
+
+    private fun parseRank(text: String): RankData {
+        val o = JSONObject(text)
         val items = mutableListOf<OnlineSong>()
         o.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) items.add(parseOnlineSong(arr.getJSONObject(i)))
@@ -407,8 +547,7 @@ class Api {
                 bangs.add(RankBoard(x.optString("id"), x.optString("name")))
             }
         }
-        Logs.add("plugin", "榜单「${o.optString("name")}」→ ${items.size} 首")
-        RankData(
+        return RankData(
             name = o.optString("name"),
             pub = o.optString("pub"),
             items = items,
@@ -429,7 +568,17 @@ class Api {
      */
     suspend fun guess(limit: Int = 40, refresh: Boolean = false): GuessData = withContext(Dispatchers.IO) {
         val q = "/api/v1/recommend/guess?limit=$limit" + if (refresh) "&refresh=1" else ""
-        val o = JSONObject(request(q))
+        val text = try {
+            request(q).also { cachePut("guess", it) }
+        } catch (e: Exception) {
+            if (offline) cacheGet("guess")?.let { return@withContext parseGuess(it) }
+            throw e
+        }
+        parseGuess(text)
+    }
+
+    private fun parseGuess(text: String): GuessData {
+        val o = JSONObject(text)
         val items = mutableListOf<GuessSong>()
         o.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -462,7 +611,7 @@ class Api {
             }
         }
         val based = o.optJSONObject("basedOn")
-        GuessData(
+        return GuessData(
             items = items,
             artists = artists,
             updatedAt = o.optString("updatedAt"),
@@ -523,9 +672,19 @@ class Api {
 
     /** 网络歌曲收藏列表。 */
     suspend fun onlineFavs(): List<OnlineSong> = withContext(Dispatchers.IO) {
-        val o = JSONObject(request("/api/v1/favorites/online?limit=500"))
-        val arr = o.optJSONArray("items") ?: return@withContext emptyList()
-        buildList {
+        val text = try {
+            request("/api/v1/favorites/online?limit=500").also { cachePut("online_favs", it) }
+        } catch (e: Exception) {
+            if (offline) cacheGet("online_favs")?.let { return@withContext parseOnlineFavs(it) }
+            throw e
+        }
+        parseOnlineFavs(text)
+    }
+
+    private fun parseOnlineFavs(text: String): List<OnlineSong> {
+        val o = JSONObject(text)
+        val arr = o.optJSONArray("items") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val x = arr.getJSONObject(i)
                 add(

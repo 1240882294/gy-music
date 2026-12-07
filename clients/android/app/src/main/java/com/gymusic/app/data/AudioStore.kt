@@ -319,6 +319,9 @@ object AudioStore {
                 runCatching {
                     // 缓存失败不该影响播放，静默记一行日志即可
                     val f = fetch(url, cacheDir, t)
+                    // 元数据也要记：离线时"我的下载与缓存"里靠它显示歌名，
+                    // 不记的话缓存文件会以 id 当标题出现在列表里。
+                    rememberMeta(t)
                     Logs.add("cache", "已缓存：${t.title} ${f.length() / 1024}KB")
                     trimCache()
                 }.onFailure { Logs.add("cache", "缓存失败：${t.title} ${it.message}") }
@@ -343,7 +346,10 @@ object AudioStore {
 
     fun clearDownloads(): Int {
         var n = 0
-        downloadsDir.listFiles()?.forEach { if (it.delete()) n++ }
+        // 索引文件不是歌曲，留着：缓存目录里的歌名还靠它显示
+        downloadsDir.listFiles()?.forEach {
+            if (it.name != INDEX && it.delete()) n++
+        }
         return n
     }
 
