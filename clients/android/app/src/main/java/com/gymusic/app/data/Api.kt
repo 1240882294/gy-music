@@ -239,9 +239,73 @@ class Api {
         }
     }
 
+    // ---------------------------------------------------------------- 插件 / 歌词索引
+
+    /** 插件列表：目前只有 SQMusic 一个，服务端返回的密码已打码。 */
+    suspend fun plugins(): List<PluginInfo> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(request("/api/v1/plugins")).optJSONArray("items")
+            ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val sources = mutableListOf<PluginSource>()
+                o.optJSONArray("sources")?.let { ss ->
+                    for (j in 0 until ss.length()) {
+                        val s = ss.getJSONObject(j)
+                        sources.add(
+                            PluginSource(
+                                id = s.optString("id"),
+                                label = s.optString("label"),
+                                enabled = s.optBoolean("enabled", false),
+                            ),
+                        )
+                    }
+                }
+                add(
+                    PluginInfo(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        baseUrl = o.optString("baseUrl"),
+                        enabled = o.optBoolean("enabled", false),
+                        sources = sources,
+                        lastTestOk = o.optBoolean("lastTestOk", false),
+                        lastError = o.optString("lastError"),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 测一次在线音源连通性，返回（是否成功，给用户看的一句话）。 */
+    suspend fun testPlugin(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val o = JSONObject(request("/api/v1/plugins/$id/test", "POST", JSONObject()))
+        val ok = o.optBoolean("ok", false)
+        val msg = if (ok) {
+            "连接正常 · ${o.optLong("latencyMs")}ms"
+        } else {
+            o.optString("error").ifBlank { "连接失败" }
+        }
+        ok to msg
+    }
+
+    /**
+     * 歌词索引状态；rebuild = true 时强制重建。
+     * 返回一句话给界面显示，失败抛异常由调用方兜底。
+     */
+    suspend fun lyricIndex(rebuild: Boolean = false): String = withContext(Dispatchers.IO) {
+        val text = if (rebuild) {
+            request("/api/v1/system/lyrics/rebuild", "POST", JSONObject())
+        } else {
+            request("/api/v1/system/lyrics")
+        }
+        val o = JSONObject(text)
+        val files = o.optInt("files", 0)
+        val roots = o.optJSONArray("roots")?.length() ?: 0
+        if (files == 0) "还没有索引到 .lrc 文件（扫描 $roots 个目录）" else "已索引 $files 个歌词文件"
+    }
+
     /** 服务端最近日志，仅管理员可读；普通账号会拿到 403，界面按失败处理。 */
-    suspend fun serverLogs(limit: Int = 300): List<ServerLog> = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/system/logs?limit=$limit")
+    suspend fun serverLogs(limit: Int = 300): List<ServerLog> = withContext(Dispatchers.IO) {        val text = request("/api/v1/system/logs?limit=$limit")
         val arr = JSONObject(text).optJSONArray("items") ?: return@withContext emptyList()
         buildList {
             for (i in 0 until arr.length()) {

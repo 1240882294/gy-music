@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.0"
+	version   = "0.9.2"
 	buildTime = "dev"
 )
 
@@ -32,6 +32,7 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 	MusicDir    string
+	LyricDir    string
 	AdminUser   string
 	AdminPass   string
 	Secret      string
@@ -42,6 +43,7 @@ type App struct {
 	db   *sql.DB
 	sq   *SQMusic
 	scan *Scanner
+	lyr  *LyricIndex
 }
 
 // ---------------------------------------------------------------- router
@@ -105,6 +107,7 @@ func main() {
 		Port:        env("PORT", "8080"),
 		DatabaseURL: env("DATABASE_URL", "postgres://music:music@localhost:5432/music?sslmode=disable"),
 		MusicDir:    env("MUSIC_DIR", "/music"),
+		LyricDir:    env("LYRIC_DIR", ""),
 		AdminUser:   env("ADMIN_USER", "admin"),
 		AdminPass:   env("ADMIN_PASSWORD", "admin"),
 		Secret:      env("JWT_SECRET", "dev-secret-change-me"),
@@ -125,6 +128,7 @@ func main() {
 	app := &App{cfg: cfg, db: db}
 	app.sq = NewSQMusic()
 	app.scan = NewScanner(db, cfg.MusicDir)
+	app.lyr = NewLyricIndex()
 
 	// 首次启动后台扫一次，不阻塞
 	go func() {
@@ -132,6 +136,11 @@ func main() {
 			log.Printf("initial scan: %v", err)
 		} else {
 			log.Printf("initial scan done: %d tracks", n)
+		}
+		// 扫描完再建歌词索引：两个遍历串行，避免同时打满磁盘
+		app.lyr.ensure(app.lyricRoots())
+		if st := app.lyr.Stats(); st["files"] != nil {
+			log.Printf("lyric index ready: %v lrc files", st["files"])
 		}
 	}()
 
@@ -299,6 +308,8 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/stream/{id}", true, a.handleStream)
 	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
 	r.Handle("GET", "/api/v1/lyrics/{id}", true, a.handleLyrics)
+	r.Handle("GET", "/api/v1/system/lyrics", true, a.handleLyricIndex)
+	r.Handle("POST", "/api/v1/system/lyrics/rebuild", true, a.handleLyricRebuild)
 
 	// 搜索 / 歌手 / 专辑 / 聆听报告
 	r.Handle("GET", "/api/v1/library/search", true, a.handleLibrarySearch)

@@ -201,6 +201,8 @@ func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
 		} else {
 			log.Printf("scan done: %d tracks", n)
 		}
+		// 曲目变了，歌词索引也跟着失效，下次取词时重建
+		a.lyr.Reset()
 	}()
 	writeJSON(w, 202, map[string]any{"status": "started"})
 }

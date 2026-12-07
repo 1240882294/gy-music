@@ -64,3 +64,19 @@ data class Playlist(
     val durationMs: Long,
     val coverTrackId: Long = 0,
 )
+
+/** 插件（在线音源）的一个来源，enabled 表示是否参与搜索。 */
+data class PluginSource(val id: String, val label: String, val enabled: Boolean)
+
+/** 插件配置。密码服务端不回传，这里也不需要。 */
+data class PluginInfo(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val enabled: Boolean,
+    val sources: List<PluginSource>,
+    val lastTestOk: Boolean,
+    val lastError: String,
+) {
+    val configured: Boolean get() = baseUrl.isNotBlank()
+}

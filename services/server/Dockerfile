@@ -1,4 +1,6 @@
-FROM golang:1.23-alpine AS build
+# 构建阶段固定跑在宿主架构（CI/本地都是 amd64），再按 TARGETARCH 交叉编译，
+# 这样出 amd64 + arm64 双架构镜像时不需要 qemu 模拟，速度快一个数量级。
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS build
 WORKDIR /src
 
 RUN apk add --no-cache git ca-certificates
@@ -10,9 +12,10 @@ COPY . .
 
 ARG VERSION=0.9.0
 ARG BUILD_TIME=unknown
+ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION} -X main.buildTime=${BUILD_TIME}" \
       -o /out/core-api .
 

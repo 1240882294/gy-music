@@ -43,14 +43,17 @@ func (a *App) handleLyrics(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_request", "invalid id")
 		return
 	}
-	rel, _, err := a.trackPath(r.Context(), id)
+
+	var rel, title, artist string
+	err = a.db.QueryRowContext(r.Context(),
+		`SELECT path, title, artist FROM tracks WHERE id = $1`, id).Scan(&rel, &title, &artist)
 	if err != nil || rel == "" {
 		writeErr(w, 404, "not_found", "track not found")
 		return
 	}
 	full := filepath.Join(a.cfg.MusicDir, filepath.FromSlash(rel))
 
-	if p, ok := findLRC(full); ok {
+	if p, ok := a.lyr.Find(full, title, artist, a.lyricRoots()); ok {
 		if b, err := os.ReadFile(p); err == nil {
 			if lines := parseLRC(decodeLyricText(b)); len(lines) > 0 {
 				writeJSON(w, 200, Lyrics{Source: "lrc", File: filepath.Base(p), Lines: lines})
@@ -69,8 +72,42 @@ func (a *App) handleLyrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, Lyrics{Source: "none", Lines: []LyricLine{}})
 }
 
+// handleLyricIndex 让管理后台/客户端能看到歌词索引建了多少个文件、覆盖哪些目录。
+func (a *App) handleLyricIndex(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, a.lyr.Stats())
+}
+
+// handleLyricRebuild 强制重建索引。放歌词文件之后不必重启容器，手动刷新一次即可。
+func (a *App) handleLyricRebuild(w http.ResponseWriter, r *http.Request) {
+	if roleOf(r) != "admin" {
+		writeErr(w, http.StatusForbidden, "forbidden", "只有管理员可以刷新歌词索引")
+		return
+	}
+	roots := a.lyricRoots()
+	a.lyr.Reset()
+	a.lyr.ensure(roots)
+	writeJSON(w, 200, a.lyr.Stats())
+}
+
+// lyricRoots 是建索引要遍历的目录：音乐根目录 + 可选的歌词目录。
+// LYRIC_DIR 支持逗号分隔多个路径，方便"歌词单独放一个盘"的部署。
+func (a *App) lyricRoots() []string {
+	roots := []string{a.cfg.MusicDir}
+	for _, p := range strings.FieldsFunc(a.cfg.LyricDir, func(r rune) bool {
+		return r == ',' || r == '\n'
+	}) {
+		if p = strings.TrimSpace(p); p != "" {
+			roots = append(roots, p)
+		}
+	}
+	return roots
+}
+
 // findLRC 返回与音频同名的 .lrc；没有同名时，仅在同目录只有一首歌的情况下
 // 才认那唯一的 .lrc —— 一张专辑一个目录时，随便拿一个 .lrc 张冠李戴更糟。
+//
+// 现在主流程走 LyricIndex（支持歌词与音频分目录存放），这个函数保留给
+// 单测和"只想看同目录"的调用方，逻辑不变。
 func findLRC(audioPath string) (string, bool) {
 	base := strings.TrimSuffix(audioPath, filepath.Ext(audioPath))
 
