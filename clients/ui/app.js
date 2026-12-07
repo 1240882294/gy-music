@@ -857,6 +857,12 @@ function go(id, tab) {
   if (app) app.classList.toggle('in-now', id === 'lyrics');
   if (id === 'mine') renderMine();
   if (id === 'playlists') Playlists.renderIndex();
+  if (id === 'collection' && !Collection.title) {
+    // 直接从外部跳进来（没有专辑/歌手上下文）时给一句引导，别留白屏
+    Collection.paint('从「搜索」里点开专辑或歌手，这里会列出全部曲目。');
+    $('#col-kind').textContent = '曲库';
+    $('#col-title').textContent = '专辑与歌手';
+  }
   if (id === 'stats') Stats.load();
   if (id === 'search') {
     setTimeout(() => {

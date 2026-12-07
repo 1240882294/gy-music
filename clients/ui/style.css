@@ -177,7 +177,8 @@ body {
 .card-album { flex: 0 0 116px; cursor: pointer; }
 .card-album .cover { width: 116px; height: 116px; border-radius: 16px; margin-bottom: 9px; }
 .card-album b { display: block; font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card-album span { font-size: 11.5px; color: var(--dim); }
+/* 副标题单行截断：桌面网格列变窄时，艺人名不能折成两行把卡片撑高 */
+.card-album span { display: block; font-size: 11.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .cover {
   position: relative; background: linear-gradient(135deg, #4c3a8a, #1e6b8c);
@@ -224,7 +225,7 @@ body {
 .daily-item .idx { font-size: 11px; color: rgba(255, 255, 255, .45); width: 12px; text-align: center; }
 .daily-item .m { min-width: 0; }
 .daily-item .m b { display: block; font-size: 11.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.daily-item .m span { font-size: 10.5px; color: rgba(255, 255, 255, .5); }
+.daily-item .m span { display: block; font-size: 10.5px; color: rgba(255, 255, 255, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------- 全屏播放页 ---------------- */
 #s-lyrics { padding: 0; overflow: hidden; }
