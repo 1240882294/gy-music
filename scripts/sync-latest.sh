@@ -58,6 +58,23 @@ head -c 2 "$APK" | grep -q 'PK' || { echo "APK 不是合法 ZIP"; exit 1; }
 
 cp -f "$APK" "$DEST_ROOT/gy-music-$VER.apk"
 cp -f "$APK" "$DEST_ROOT/gy-music-latest.apk"
+
+# APK 不能直接上传资料库（平台不支持该类型），打成 zip 才能进产物区
+ZIP="$DEST_ROOT/gy-music-$VER-android.zip"
+if [ ! -f "$ZIP" ] || [ "$APK" -nt "$ZIP" ]; then
+  TMPD=$(mktemp -d)
+  cp -f "$APK" "$TMPD/"
+  cat > "$TMPD/安装说明.txt" <<EOT
+GY Music 安卓客户端 $VER
+文件：gy-music-$VER.apk
+SHA256：$(sha256sum "$APK" | cut -d' ' -f1)
+包名：com.gymusic.app
+安装：解压后传到手机点击安装；旧版可直接覆盖。
+EOT
+  ( cd "$TMPD" && zip -q -9 "$ZIP" "gy-music-$VER.apk" "安装说明.txt" )
+  rm -rf "$TMPD"
+  echo "==> 已生成 $ZIP（资料库只能收 zip）"
+fi
 echo "==> 根目录副本已更新"
 
 rm -f "$OUT"/*.apk "$OUT"/*.exe "$OUT"/*.hap 2>/dev/null || true
