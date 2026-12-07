@@ -1200,7 +1200,11 @@ private fun Root(controller: MediaController?) {
                         favCount = favorites.size,
                         coverOf = { t -> api.coverOf(t) },
                         onPlay = { t, list -> play(t, list) },
-                        onPlayAll = { daily.firstOrNull()?.let { play(it, daily) } },
+                        // 离线时从第一首能放的开始，别一点就弹"还没缓存"
+                        onPlayAll = {
+                            (daily.firstOrNull { playableNow(it) } ?: daily.firstOrNull())
+                                ?.let { play(it, daily) }
+                        },
                         onRefresh = { refreshDaily() },
                         onOpenSearch = { showSearch = true },
                         onOpenLibrary = { page = 1; tab = 2 },
