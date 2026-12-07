@@ -26,9 +26,12 @@ type LyricLine struct {
 }
 
 type Lyrics struct {
-	Source string      `json:"source"` // lrc | embedded | none
+	Source string      `json:"source"` // lrc | embedded | online | none
 	File   string      `json:"file,omitempty"`
 	Lines  []LyricLine `json:"lines"`
+	// Hint 只在取词失败时出现，说明卡在哪一步。
+	// 客户端把它显示在空歌词区域，用户一眼能看出是"音源没词"还是"接口报错"。
+	Hint string `json:"hint,omitempty"`
 }
 
 var (

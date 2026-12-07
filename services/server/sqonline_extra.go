@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,61 +21,177 @@ import (
 
 type lyricCacheItem struct {
 	lines []LyricLine
+	hint  string
 	exp   time.Time
 }
 
-var onlineLyricCache sync.Map // "source|id" -> lyricCacheItem
+var onlineLyricCache sync.Map // "source|id|title" -> lyricCacheItem
 
 // handleOnlineLyric 把上游歌词转成与本地一致的 LyricLine 结构。
 //
-// 客户端播放页只认 {timeMs,text}，不管是本地 .lrc 还是网络歌词，
-// 界面代码不用分叉，这是当初设计 Lyrics 时就定下的形状。
+// 只调一次 queryLyric 命中率不够：搜索结果里的 id 有时不是歌词接口认的那个，
+// 少数音源干脆没词。所以按三步走——原 id → 同名重搜 → 换音源，
+// 任一命中就返回，全都不行才把卡在哪一步写进 hint。
 func (a *App) handleOnlineLyric(w http.ResponseWriter, r *http.Request) {
-	source := strings.TrimSpace(r.URL.Query().Get("source"))
-	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	if id == "" {
-		writeErr(w, 400, "bad_request", "id 不能为空")
+	q := r.URL.Query()
+	source := strings.TrimSpace(q.Get("source"))
+	id := strings.TrimSpace(q.Get("id"))
+	title := strings.TrimSpace(q.Get("title"))
+	artist := strings.TrimSpace(q.Get("artist"))
+	if id == "" && title == "" {
+		writeErr(w, 400, "bad_request", "id 与 title 至少给一个")
 		return
 	}
 	if source == "" {
 		source = a.defaultSource(r.Context())
+	} else if list := a.enabledSources(r.Context()); len(list) > 0 && !contains(list, source) {
+		// 上游搜索结果里的 plugName 有时是显示名，不是插件 id。
+		// 直接拿去查会 500，先归一成默认音源，后面还有换源兜底。
+		source = a.defaultSource(r.Context())
 	}
 
-	key := source + "|" + id
+	key := source + "|" + id + "|" + title
 	if v, ok := onlineLyricCache.Load(key); ok {
 		if c, ok := v.(lyricCacheItem); ok && time.Now().Before(c.exp) {
-			writeJSON(w, 200, Lyrics{Source: "online", Lines: c.lines})
+			writeJSON(w, 200, Lyrics{Source: "online", Lines: c.lines, Hint: c.hint})
 			return
 		}
 	}
 
-	raw, code, err := a.sqDo(r.Context(), http.MethodPost, "/api/music/getLyric", map[string]any{
-		"id":       id,
-		"plugName": source,
-	})
-	if err != nil {
-		writeErr(w, 502, "plugin_unavailable", err.Error())
-		return
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	lines, hint, used := a.resolveOnlineLyric(ctx, source, id, title, artist)
+	// 取到的歌词基本不变，缓存久一点；没取到的只存半小时，
+	// 免得用户改了音源配置还要等六小时才生效
+	ttl := 6 * time.Hour
+	if len(lines) == 0 {
+		ttl = 30 * time.Minute
 	}
-	if code >= 400 {
-		writeErr(w, 502, "plugin_error", fmt.Sprintf("SQMusic 返回 %d", code))
-		return
+	onlineLyricCache.Store(key, lyricCacheItem{lines: lines, hint: hint, exp: time.Now().Add(ttl)})
+	writeJSON(w, 200, Lyrics{Source: used, Lines: lines, Hint: hint})
+}
+
+// resolveOnlineLyric 三步取词，返回歌词、失败原因、实际用到的音源。
+func (a *App) resolveOnlineLyric(ctx context.Context, source, id, title, artist string) ([]LyricLine, string, string) {
+	var firstErr string
+
+	if id != "" {
+		text, err := a.fetchOnlineLyric(ctx, source, id)
+		if ls := lyricLinesOf(text); len(ls) > 0 {
+			return ls, "", source
+		}
+		if err != nil {
+			firstErr = err.Error()
+		}
 	}
 
-	text := extractLyricText(raw)
-	lines := parseLRC(decodeLyricText([]byte(text)))
-	if len(lines) == 0 && strings.TrimSpace(text) != "" {
-		// 上游偶尔返回纯文本（没有时间轴），照样能按行滚
-		for _, ln := range strings.Split(text, "\n") {
-			if s := strings.TrimSpace(ln); s != "" {
-				lines = append(lines, LyricLine{TimeMS: -1, Text: s})
+	// 第二步：用歌名+歌手在当前音源重新搜一次。
+	// 搜索结果里的 id 与歌词接口要的 id 并不总是同一个，重搜能捞回大部分。
+	if title != "" {
+		if sid := a.searchSongID(ctx, source, title, artist); sid != "" && sid != id {
+			if text, err := a.fetchOnlineLyric(ctx, source, sid); err == nil {
+				if ls := lyricLinesOf(text); len(ls) > 0 {
+					return ls, "", source
+				}
 			}
 		}
 	}
 
-	// 歌词基本不变，缓存 6 小时；空的也缓存，避免反复回源问一首没词的歌
-	onlineLyricCache.Store(key, lyricCacheItem{lines: lines, exp: time.Now().Add(6 * time.Hour)})
-	writeJSON(w, 200, Lyrics{Source: "online", Lines: lines})
+	// 第三步：换音源。只试已启用的，最多三个，避免一首歌把接口拖到超时。
+	if title != "" {
+		tried := 0
+		for _, s := range a.enabledSources(ctx) {
+			if s == source || tried >= 3 {
+				continue
+			}
+			tried++
+			sid := a.searchSongID(ctx, s, title, artist)
+			if sid == "" {
+				continue
+			}
+			text, err := a.fetchOnlineLyric(ctx, s, sid)
+			if err != nil {
+				continue
+			}
+			if ls := lyricLinesOf(text); len(ls) > 0 {
+				return ls, "", s
+			}
+		}
+	}
+
+	if firstErr != "" {
+		return nil, "歌词接口报错：" + firstErr, source
+	}
+	return nil, "音源没有返回这首歌的歌词", source
+}
+
+func (a *App) fetchOnlineLyric(ctx context.Context, source, id string) (string, error) {
+	raw, code, err := a.sqDo(ctx, http.MethodPost, "/api/music/getLyric", map[string]any{
+		"id":       id,
+		"plugName": source,
+	})
+	if err != nil {
+		return "", err
+	}
+	if code >= 400 {
+		return "", fmt.Errorf("SQMusic 返回 %d", code)
+	}
+	return extractLyricText(raw), nil
+}
+
+// searchSongID 用歌名+歌手在指定音源找一首的 id。
+func (a *App) searchSongID(ctx context.Context, source, title, artist string) string {
+	kw := strings.TrimSpace(title + " " + firstArtistName(artist))
+	if kw == "" {
+		return ""
+	}
+	uv := url.Values{}
+	uv.Set("plugName", source)
+	uv.Set("keyword", kw)
+	uv.Set("pageSize", "5")
+	uv.Set("pageIndex", "1")
+	raw, code, err := a.sqDo(ctx, http.MethodGet, "/api/music/searchSong?"+uv.Encode(), nil)
+	if err != nil || code >= 400 {
+		return ""
+	}
+	items, _, _ := parseOnlineSongs(raw, source)
+	if len(items) == 0 {
+		return ""
+	}
+	return items[0].ID
+}
+
+// enabledSources 取配置里启用的音源，顺序与插件页一致。
+func (a *App) enabledSources(ctx context.Context) []string {
+	cfg, err := a.loadPlugin(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(cfg.Sources))
+	for _, s := range cfg.Sources {
+		if s.Enabled && s.ID != "" {
+			out = append(out, s.ID)
+		}
+	}
+	return out
+}
+
+// lyricLinesOf 把 LRC 文本转成带时间轴的歌词行；纯文本也能按行显示。
+func lyricLinesOf(text string) []LyricLine {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	lines := parseLRC(decodeLyricText([]byte(text)))
+	if len(lines) > 0 {
+		return lines
+	}
+	for _, ln := range strings.Split(text, "\n") {
+		if s := strings.TrimSpace(ln); s != "" {
+			lines = append(lines, LyricLine{TimeMS: -1, Text: s})
+		}
+	}
+	return lines
 }
 
 // extractLyricText 兼容 data 为字符串、对象、以及 lrc 字段嵌套几种写法。
@@ -249,4 +366,13 @@ func (a *App) startScan() bool {
 		}
 	}()
 	return true
+}
+
+func contains(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
 }

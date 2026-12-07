@@ -102,6 +102,16 @@ class Api {
         }
     }
 
+    /**
+     * 服务端版本。设置页把它显示出来，用户一眼能判断"到底是 App 旧还是服务端旧"。
+     * 在线歌词这类新接口只存在于新版服务端，缺了它只能显示一句没有歌词。
+     */
+    suspend fun serverVersion(): String = withContext(Dispatchers.IO) {
+        runCatching {
+            JSONObject(request("/api/v1/system/info", auth = false)).optString("version")
+        }.getOrDefault("")
+    }
+
     suspend fun login(username: String, password: String): JSONObject = withContext(Dispatchers.IO) {
         val base = resolveServer(force = true).ifBlank { Store.server }
         val body = JSONObject().put("username", username).put("password", password)
@@ -264,19 +274,31 @@ class Api {
      * 网络歌没有曲库 id（是负数），直接取会 404；而上游本来就有歌词接口，
      * 让服务端转一道，客户端拿到的仍是同一份 {timeMs,text}。
      */
-    suspend fun lyricsFor(t: Track): List<LyricLine> = withContext(Dispatchers.IO) {
-        if (!t.online) return@withContext lyrics(t.id)
+    suspend fun lyricsFor(t: Track): LyricBundle = withContext(Dispatchers.IO) {
+        if (!t.online) return@withContext LyricBundle(lyrics(t.id))
+        // 歌名歌手一起带上：服务端在查 id 失败时靠它们重搜、换音源，
+        // 只传 id 的话很多音源查不到词。
         val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
-            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8")
-        parseLyricLines(request("/api/v1/plugins/sqmusic/lyric?$q"))
+            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8") +
+            "&title=" + URLEncoder.encode(t.title, "UTF-8") +
+            "&artist=" + URLEncoder.encode(t.artist, "UTF-8")
+        parseLyricBundle(request("/api/v1/plugins/sqmusic/lyric?$q"))
     }
 
-    private fun parseLyricLines(text: String): List<LyricLine> {
-        val arr = JSONObject(text).optJSONArray("lines") ?: return emptyList()
+    private fun parseLyricBundle(text: String): LyricBundle {
+        val o = JSONObject(text)
+        return LyricBundle(parseLines(o), o.optString("hint"))
+    }
+
+    private fun parseLyricLines(text: String): List<LyricLine> =
+        parseLines(JSONObject(text))
+
+    private fun parseLines(o: JSONObject): List<LyricLine> {
+        val arr = o.optJSONArray("lines") ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(LyricLine(o.optInt("timeMs", -1), o.optString("text")))
+                val x = arr.getJSONObject(i)
+                add(LyricLine(x.optInt("timeMs", -1), x.optString("text")))
             }
         }
     }
@@ -572,6 +594,25 @@ class Api {
     }
 
     /** 在线试听走服务端代理：直链有防盗链，客户端直连会 403。 */
+    /**
+     * 播放页的「下载」用在网络歌上：把它提交给服务器入库。
+     * 这样别的设备、网页端也能搜到这首；手机本地那份另外存。
+     */
+    suspend fun onlineDownloadFromTrack(t: Track): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("source", t.onlineSource)
+            .put("id", t.onlineId)
+            .put("title", t.title)
+            .put("artist", t.artist)
+            .put("album", t.album)
+            .put("quality", t.onlineQuality)
+            .put("qualities", JSONArray())
+        val o = JSONObject(request("/api/v1/plugins/sqmusic/download", "POST", body))
+        val q = o.optString("quality", t.onlineQuality)
+        Logs.add("download", "已提交服务器入库：${t.title}（$q）")
+        q
+    }
+
     fun onlineStreamUrl(t: Track): String {
         val base = Store.server.trimEnd('/')
         val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +

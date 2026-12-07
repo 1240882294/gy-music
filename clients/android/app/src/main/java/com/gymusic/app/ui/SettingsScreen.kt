@@ -109,6 +109,7 @@ fun SettingsScreen(
     var dlCount by remember { mutableStateOf(0) }
     var storeTick by remember { mutableStateOf(0) }
     var localSongs by remember { mutableStateOf<List<AudioStore.LocalSong>>(emptyList()) }
+    var serverVer by remember { mutableStateOf("") }
 
     suspend fun refresh() {
         checking = true
@@ -143,6 +144,10 @@ fun SettingsScreen(
                 busy = false
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        serverVer = api.serverVersion()
     }
 
     LaunchedEffect(storeTick) {
@@ -282,7 +287,18 @@ fun SettingsScreen(
                         .padding(16.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("版本更新", color = GYText, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Column {
+                            Text("版本更新", color = GYText, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                            if (serverVer.isNotBlank()) {
+                                val low = cmpVersion(serverVer, MIN_SERVER) < 0
+                                Text(
+                                    if (low) "服务端 $serverVer · 过低，在线歌词取不到"
+                                    else "服务端 $serverVer",
+                                    color = if (low) Color(0xFFF2657A) else Color.White.copy(alpha = 0.30f),
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                        }
                         Spacer(Modifier.weight(1f))
                         TextButton(
                             enabled = !checking && !busy,
@@ -667,4 +683,22 @@ private fun SettingRow(label: String, value: String) {
         Spacer(Modifier.weight(1f))
         Text(value, color = GYDim, fontSize = 12.5.sp)
     }
+}
+
+/** 服务端至少要是这个版本，在线歌词与下载入库才齐全。 */
+private const val MIN_SERVER = "0.9.8"
+
+/** 只比三段数字，够用；拿不到就返回 0，别把界面弄成红色。 */
+private fun cmpVersion(a: String, b: String): Int {
+    fun parts(v: String) = v.trim().removePrefix("v").split(".").map { p ->
+        p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+    }
+    val x = parts(a)
+    val y = parts(b)
+    for (i in 0 until 3) {
+        val l = x.getOrElse(i) { 0 }
+        val r = y.getOrElse(i) { 0 }
+        if (l != r) return if (l < r) -1 else 1
+    }
+    return 0
 }

@@ -66,6 +66,14 @@ data class ChangelogEntry(
 /** 一行歌词。timeMs 为 -1 表示没有时间轴（纯文本歌词）。 */
 data class LyricLine(val timeMs: Int, val text: String)
 
+/**
+ * 一次取词的结果。
+ *
+ * hint 是服务端在取不到词时给的原因（音源没词 / 接口报错），
+ * 直接显示在空歌词区域，比统一说一句"没有歌词"有用得多。
+ */
+data class LyricBundle(val lines: List<LyricLine>, val hint: String = "")
+
 /** 服务端日志条目。 */
 data class ServerLog(val time: String, val level: String, val msg: String)
 

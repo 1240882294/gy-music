@@ -731,12 +731,25 @@ private fun Root(controller: MediaController?) {
             downloading = current!!.id in downloading,
             onDownload = {
                 val t = current ?: return@NowPlayingScreen
-                if (t.online) return@NowPlayingScreen
                 if (t.id !in downloading && !AudioStore.isDownloaded(t)) {
                     downloading = downloading + t.id
                     scope.launch {
-                        runCatching { AudioStore.download(api.streamUrl(t.id), t) }
+                        // 网络歌点下载：两件事各走各的。
+                        //   1) 提交给服务器入库 —— 别的设备、网页端也能搜到
+                        //   2) 存进手机 downloads —— 离线也能听
+                        // 互不阻塞：服务器排队慢不该让本地那份等着。
+                        if (t.online) {
+                            runCatching { api.onlineDownloadFromTrack(t) }
+                                .onFailure { Logs.add("download", "提交入库失败：${it.message}") }
+                        }
+                        val url = if (t.online) api.onlineStreamUrl(t) else api.streamUrl(t.id)
+                        runCatching { AudioStore.download(url, t) }
                             .onFailure { error = "下载失败：" + it.message }
+                            .onSuccess {
+                                if (t.online) {
+                                    error = "《" + t.title + "》已存到手机，服务器也在入库，稍后曲库能搜到"
+                                }
+                            }
                         downloading = downloading - t.id
                         cacheTick += 1
                     }
@@ -1780,6 +1793,8 @@ private fun NowPlayingScreen(
     var dragMs by remember { mutableStateOf(0L) }
     var tab by remember { mutableStateOf(0) } // 0 歌词 / 1 队列
     var lines by remember(track.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
+    // 服务端没取到词时给的原因，显示在空态里，免得只能看到一句"没有歌词"
+    var lyricHint by remember(track.id) { mutableStateOf("") }
     var loading by remember(track.id) { mutableStateOf(true) }
     // 歌词偏移与睡眠面板：偏移存本地，换歌不丢
     var offset by remember { mutableStateOf(Store.lyricOffset) }
@@ -1796,9 +1811,13 @@ private fun NowPlayingScreen(
 
     LaunchedEffect(track.id) {
         loading = true
-        lines = runCatching { api.lyricsFor(track) }.getOrElse {
+        val r = runCatching { api.lyricsFor(track) }
+        lines = r.getOrNull()?.lines ?: emptyList()
+        lyricHint = r.getOrNull()?.hint.orEmpty()
+        r.onFailure {
             Logs.add("lyrics", "加载失败：${it.message}")
-            emptyList()
+            // 404 说明服务端还是旧版，没有这个接口——这句提示能省掉一轮排查
+            if (it.message?.contains("404") == true) lyricHint = "服务端版本过低，升级后才能取在线歌词"
         }
         loading = false
     }
@@ -1965,8 +1984,11 @@ private fun NowPlayingScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (track.online) "音源没有返回歌词，换一首试试"
-                            else "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找",
+                            when {
+                                lyricHint.isNotBlank() -> lyricHint
+                                track.online -> "音源没有返回歌词，换一首试试"
+                                else -> "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找"
+                            },
                             color = Color(0xFF5A5A66),
                             fontSize = 11.sp,
                             lineHeight = 17.sp,
