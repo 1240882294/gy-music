@@ -259,6 +259,11 @@ func (a *App) handleOnlineDownload(w http.ResponseWriter, r *http.Request) {
 		in.Quality = pickQuality(in.Qualities)
 	}
 	if in.Quality == "" {
+		// 搜索结果偶尔不带码率列表（不同音源字段不一致），
+		// 直接问一次歌曲详情再选，比甩一句"没有可用码率"有用。
+		in.Quality = a.songQuality(r.Context(), in.Source, in.ID)
+	}
+	if in.Quality == "" {
 		writeErr(w, 400, "no_quality", "这首歌没有可用码率，先在 SQMusic 里确认音源正常")
 		return
 	}
@@ -490,6 +495,36 @@ func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if s := strings.TrimSpace(v); s != "" {
 			return s
+		}
+	}
+	return ""
+}
+
+// songQuality 从上游歌曲详情里取可用码率，挑最高的一个枚举名。
+// 只在搜索结果没带码率时兜底用，正常情况下不会走到这里。
+func (a *App) songQuality(ctx context.Context, source, id string) string {
+	uv := url.Values{}
+	uv.Set("plugName", source)
+	uv.Set("id", id)
+	raw, code, err := a.sqDo(ctx, http.MethodGet, "/api/music/SongInfoById?"+uv.Encode(), nil)
+	if err != nil || code >= 400 {
+		return ""
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil {
+		return ""
+	}
+	data, _ := root["data"].(map[string]any)
+	if data == nil {
+		return ""
+	}
+	if q := pickQuality(stringList(data["brTypes"])); q != "" {
+		return q
+	}
+	// 有些音源把码率放在 bits / qualities 里
+	for _, k := range []string{"bits", "qualities", "brType"} {
+		if q := pickQuality(stringList(data[k])); q != "" {
+			return q
 		}
 	}
 	return ""
