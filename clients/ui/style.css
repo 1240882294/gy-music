@@ -653,6 +653,11 @@ body {
   /* 只隐藏工具条里的按钮；页面内的「新建歌单 / 播放全部」必须保留 */
   .devbar .ghost-btn { display: none; }
   .stage { padding: 18px 10px 0; }
+  /* 真机宽度下让外壳贴合视口，别出现 66px 工具条把内容顶出屏幕、整页还能滚 */
+  .device.phone {
+    width: 100%; height: calc(100dvh - 66px); min-height: 480px;
+    border-radius: 26px;
+  }
 }
 
 /* ---------- 弹窗（连接服务器） ---------- */
@@ -889,5 +894,7 @@ body {
 /* 播放页剩下的高度都给歌词，避免底部一大块空白 */
 .device.phone.in-now .now-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .device.phone.in-now .now .lyric-scroll { height: auto; flex: 1; }
+/* 手机上的队列也该吃满剩余高度，不然 224px 只能看两行半，得一直拖 */
+.device.phone.in-now .queue-list { max-height: none; flex: 1; min-height: 0; }
 .now .lyric-scroll.single { display: flex; align-items: center; justify-content: center; }
 .device.phone.in-now .now-art .cover { width: 230px; }
