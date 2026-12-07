@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -113,14 +112,17 @@ fun BottomDock(
             contentAlignment = Alignment.Center,
         ) {
             if (nowTitle != null) {
+                // 暂停时进度环整圈本来就短，颜色压暗一点就有了状态区分，
+                // 不用再往封面上盖图标——封面本身比任何符号都直观。
                 CircularProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxSize(),
-                    color = GYPrimary,
+                    color = if (playing) GYPrimary else GYPrimary.copy(alpha = 0.45f),
                     strokeWidth = 2.dp,
                     trackColor = Color.White.copy(alpha = 0.10f),
                 )
             }
+            // 圆钮里直接放封面：有封面图就显示图，没有就用歌名首字渐变垫着。
             Box(
                 modifier = Modifier
                     .size(54.dp)
@@ -143,20 +145,6 @@ fun BottomDock(
                         coverUrl = nowCover,
                         radius = 27,
                     )
-                    // 半透明遮罩上放状态图标：封面还在，但一眼看出在不在播
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (playing) 0.18f else 0.38f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (playing) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                            contentDescription = if (playing) "正在播放" else "打开播放页",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
                 } else {
                     Icon(
                         Icons.Rounded.MusicNote,
