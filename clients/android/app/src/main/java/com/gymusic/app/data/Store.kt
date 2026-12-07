@@ -67,4 +67,45 @@ object Store {
     var lyricOffset: Float
         get() = sp.getFloat("lyricOffset", 0f)
         set(v) = sp.edit().putFloat("lyricOffset", v).apply()
+
+    // ---------------------------------------------------------------- 断点续播
+    // 退出时记下"放到哪首、放到第几秒"，下次打开接回去。
+    // 存成一行文本而不是 JSON：字段固定，省掉一个序列化依赖。
+    // 用 \u0001 分隔，曲名/歌手里的普通字符不会撞上。
+
+    fun saveLast(t: Track, posMs: Long) {
+        val line = listOf(
+            t.id.toString(),
+            t.title,
+            t.artist,
+            t.album,
+            t.format,
+            t.durationMs.toString(),
+            if (t.hasCover) "1" else "0",
+        ).joinToString("\u0001")
+        sp.edit().putString("lastTrack", line).putLong("lastPos", posMs).apply()
+    }
+
+    /** 读回上次的曲目与位置；没记录或数据损坏时返回 null。 */
+    fun loadLast(): Pair<Track, Long>? {
+        val line = sp.getString("lastTrack", "") ?: ""
+        if (line.isBlank()) return null
+        val f = line.split("\u0001")
+        if (f.size < 7) return null
+        return runCatching {
+            Track(
+                id = f[0].toLong(),
+                title = f[1],
+                artist = f[2],
+                album = f[3],
+                format = f[4],
+                durationMs = f[5].toInt(),
+                hasCover = f[6] == "1",
+            ) to sp.getLong("lastPos", 0L)
+        }.getOrNull()
+    }
+
+    fun clearLast() {
+        sp.edit().remove("lastTrack").remove("lastPos").apply()
+    }
 }

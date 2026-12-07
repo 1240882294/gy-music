@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -101,11 +103,21 @@ import com.gymusic.app.ui.GYBackground
 import com.gymusic.app.ui.GYCard
 import com.gymusic.app.ui.GYDim
 import com.gymusic.app.ui.GYPrimary
+import com.gymusic.app.ui.GYPrimaryDeep
 import com.gymusic.app.ui.GYText
 import com.gymusic.app.ui.GYTheme
 import com.gymusic.app.ui.ProgressLine
 import com.gymusic.app.ui.SettingsScreen
 import com.gymusic.app.ui.appVersionName
+import com.gymusic.app.ui.BottomDock
+import com.gymusic.app.ui.HomeFeed
+import com.gymusic.app.ui.PageHeader
+import com.gymusic.app.ui.DotBadge
+import com.gymusic.app.ui.EmptyHint
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.BarChart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -181,6 +193,9 @@ private fun Root(controller: MediaController?) {
     // 推荐换一批：每次 +1，传给服务端当 salt
     var dailySeq by remember { mutableStateOf(0) }
 
+    // 底部导航：0 首页 / 1 曲库 / 2 搜索 / 3 我的
+    var page by remember { mutableStateOf(0) }
+
     // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
     var tab by remember { mutableStateOf(0) }
     var favIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -221,8 +236,22 @@ private fun Root(controller: MediaController?) {
             play()
         }
         playing = true
+        Store.saveLast(t, 0L)
         // 历史在起播时就上报，之后切歌、退出都不影响这条记录
         scope.launch { runCatching { api.reportPlay(t.id) } }
+    }
+
+    /** 每日推荐换一批：salt 递增，服务端按不同盐重排。 */
+    fun refreshDaily() {
+        scope.launch {
+            dailySeq += 1
+            runCatching { api.daily(refresh = dailySeq) }
+                .onSuccess { daily = it }
+                .onFailure {
+                    error = "换一批失败：${it.message}"
+                    Logs.add("daily", it.message ?: "")
+                }
+        }
     }
 
     /** 队列放完时补歌：同歌手/专辑/流派，近两小时听过的不再进来。 */
@@ -304,6 +333,41 @@ private fun Root(controller: MediaController?) {
             .onFailure { error = it.message ?: "加载失败" }
         runCatching { api.favoriteIds() }.onSuccess { favIds = it }
         loading = false
+
+        // 首页要用推荐和最近播放，不能等用户切到对应 tab 才去取，
+        // 否则打开 App 第一屏是空的。
+        runCatching { api.daily() }.onSuccess { daily = it }
+        runCatching { api.history() }.onSuccess { history = it }
+        runCatching { api.favorites() }.onSuccess { favorites = it }
+    }
+
+    // ---------------- 断点续播 ----------------
+    // 上次退出时放到哪首、第几秒，冷启动接回原位。
+    // 只准备不播放：打开 App 就出声在公共场合很唐突。
+    var restored by remember { mutableStateOf(false) }
+    LaunchedEffect(loggedIn, controller) {
+        if (!loggedIn || restored || current != null) return@LaunchedEffect
+        val saved = Store.loadLast() ?: return@LaunchedEffect
+        restored = true
+        val (t, pos) = saved
+        current = t
+        controller?.apply {
+            setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
+            prepare()
+            if (pos > 1500) seekTo(pos)
+            pause()
+        }
+        playing = false
+    }
+
+    // 播放中每 3 秒记一次位置。间隔太长会丢进度，太短则频繁写盘没有意义。
+    LaunchedEffect(current, controller) {
+        val t = current ?: return@LaunchedEffect
+        while (true) {
+            val pos = controller?.currentPosition ?: 0L
+            if (pos > 0) Store.saveLast(t, pos)
+            delay(3000)
+        }
     }
 
     // 启动静默查一次新版本：失败不打扰，设置页还能手动重试
@@ -451,55 +515,13 @@ private fun Root(controller: MediaController?) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 顶栏
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("GY Music", color = GYText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                DimText("${tracks.size} 首 · ${Store.server.removePrefix("http://").removePrefix("https://")}")
-            }
-            TextButton(
-                onClick = { showPlaylists = true },
-                contentPadding = PaddingValues(horizontal = 7.dp),
-            ) { Text("歌单", color = GYDim) }
-            TextButton(
-                onClick = { showLogs = true },
-                contentPadding = PaddingValues(horizontal = 7.dp),
-            ) { Text("日志", color = GYDim) }
-            Box {
-                TextButton(
-                    onClick = { showSettings = true },
-                    contentPadding = PaddingValues(horizontal = 7.dp),
-                ) { Text("设置", color = if (updateAvail != null) GYPrimary else GYDim) }
-                if (updateAvail != null) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 8.dp, end = 6.dp)
-                            .size(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(GYPrimary),
-                    )
-                }
-            }
-            TextButton(
-                onClick = {
-                    Store.token = ""
-                    loggedIn = false
-                },
-                contentPadding = PaddingValues(horizontal = 7.dp),
-            ) { Text("退出", color = GYDim) }
-        }
-
-        // 新版本提示条：点一下进设置页
+        // 新版本提示条：压在所有页面之上，一眼看得见
         val pending = updateAvail
         if (pending != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(start = 14.dp, end = 14.dp, top = 8.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(GYPrimary.copy(alpha = 0.12f))
                     .clickable { showSettings = true }
@@ -518,137 +540,91 @@ private fun Root(controller: MediaController?) {
             }
         }
 
-        // 四个入口：曲库 / 喜欢 / 最近 / 推荐
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            listOf(
-                "曲库" to tracks.size,
-                "喜欢" to favorites.size,
-                "最近" to history.size,
-                "推荐" to daily.size,
-            ).forEachIndexed { i, (label, n) ->
-                TextButton(onClick = { tab = i }) {
-                    Text(
-                        if (n > 0) "$label $n" else label,
-                        color = if (tab == i) GYPrimary else GYDim,
-                        fontSize = 13.sp,
-                        fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if (tab == 3) {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            dailySeq += 1
-                            runCatching { api.daily(refresh = dailySeq) }
-                                .onSuccess { daily = it }
-                                .onFailure {
-                                    error = "换一批失败：${it.message}"
-                                    Logs.add("daily", it.message ?: "")
-                                }
-                        }
+        Box(Modifier.weight(1f)) {
+            when (page) {
+                0 -> HomeFeed(
+                    daily = daily,
+                    history = history,
+                    trackCount = tracks.size,
+                    favCount = favorites.size,
+                    coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+                    onPlay = { t, list -> play(t, list) },
+                    onPlayAll = { daily.firstOrNull()?.let { play(it, daily) } },
+                    onRefresh = { refreshDaily() },
+                    onOpenSearch = { page = 2 },
+                    onOpenLibrary = { page = 1; tab = 2 },
+                    onOpenFavorites = { page = 1; tab = 1 },
+                    onOpenPlaylists = { showPlaylists = true },
+                )
+
+                1 -> LibraryPage(
+                    tab = tab,
+                    onTab = { tab = it },
+                    counts = listOf(
+                        "曲库" to tracks.size,
+                        "喜欢" to favorites.size,
+                        "最近" to history.size,
+                        "推荐" to daily.size,
+                    ),
+                    shown = shown,
+                    loading = loading || tabLoading,
+                    error = error,
+                    currentId = current?.id,
+                    favIds = favIds,
+                    coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+                    onFav = { toggleFav(it) },
+                    onPlay = { t -> play(t, shown) },
+                    emptyText = when {
+                        tab == 1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
+                        tab == 2 -> "还没有播放记录\n随便放一首就有了"
+                        tab == 3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
+                        else -> "曲库是空的\n先去管理后台扫描一次"
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("换一批", color = GYPrimary, fontSize = 12.sp) }
-            }
-        }
+                    onExtras = if (tab == 3) ({ refreshDaily() }) else null,
+                )
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("搜索曲目、歌手、专辑", color = GYDim, fontSize = 13.sp) },
-            leadingIcon = { Text("⌕", color = GYDim, fontSize = 17.sp) },
-            trailingIcon = {
-                if (searching) {
-                    CircularProgressIndicator(Modifier.height(16.dp).width(16.dp), color = GYPrimary, strokeWidth = 2.dp)
-                } else if (query.isNotBlank()) {
-                    TextButton(
-                        onClick = { query = "" },
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) { Text("×", color = GYDim, fontSize = 16.sp) }
-                }
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                // 回车才记历史：边打边搜会把每个前缀都存进去，反倒难用
-                if (query.isNotBlank()) searchHist = Store.addSearchHistory(query)
-            }),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-        )
+                2 -> SearchPage(
+                    query = query,
+                    onQuery = { query = it },
+                    searching = searching,
+                    results = searchResults,
+                    history = searchHist,
+                    onPickHistory = { h ->
+                        query = h
+                        searchHist = Store.addSearchHistory(h)
+                    },
+                    onClearHistory = {
+                        Store.clearSearchHistory()
+                        searchHist = emptyList()
+                    },
+                    onCommit = {
+                        if (query.isNotBlank()) searchHist = Store.addSearchHistory(query)
+                    },
+                    currentId = current?.id,
+                    favIds = favIds,
+                    coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+                    onFav = { toggleFav(it) },
+                    onPlay = { t -> play(t, searchResults) },
+                )
 
-        // 搜索历史：只在没输入时出现，点一下就回填
-        if (query.isBlank() && searchHist.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(searchHist) { h ->
-                        Text(
-                            h,
-                            color = Color.White.copy(alpha = 0.62f),
-                            fontSize = 11.5.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .clickable { query = h; searchHist = Store.addSearchHistory(h) }
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-                Text(
-                    "清空",
-                    color = GYDim,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clickable { Store.clearSearchHistory(); searchHist = emptyList() }
-                        .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                else -> MinePage(
+                    user = Store.user.ifBlank { "未登录" },
+                    server = Store.server.removePrefix("http://").removePrefix("https://"),
+                    trackCount = tracks.size,
+                    favCount = favorites.size,
+                    histCount = history.size,
+                    hasUpdate = updateAvail != null,
+                    onSettings = { showSettings = true },
+                    onPlaylists = { showPlaylists = true },
+                    onLogs = { showLogs = true },
+                    onLogout = {
+                        Store.token = ""
+                        Store.clearLast()
+                        current = null
+                        loggedIn = false
+                    },
                 )
             }
-        }
-
-        if (loading) {
-            Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = GYPrimary)
-            }
-        }
-        if (error.isNotBlank()) {
-            Text(error, color = Color(0xFFF2657A), fontSize = 13.sp, modifier = Modifier.padding(20.dp))
-        }
-
-        LazyColumn(Modifier.weight(1f)) {
-            if (shown.isEmpty() && !tabLoading) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            when {
-                                query.isNotBlank() -> "没有找到「${query.trim()}」\n换个关键词试试"
-                                tab == 1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
-                                tab == 2 -> "还没有播放记录\n随便放一首就有了"
-                                tab == 3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
-                                else -> "曲库是空的\n先去管理后台扫描一次"
-                            },
-                            color = GYDim,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-            }
-            items(shown, key = { it.id }) { t ->
-                TrackRow(
-                    t = t,
-                    active = current?.id == t.id,
-                    coverUrl = if (t.hasCover) api.coverUrl(t.id) else null,
-                    fav = favIds.contains(t.id),
-                    onFav = { toggleFav(t) },
-                ) { play(t, shown) }
-            }
-            item { Spacer(Modifier.height(12.dp)) }
         }
 
         if (current != null) {
@@ -664,6 +640,8 @@ private fun Root(controller: MediaController?) {
                 onNext = { next(false) },
             )
         }
+
+        BottomDock(page = page, onSelect = { page = it })
     }
 
     if (showLogs) {
@@ -807,6 +785,367 @@ private fun MiniPlayer(
         }
         Spacer(Modifier.height(8.dp))
         ProgressLine(frac)
+    }
+}
+
+/* ---------------------------------------------------------------- 曲库页 */
+
+@Composable
+private fun LibraryPage(
+    tab: Int,
+    onTab: (Int) -> Unit,
+    counts: List<Pair<String, Int>>,
+    shown: List<Track>,
+    loading: Boolean,
+    error: String,
+    currentId: Long?,
+    favIds: Set<Long>,
+    coverOf: (Track) -> String?,
+    onFav: (Track) -> Unit,
+    onPlay: (Track) -> Unit,
+    emptyText: String,
+    onExtras: (() -> Unit)?,
+) {
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("曲库", "${shown.size} 首")
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            counts.forEachIndexed { i, (label, n) ->
+                val on = tab == i
+                Text(
+                    if (n > 0) "$label $n" else label,
+                    color = if (on) GYPrimary else Color(0xFF7E7E8C),
+                    fontSize = 12.sp,
+                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (on) GYPrimary.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.045f),
+                        )
+                        .clickable { onTab(i) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (onExtras != null) {
+                Text(
+                    "换一批",
+                    color = GYPrimary,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onExtras() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        if (error.isNotBlank()) {
+            Text(
+                error,
+                color = Color(0xFFF2657A),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
+
+        if (loading) {
+            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp)
+            }
+            return@Column
+        }
+
+        if (shown.isEmpty()) {
+            EmptyHint(emptyText)
+            return@Column
+        }
+
+        LazyColumn(Modifier.weight(1f)) {
+            items(shown, key = { it.id }) { t ->
+                TrackRow(
+                    t = t,
+                    active = currentId == t.id,
+                    coverUrl = coverOf(t),
+                    fav = favIds.contains(t.id),
+                    onFav = { onFav(t) },
+                ) { onPlay(t) }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 搜索页 */
+
+@Composable
+private fun SearchPage(
+    query: String,
+    onQuery: (String) -> Unit,
+    searching: Boolean,
+    results: List<Track>,
+    history: List<String>,
+    onPickHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onCommit: () -> Unit,
+    currentId: Long?,
+    favIds: Set<Long>,
+    coverOf: (Track) -> String?,
+    onFav: (Track) -> Unit,
+    onPlay: (Track) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("搜索")
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQuery,
+            placeholder = { Text("曲目、歌手、专辑", color = GYDim, fontSize = 13.sp) },
+            leadingIcon = { Text("⌕", color = GYDim, fontSize = 18.sp) },
+            trailingIcon = {
+                if (searching) {
+                    CircularProgressIndicator(
+                        Modifier.height(15.dp).width(15.dp),
+                        color = GYPrimary,
+                        strokeWidth = 2.dp,
+                    )
+                } else if (query.isNotBlank()) {
+                    TextButton(
+                        onClick = { onQuery("") },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) { Text("×", color = GYDim, fontSize = 17.sp) }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onCommit() }),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+
+        if (query.isBlank()) {
+            if (history.isEmpty()) {
+                EmptyHint("输入歌名或歌手开始搜索\n搜过的词会留在这里")
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("搜索历史", color = GYText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "清空",
+                        color = GYDim,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clickable { onClearHistory() }
+                            .padding(6.dp),
+                    )
+                }
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    history.chunked(2).forEach { pair ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            pair.forEach { h ->
+                                Text(
+                                    h,
+                                    color = GYText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.05f))
+                                        .clickable { onPickHistory(h) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
+        if (results.isEmpty() && !searching) {
+            EmptyHint("没有找到「${query.trim()}」\n换个关键词试试")
+            return@Column
+        }
+
+        LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
+            items(results, key = { it.id }) { t ->
+                TrackRow(
+                    t = t,
+                    active = currentId == t.id,
+                    coverUrl = coverOf(t),
+                    fav = favIds.contains(t.id),
+                    onFav = { onFav(t) },
+                ) { onPlay(t) }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 我的 */
+
+@Composable
+private fun MinePage(
+    user: String,
+    server: String,
+    trackCount: Int,
+    favCount: Int,
+    histCount: Int,
+    hasUpdate: Boolean,
+    onSettings: () -> Unit,
+    onPlaylists: () -> Unit,
+    onLogs: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        PageHeader("我的")
+
+        // 账号卡
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF221B3D), Color(0xFF14131C)),
+                    ),
+                )
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.linearGradient(listOf(GYPrimaryDeep, GYPrimary))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    user.take(1).uppercase(),
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.width(13.dp))
+            Column(Modifier.weight(1f)) {
+                Text(user, color = GYText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
+                Text(server.ifBlank { "未连接" }, color = GYDim, fontSize = 11.sp)
+            }
+        }
+
+        // 统计
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatCell("曲库", trackCount, Modifier.weight(1f))
+            StatCell("喜欢", favCount, Modifier.weight(1f))
+            StatCell("最近", histCount, Modifier.weight(1f))
+        }
+
+        Text(
+            "设置",
+            color = GYDim,
+            fontSize = 11.5.sp,
+            modifier = Modifier.padding(start = 22.dp, top = 10.dp, bottom = 6.dp),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.White.copy(alpha = 0.04f)),
+        ) {
+            MineRow("设置与更新", if (hasUpdate) "有新版本" else "", Icons.Rounded.Settings, hasUpdate, onSettings)
+            MineRow("我的歌单", "", Icons.Rounded.QueueMusic, false, onPlaylists)
+            MineRow("运行日志", "", Icons.Rounded.Article, false, onLogs)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.White.copy(alpha = 0.04f))
+                .clickable { onLogout() }
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Logout, null, tint = Color(0xFFF2657A), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("退出登录", color = Color(0xFFF2657A), fontSize = 13.5.sp)
+        }
+
+        Text(
+            "GY Music · 自托管音乐库",
+            color = Color(0xFF4A4A55),
+            fontSize = 10.5.sp,
+            modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 20.dp),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun StatCell(label: String, n: Int, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.04f))
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("$n", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = GYDim, fontSize = 10.5.sp)
+    }
+}
+
+@Composable
+private fun MineRow(
+    title: String,
+    hint: String,
+    icon: ImageVector,
+    highlight: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            null,
+            tint = if (highlight) GYPrimary else GYDim,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(title, color = GYText, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+        if (hint.isNotBlank()) {
+            Text(hint, color = GYPrimary, fontSize = 11.sp)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text("›", color = GYDim, fontSize = 15.sp)
     }
 }
 
