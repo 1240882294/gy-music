@@ -167,6 +167,11 @@ class Api {
         parseTracks(request("/api/v1/recommend/daily?limit=$limit"))
     }
 
+    /** 队列播完时补充的歌：同歌手/专辑/流派，排除近 2 小时听过的。 */
+    suspend fun similar(id: Long, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
+        parseTracks(request("/api/v1/recommend/similar?id=$id&limit=$limit"))
+    }
+
     suspend fun setFavorite(id: Long, on: Boolean): Boolean = withContext(Dispatchers.IO) {
         val text = request("/api/v1/favorites/$id", if (on) "PUT" else "DELETE")
         JSONObject(text).optBoolean("favorited", on)

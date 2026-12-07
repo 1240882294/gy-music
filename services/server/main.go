@@ -328,6 +328,7 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/history", true, a.handleHistory)
 	r.Handle("POST", "/api/v1/history/{id}", true, a.handleReportPlay)
 	r.Handle("GET", "/api/v1/recommend/daily", true, a.handleDaily)
+	r.Handle("GET", "/api/v1/recommend/similar", true, a.handleSimilar)
 
 	// 搜索 / 下载
 	r.Handle("GET", "/api/v1/search", true, a.handleSearch)

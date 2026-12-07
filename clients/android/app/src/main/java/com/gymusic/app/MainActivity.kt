@@ -10,7 +10,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,10 +30,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,8 +66,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.sp
@@ -124,8 +149,17 @@ private fun Root(controller: MediaController?) {
     var error by remember { mutableStateOf("") }
     var showUpdate by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
-    var showLyric by remember { mutableStateOf(false) }
+    var showNow by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
+
+    // 播放队列与播放模式：点某一首时把"眼前的列表"整份带进来，
+    // 这样上一首/下一首才是用户看到的顺序。
+    var queue by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var shuffle by remember { mutableStateOf(false) }
+    var repeatOne by remember { mutableStateOf(false) }
+    var radio by remember { mutableStateOf(true) }
+    var ended by remember { mutableStateOf(false) }
+    var extending by remember { mutableStateOf(false) }
 
     // 搜索：输入停顿 300ms 再请求，避免每敲一个字打一次后端
     var query by remember { mutableStateOf("") }
@@ -153,13 +187,19 @@ private fun Root(controller: MediaController?) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (current != null) playing = isPlaying
             }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) ended = true
+            }
         }
         controller?.addListener(listener)
         onDispose { controller?.removeListener(listener) }
     }
 
-    fun play(t: Track) {
+    fun play(t: Track, list: List<Track>? = null) {
         current = t
+        if (!list.isNullOrEmpty()) queue = list
+        else if (queue.none { it.id == t.id }) queue = tracks
         controller?.apply {
             setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
             prepare()
@@ -168,6 +208,57 @@ private fun Root(controller: MediaController?) {
         playing = true
         // 历史在起播时就上报，之后切歌、退出都不影响这条记录
         scope.launch { runCatching { api.reportPlay(t.id) } }
+    }
+
+    /** 队列放完时补歌：同歌手/专辑/流派，近两小时听过的不再进来。 */
+    fun extendRadio() {
+        val cur = current ?: return
+        if (extending || !radio) return
+        extending = true
+        scope.launch {
+            runCatching { api.similar(cur.id) }
+                .onSuccess { list ->
+                    val known = queue.map { it.id }.toSet()
+                    val add = list.filter { it.id !in known }
+                    if (add.isNotEmpty()) {
+                        val merged = queue + add
+                        queue = merged
+                        play(add.first(), merged)
+                    } else {
+                        queue.firstOrNull()?.let { play(it, queue) }
+                    }
+                }
+                .onFailure { Logs.add("radio", "续播失败：${it.message}") }
+            extending = false
+        }
+    }
+
+    fun next(auto: Boolean = false) {
+        val q = queue.ifEmpty { tracks }
+        if (q.isEmpty()) return
+        if (shuffle && q.size > 1) {
+            val cand = q.filter { it.id != current?.id }
+            cand.randomOrNull()?.let { play(it, q) }
+            return
+        }
+        val i = q.indexOfFirst { it.id == current?.id }
+        val nxt = if (i in 0 until q.lastIndex) q[i + 1] else null
+        when {
+            nxt != null -> play(nxt, q)
+            auto && radio -> extendRadio()
+            else -> play(q.first(), q)
+        }
+    }
+
+    fun prev() {
+        val pos = controller?.currentPosition ?: 0
+        if (pos > 3000) {
+            controller?.seekTo(0)
+            return
+        }
+        val q = queue.ifEmpty { tracks }
+        val i = q.indexOfFirst { it.id == current?.id }
+        if (i > 0) play(q[i - 1], q)
     }
 
     fun toggleFav(t: Track) {
@@ -235,6 +326,17 @@ private fun Root(controller: MediaController?) {
         searching = false
     }
 
+    // 播放结束：单曲循环交给播放器自己，其余情况按队列往下走或补歌
+    LaunchedEffect(ended) {
+        if (ended) {
+            ended = false
+            if (!repeatOne) next(true)
+        }
+    }
+    LaunchedEffect(repeatOne) {
+        controller?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
     if (!loggedIn) {
         ConnectScreen(api) {
             loggedIn = true
@@ -249,7 +351,36 @@ private fun Root(controller: MediaController?) {
         else -> tracks
     }
     val shown = if (query.isNotBlank()) searchResults else baseList
-    val queue = if (shown.any { it.id == current?.id }) shown else tracks
+
+    // 全屏播放页：整页替换，不是弹窗——这样进度条、歌词、队列都有足够空间
+    if (showNow && current != null) {
+        NowPlayingScreen(
+            api = api,
+            controller = controller,
+            track = current!!,
+            queue = queue,
+            playing = playing,
+            fav = favIds.contains(current!!.id),
+            shuffle = shuffle,
+            repeatOne = repeatOne,
+            radio = radio,
+            onBack = { showNow = false },
+            onToggle = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
+            onPrev = { prev() },
+            onNext = { next(false) },
+            onSeek = { ms -> controller?.seekTo(ms) },
+            onFav = { current?.let { toggleFav(it) } },
+            onAdd = { showPlaylists = true },
+            onShuffle = { shuffle = !shuffle },
+            onRepeat = { repeatOne = !repeatOne },
+            onRadio = { radio = !radio },
+            onQueuePlay = { t -> play(t, queue) },
+        )
+        if (showPlaylists) {
+            PlaylistsDialog(api, current, onClose = { showPlaylists = false })
+        }
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         // 顶栏
@@ -354,7 +485,7 @@ private fun Root(controller: MediaController?) {
                     coverUrl = if (t.hasCover) api.coverUrl(t.id) else null,
                     fav = favIds.contains(t.id),
                     onFav = { toggleFav(t) },
-                ) { play(t) }
+                ) { play(t, shown) }
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -362,18 +493,14 @@ private fun Root(controller: MediaController?) {
         if (current != null) {
             MiniPlayer(
                 api = api,
+                controller = controller,
                 track = current!!,
                 playing = playing,
-                onLyric = { showLyric = true },
+                onOpen = { showNow = true },
                 onToggle = {
                     controller?.let { if (it.isPlaying) it.pause() else it.play() }
-                    playing = !playing
                 },
-                onNext = {
-                    val i = queue.indexOfFirst { it.id == current?.id }
-                    val next = queue.getOrNull(i + 1) ?: queue.firstOrNull()
-                    if (next != null) play(next)
-                },
+                onNext = { next(false) },
             )
         }
     }
@@ -383,9 +510,6 @@ private fun Root(controller: MediaController?) {
     }
     if (showLogs) {
         LogsDialog(api, onClose = { showLogs = false })
-    }
-    if (showLyric && current != null) {
-        LyricsDialog(api, controller, current!!, onClose = { showLyric = false })
     }
     if (showPlaylists) {
         PlaylistsDialog(api, current, onClose = { showPlaylists = false })
@@ -455,43 +579,76 @@ private fun TrackRow(
 
 /* ---------------------------------------------------------------- 迷你播放条 */
 
+/**
+ * 迷你条也读真实进度。
+ * 之前写死 0.35f，播放时看着像"卡在一半"，用户自然会怀疑没在播。
+ */
 @Composable
 private fun MiniPlayer(
     api: Api,
+    controller: MediaController?,
     track: Track,
     playing: Boolean,
-    onLyric: () -> Unit,
+    onOpen: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
 ) {
+    var posMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(controller, track.id) {
+        while (true) {
+            posMs = controller?.currentPosition ?: 0L
+            delay(400)
+        }
+    }
+    val durMs = (controller?.duration ?: 0L).takeIf { it > 0 } ?: track.durationMs.toLong()
+    val frac = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f
+
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onLyric)
-            .padding(10.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(Brush.verticalGradient(listOf(Color(0xFF1B1B25), GYCard)))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CoverBox(track.title, 40, track.id.toInt(), if (track.hasCover) api.coverUrl(track.id) else null)
-            Spacer(Modifier.width(12.dp))
+            CoverBox(
+                track.title, 40, track.id.toInt(),
+                if (track.hasCover) api.coverUrl(track.id) else null,
+                radius = 11,
+            )
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
-                Text(track.title, color = GYText, fontSize = 13.5.sp, maxLines = 1)
+                Text(track.title, color = GYText, fontSize = 13.5.sp, maxLines = 1, fontWeight = FontWeight.Medium)
                 DimText(
-                    listOf(track.artist, track.durationLabel)
+                    listOf(track.artist, fmtMs(posMs) + " / " + fmtMs(durMs))
                         .filter { it.isNotBlank() }
                         .joinToString(" · "),
-                    11,
+                    10,
                 )
             }
-            TextButton(onClick = onToggle) {
-                Text(if (playing) "暂停" else "播放", color = GYPrimary, fontSize = 13.sp)
+            IconButton(onClick = onNext) {
+                Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = GYDim, modifier = Modifier.size(21.dp))
             }
-            TextButton(onClick = onNext) { Text("下一首", color = GYDim, fontSize = 13.sp) }
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.linearGradient(listOf(Color(0xFFB49CFF), Color(0xFF7C5CF5))))
+                    .clickable(onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playing) "暂停" else "播放",
+                    tint = Color.White,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        ProgressLine(if (playing) 0.35f else 0f)
+        Spacer(Modifier.height(8.dp))
+        ProgressLine(frac)
     }
 }
 
@@ -658,25 +815,53 @@ private fun UpdateDialog(api: Api, onClose: () -> Unit) {
 }
 
 
-/* ---------------------------------------------------------------- 歌词弹窗 */
+/* ---------------------------------------------------------------- 全屏播放页 */
 
 /**
- * 歌词面板。
+ * 全屏播放页。
  *
- * 高亮不用定时器猜，而是直接读播放器的 currentPosition —— 拖动进度、暂停、
- * 换歌之后都能对上。没有时间轴（纯文本歌词）时只显示，不做高亮。
+ * 之前是 Dialog：进度条被压在弹窗里、歌词只有一小块，拖动也不行。
+ * 现在整页接管：大封面、可拖动的真实进度、上下曲/随机/循环、
+ * 歌词与队列共用一块区域，返回才回到曲库。
  */
 @Composable
-private fun LyricsDialog(
+private fun NowPlayingScreen(
     api: Api,
     controller: MediaController?,
     track: Track,
-    onClose: () -> Unit,
+    queue: List<Track>,
+    playing: Boolean,
+    fav: Boolean,
+    shuffle: Boolean,
+    repeatOne: Boolean,
+    radio: Boolean,
+    onBack: () -> Unit,
+    onToggle: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onFav: () -> Unit,
+    onAdd: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onRadio: () -> Unit,
+    onQueuePlay: (Track) -> Unit,
 ) {
-    var lines by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var posMs by remember { mutableStateOf(0) }
+    var posMs by remember(track.id) { mutableStateOf(0L) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragMs by remember { mutableStateOf(0L) }
+    var tab by remember { mutableStateOf(0) } // 0 歌词 / 1 队列
+    var lines by remember(track.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
+    var loading by remember(track.id) { mutableStateOf(true) }
     val listState = rememberLazyListState()
+
+    // 300ms 足够跟手，也不会每帧读一次 controller
+    LaunchedEffect(controller, track.id) {
+        while (true) {
+            if (!dragging) posMs = controller?.currentPosition ?: 0L
+            delay(300)
+        }
+    }
 
     LaunchedEffect(track.id) {
         loading = true
@@ -685,65 +870,317 @@ private fun LyricsDialog(
             emptyList()
         }
         loading = false
-        Logs.add("lyrics", "${track.title} · ${lines.size} 行")
     }
 
-    // 400ms 足够跟手，又不会因为每帧读一次 controller 而掉帧
-    LaunchedEffect(controller) {
-        while (true) {
-            posMs = controller?.currentPosition?.toInt() ?: 0
-            delay(400)
-        }
-    }
-
+    val durMs = (controller?.duration ?: 0L).takeIf { it > 0 } ?: track.durationMs.toLong()
+    val showMs = if (dragging) dragMs else posMs
     val active = lines.indices.lastOrNull { lines[it].timeMs in 0..posMs } ?: -1
-    LaunchedEffect(active) {
-        if (active >= 0) listState.animateScrollToItem(active)
+    LaunchedEffect(active, tab) {
+        if (tab == 0 && active >= 0) listState.animateScrollToItem(active)
     }
 
-    Dialog(onDismissRequest = onClose) {
-        Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Text(track.title, color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    val hue = ((track.id * 37) % 360).toFloat()
+    val bg = Brush.verticalGradient(
+        listOf(Color.hsl(hue, 0.42f, 0.17f), GYBackground, GYBackground),
+    )
+
+    Column(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding()) {
+        // 顶栏
+        Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "收起",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "正在播放",
+                    color = Color.White.copy(alpha = 0.42f),
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.5.sp,
+                )
+                Text(
+                    if (tab == 0) "歌词" else "播放队列 · ${queue.size}",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            IconButton(onClick = { tab = 1 }) {
+                Icon(
+                    Icons.Rounded.QueueMusic,
+                    contentDescription = "播放队列",
+                    tint = if (tab == 1) GYPrimary else Color.White.copy(alpha = 0.6f),
+                    modifier = Modifier.size(23.dp),
+                )
+            }
+        }
+
+        // 封面：按屏幕宽度自适应，矮屏也不会把下面的控制挤没
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val side = if (maxWidth < 380.dp) maxWidth * 0.6f else 252.dp
+            CoverBox(
+                title = track.title,
+                size = side.value.toInt(),
+                hueSeed = track.id.toInt(),
+                coverUrl = if (track.hasCover) api.coverUrl(track.id) else null,
+                radius = (side.value * 0.12f).toInt(),
+            )
+        }
+
+        // 标题 / 歌手 / 收藏
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track.title,
+                    color = GYText,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.height(3.dp))
-                DimText(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "), 12)
-                Spacer(Modifier.height(16.dp))
+                DimText(
+                    listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                    12,
+                )
+            }
+            IconButton(onClick = onFav) {
+                Icon(
+                    if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (fav) "取消喜欢" else "喜欢",
+                    tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.45f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
 
-                when {
-                    loading -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = GYPrimary)
-                    }
+        // 进度：拖动时先只动 UI，松手才 seek，避免一路抖
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+            Slider(
+                value = showMs.toFloat().coerceIn(0f, durMs.coerceAtLeast(1).toFloat()),
+                onValueChange = { dragging = true; dragMs = it.toLong() },
+                onValueChangeFinished = {
+                    onSeek(dragMs)
+                    posMs = dragMs
+                    dragging = false
+                },
+                valueRange = 0f..durMs.coerceAtLeast(1).toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = GYPrimary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                ),
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                DimText(fmtMs(showMs), 10)
+                DimText(fmtMs(durMs), 10)
+            }
+        }
 
-                    lines.isEmpty() -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "这首歌还没有歌词\n把同名 .lrc 放到歌曲目录即可",
-                            color = GYDim,
-                            fontSize = 13.sp,
-                        )
-                    }
+        // 主控制
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CtrlIcon(Icons.Rounded.Shuffle, active = shuffle, onClick = onShuffle)
+            CtrlIcon(Icons.Rounded.SkipPrevious, onClick = onPrev)
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.linearGradient(listOf(Color(0xFFC4B5FD), Color(0xFF7C5CF5))))
+                    .clickable(onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playing) "暂停" else "播放",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            CtrlIcon(Icons.Rounded.SkipNext, onClick = onNext)
+            CtrlIcon(
+                if (repeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                active = repeatOne,
+                onClick = onRepeat,
+            )
+        }
 
-                    else -> LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                    ) {
-                        itemsIndexed(lines) { i, line ->
-                            Text(
-                                line.text.ifBlank { "·" },
-                                color = if (i == active) GYPrimary else GYDim,
-                                fontSize = if (i == active) 16.sp else 14.sp,
-                                fontWeight = if (i == active) FontWeight.Medium else FontWeight.Normal,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                            )
-                        }
-                    }
+        // 次要操作
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Pill("电台续播", on = radio, onClick = onRadio)
+            Spacer(Modifier.width(8.dp))
+            Pill("加入歌单", on = false, onClick = onAdd)
+        }
+
+        // 歌词 / 队列
+        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 6.dp)) {
+            TabLabel("歌词", tab == 0) { tab = 0 }
+            Spacer(Modifier.width(20.dp))
+            TabLabel("播放队列 ${queue.size}", tab == 1) { tab = 1 }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+
+        if (tab == 0) {
+            when {
+                loading -> Box(Modifier.weight(1.15f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp)
                 }
 
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("关闭", color = GYDim) }
+                lines.isEmpty() -> Box(Modifier.weight(1.15f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "这首歌还没有歌词\n把同名 .lrc 放到歌曲目录即可",
+                        color = GYDim,
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1.15f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 10.dp),
+                ) {
+                    itemsIndexed(lines) { i, line ->
+                        Text(
+                            line.text.ifBlank { "·" },
+                            color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
+                            fontSize = if (i == active) 16.sp else 14.sp,
+                            fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1.15f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                itemsIndexed(queue) { i, t ->
+                    val on = t.id == track.id
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onQueuePlay(t) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (on) "▮▮" else "${i + 1}",
+                            color = if (on) GYPrimary else GYDim,
+                            fontSize = 10.sp,
+                            modifier = Modifier.width(22.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                        CoverBox(
+                            t.title, 36, t.id.toInt(),
+                            if (t.hasCover) api.coverUrl(t.id) else null,
+                            radius = 9,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                t.title,
+                                color = if (on) GYPrimary else GYText,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                            )
+                            DimText(t.artist, 10)
+                        }
+                        DimText(t.durationLabel, 10)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CtrlIcon(icon: ImageVector, active: Boolean = false, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(46.dp)) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (active) GYPrimary else Color.White.copy(alpha = 0.72f),
+            modifier = Modifier.size(23.dp),
+        )
+    }
+}
+
+@Composable
+private fun Pill(label: String, on: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (on) GYPrimary.copy(alpha = 0.17f) else Color.White.copy(alpha = 0.06f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (on) {
+            Box(Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF4ADE80)))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            label,
+            color = if (on) Color(0xFFDDD6FE) else Color.White.copy(alpha = 0.62f),
+            fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
+    Column(Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text,
+            color = if (on) GYText else Color.White.copy(alpha = 0.42f),
+            fontSize = 12.5.sp,
+            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(bottom = 7.dp),
+        )
+        Box(
+            Modifier
+                .width(if (on) 18.dp else 0.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(GYPrimary),
+        )
+    }
+}
+
+private fun fmtMs(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) {
+        "%d:%02d:%02d".format(h, m, s)
+    } else {
+        "%d:%02d".format(m, s)
     }
 }
 

@@ -59,7 +59,7 @@ fun GYTheme(content: @Composable () -> Unit) {
  * 如果留白列表会显得支离破碎，有色块反而整齐。
  */
 @Composable
-fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? = null) {
+fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? = null, radius: Int = 0) {
     val a = (hueSeed * 37 % 360).toFloat()
     val brush = Brush.linearGradient(
         listOf(
@@ -70,7 +70,7 @@ fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? 
     Box(
         modifier = Modifier
             .size(size.dp)
-            .clip(RoundedCornerShape((size / 5).dp))
+            .clip(RoundedCornerShape((if (radius > 0) radius else size / 5).dp))
             .background(brush),
         contentAlignment = Alignment.Center,
     ) {
