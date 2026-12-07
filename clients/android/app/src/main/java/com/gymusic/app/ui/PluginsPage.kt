@@ -55,6 +55,7 @@ import com.gymusic.app.data.DiskReport
 import com.gymusic.app.data.DownloadTask
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.PluginInfo
+import com.gymusic.app.data.RankData
 import com.gymusic.app.data.Track
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +98,11 @@ fun PluginsPage(
     var busy by remember { mutableStateOf<Set<String>>(emptySet()) }
     var done by remember { mutableStateOf<Set<String>>(emptySet()) }
 
+    // 酷我榜单
+    var rank by remember { mutableStateOf<RankData?>(null) }
+    var rankBang by remember { mutableStateOf("16") }
+    var rankLoading by remember { mutableStateOf(false) }
+
     // 下载任务
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
     var scanned by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -112,6 +118,19 @@ fun PluginsPage(
             .onFailure { err = it.message ?: "加载失败" }
         loading = false
     }
+
+    fun loadRank(bang: String) {
+        if (rankLoading) return
+        scope.launch {
+            rankLoading = true
+            runCatching { api.onlineRank(bang) }
+                .onSuccess { rank = it }
+                .onFailure { searchMsg = "榜单加载失败：" + it.message }
+            rankLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { loadRank(rankBang) }
 
     fun doSearch() {
         val q = query.trim()
@@ -391,6 +410,111 @@ fun PluginsPage(
                     }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             )
+        }
+
+        // ---------------- 酷我榜单 ----------------
+        // SQMusic 没有榜单接口，服务端直接读酷我的榜单通道，
+        // 结果和搜索结果同构，所以点行试听、下载都复用下面那套逻辑。
+        SectionTitle(
+            "酷我热榜",
+            rank?.let { r -> listOf(r.name, r.pub).filter { it.isNotBlank() }.joinToString(" · ") }
+                ?: if (rankLoading) "加载中" else "点这里重试",
+        )
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(GYCard)
+                .padding(vertical = 8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                (rank?.bangs ?: emptyList()).forEach { b ->
+                    val on = b.id == rankBang
+                    Text(
+                        b.name,
+                        color = if (on) Color.White else GYDim,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (on) GYPrimary.copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.05f),
+                            )
+                            .clickable(enabled = !rankLoading) {
+                                rankBang = b.id
+                                loadRank(b.id)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
+            when {
+                rankLoading && rank == null -> Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = GYPrimary, strokeWidth = 2.dp)
+                }
+
+                rank == null -> Text(
+                    "榜单没拉到，检查服务端能不能连外网（酷我榜单直连，不走 SQMusic）",
+                    color = Color.White.copy(alpha = 0.34f),
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+
+                else -> rank!!.items.forEachIndexed { idx, song ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onPlayOnline(song.toTrack()) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${idx + 1}",
+                            color = if (idx < 3) GYPrimary else Color.White.copy(alpha = 0.28f),
+                            fontSize = 11.sp,
+                            fontWeight = if (idx < 3) FontWeight.Medium else FontWeight.Normal,
+                            modifier = Modifier.width(22.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                song.title,
+                                color = GYText,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                listOf(song.artist.ifBlank { "未知歌手" }, song.album)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · "),
+                                color = Color.White.copy(alpha = 0.30f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (song.owned) {
+                            Text("已下载", color = Color(0xFF4ADE80), fontSize = 10.sp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = "试听",
+                            tint = GYDim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
         }
 
         SectionTitle("在线音乐", "搜到就能听，也能下")

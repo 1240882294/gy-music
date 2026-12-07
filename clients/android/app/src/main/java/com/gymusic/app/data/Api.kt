@@ -382,6 +382,87 @@ class Api {
         list to note
     }
 
+    /** 酷我榜单：16 热歌 / 17 新歌 / 93 飙升 / 26 经典。 */
+    suspend fun onlineRank(bang: String = "16", limit: Int = 30): RankData = withContext(Dispatchers.IO) {
+        val o = JSONObject(request("/api/v1/plugins/sqmusic/rank?bang=$bang&limit=$limit"))
+        val items = mutableListOf<OnlineSong>()
+        o.optJSONArray("items")?.let { arr ->
+            for (i in 0 until arr.length()) items.add(parseOnlineSong(arr.getJSONObject(i)))
+        }
+        val bangs = mutableListOf<RankBoard>()
+        o.optJSONArray("bangs")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                bangs.add(RankBoard(x.optString("id"), x.optString("name")))
+            }
+        }
+        Logs.add("plugin", "榜单「${o.optString("name")}」→ ${items.size} 首")
+        RankData(o.optString("name"), o.optString("pub"), items, bangs)
+    }
+
+    /** 网络歌曲收藏列表。 */
+    suspend fun onlineFavs(): List<OnlineSong> = withContext(Dispatchers.IO) {
+        val o = JSONObject(request("/api/v1/favorites/online?limit=500"))
+        val arr = o.optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                add(
+                    OnlineSong(
+                        id = x.optString("songId"),
+                        source = x.optString("source"),
+                        title = x.optString("title"),
+                        artist = x.optString("artist"),
+                        album = x.optString("album"),
+                        durationMs = x.optInt("durationMs"),
+                        cover = x.optString("cover"),
+                        qualities = emptyList(),
+                        quality = x.optString("quality"),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun onlineFavAdd(t: Track) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("source", t.onlineSource)
+            .put("songId", t.onlineId)
+            .put("title", t.title)
+            .put("artist", t.artist)
+            .put("album", t.album)
+            .put("cover", t.coverUrl)
+            .put("durationMs", t.durationMs)
+            .put("quality", t.onlineQuality)
+        request("/api/v1/favorites/online", "POST", body)
+        Logs.add("favorite", "已收藏网络歌：${t.title}")
+    }
+
+    suspend fun onlineFavRemove(source: String, id: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("source", source).put("songId", id)
+        request("/api/v1/favorites/online/remove", "POST", body)
+    }
+
+    private fun parseOnlineSong(x: JSONObject): OnlineSong {
+        val qualities = mutableListOf<String>()
+        x.optJSONArray("qualities")?.let { qs ->
+            for (j in 0 until qs.length()) qualities.add(qs.optString(j))
+        }
+        return OnlineSong(
+            id = x.optString("id"),
+            source = x.optString("source"),
+            title = x.optString("title"),
+            artist = x.optString("artist"),
+            album = x.optString("album"),
+            durationMs = x.optInt("durationMs"),
+            cover = x.optString("cover"),
+            qualities = qualities,
+            quality = x.optString("quality"),
+            owned = x.optBoolean("owned"),
+            localId = x.optLong("localId"),
+        )
+    }
+
     /** 建一条下载任务，返回实际使用的码率。 */
     suspend fun onlineDownload(s: OnlineSong): String = withContext(Dispatchers.IO) {
         val body = JSONObject()

@@ -395,6 +395,18 @@ private fun Root(controller: MediaController?) {
         if (i > 0) play(q[i - 1], q)
     }
 
+    /**
+     * 收藏要合并两个来源：曲库里的歌在 favorites 表，网络歌在 online_favorites。
+     * 只拉前一个的话，重启 App 后网络歌的爱心会全灭。
+     */
+    suspend fun reloadFavs() {
+        val local = runCatching { api.favorites() }.getOrDefault(emptyList())
+        val online = runCatching { api.onlineFavs() }.getOrDefault(emptyList()).map { it.toTrack() }
+        favorites = local + online
+        val ids = runCatching { api.favoriteIds() }.getOrDefault(emptySet())
+        favIds = ids + online.map { it.id }
+    }
+
     fun toggleFav(t: Track) {
         val on = !favIds.contains(t.id)
         // 先改本地：心形要立刻响应；服务端失败再回滚
@@ -405,12 +417,18 @@ private fun Root(controller: MediaController?) {
             favorites.filter { it.id != t.id }
         }
         scope.launch {
-            runCatching { api.setFavorite(t.id, on) }
-                .onFailure { e ->
-                    favIds = if (on) favIds - t.id else favIds + t.id
-                    error = "收藏失败：${e.message}"
-                    Logs.add("favorite", "${t.title} → ${e.message}")
+            // 网络歌没有曲库 id，走独立接口；拿负 id 去收藏本地表只会 404
+            runCatching {
+                if (t.online) {
+                    if (on) api.onlineFavAdd(t) else api.onlineFavRemove(t.onlineSource, t.onlineId)
+                } else {
+                    api.setFavorite(t.id, on)
                 }
+            }.onFailure { e ->
+                favIds = if (on) favIds - t.id else favIds + t.id
+                error = "收藏失败：${e.message}"
+                Logs.add("favorite", "${t.title} → ${e.message}")
+            }
         }
     }
 
@@ -421,14 +439,13 @@ private fun Root(controller: MediaController?) {
         runCatching { api.tracksAll() }
             .onSuccess { tracks = it }
             .onFailure { error = it.message ?: "加载失败" }
-        runCatching { api.favoriteIds() }.onSuccess { favIds = it }
+        reloadFavs()
         loading = false
 
         // 首页要用推荐和最近播放，不能等用户切到对应 tab 才去取，
         // 否则打开 App 第一屏是空的。
         runCatching { api.daily() }.onSuccess { daily = it }
         runCatching { api.history() }.onSuccess { history = it }
-        runCatching { api.favorites() }.onSuccess { favorites = it }
     }
 
     // ---------------- 断点续播 ----------------
@@ -524,7 +541,7 @@ private fun Root(controller: MediaController?) {
         if (!loggedIn) return@LaunchedEffect
         tabLoading = true
         val r = when (tab) {
-            1 -> runCatching { api.favorites() }.onSuccess { favorites = it }
+            1 -> runCatching { reloadFavs() }
             2 -> runCatching { api.history() }.onSuccess { history = it }
             3 -> runCatching { api.daily() }.onSuccess { daily = it }
             else -> Result.success(Unit)

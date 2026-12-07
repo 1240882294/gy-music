@@ -126,7 +126,16 @@ func (a *App) resolveOnlineLyric(ctx context.Context, source, id, title, artist 
 	return nil, "音源没有返回这首歌的歌词", source
 }
 
+// fetchOnlineLyric 两个入口都试。
+//
+// 顺序很重要：先 SongInfoById。酷我这类音源的 /api/music/getLyric 在上游已经被
+// 标成 @Deprecated，注释写着"在歌曲详情中已经拥有"——歌词实际只在歌曲详情的
+// musicLyric 字段里。之前只打 getLyric，所以这类音源永远拿不到词。
 func (a *App) fetchOnlineLyric(ctx context.Context, source, id string) (string, error) {
+	if s := a.lyricFromSongInfo(ctx, source, id); strings.TrimSpace(s) != "" {
+		return s, nil
+	}
+
 	raw, code, err := a.sqDo(ctx, http.MethodPost, "/api/music/getLyric", map[string]any{
 		"id":       id,
 		"plugName": source,
@@ -138,6 +147,28 @@ func (a *App) fetchOnlineLyric(ctx context.Context, source, id string) (string, 
 		return "", fmt.Errorf("SQMusic 返回 %d", code)
 	}
 	return extractLyricText(raw), nil
+}
+
+// lyricFromSongInfo 从歌曲详情里取词。这也是 songQuality 用过的同一个接口，
+// 一次请求同时解决"有没有词"和"用什么码率"两件事。
+func (a *App) lyricFromSongInfo(ctx context.Context, source, id string) string {
+	uv := url.Values{}
+	uv.Set("plugName", source)
+	uv.Set("id", id)
+	raw, code, err := a.sqDo(ctx, http.MethodGet, "/api/music/SongInfoById?"+uv.Encode(), nil)
+	if err != nil || code >= 400 {
+		return ""
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil {
+		return ""
+	}
+	data, _ := root["data"].(map[string]any)
+	if data == nil {
+		return ""
+	}
+	// musicLyric 是上游字段名；lyric / lrc 是少数音源的别名
+	return str(data, "musicLyric", "lyric", "lrc")
 }
 
 // searchSongID 用歌名+歌手在指定音源找一首的 id。

@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.8"
+	version   = "0.9.9"
 	buildTime = "dev"
 )
 
@@ -344,6 +344,12 @@ func (a *App) routes() *Router {
 	// 收藏 / 播放历史 / 每日推荐
 	r.Handle("GET", "/api/v1/favorites", true, a.handleFavorites)
 	r.Handle("GET", "/api/v1/favorites/ids", true, a.handleFavoriteIDs)
+	// 网络歌曲收藏单独一组：普通 favorites 要 JOIN tracks，在线歌没有那条记录
+	r.Handle("GET", "/api/v1/favorites/online", true, a.handleOnlineFavList)
+	r.Handle("POST", "/api/v1/favorites/online", true, a.handleOnlineFavAdd)
+	r.Handle("POST", "/api/v1/favorites/online/remove", true, a.handleOnlineFavDel)
+	// 酷我榜单：热歌 / 新歌 / 飙升 / 经典
+	r.Handle("GET", "/api/v1/plugins/sqmusic/rank", true, a.handleOnlineRank)
 	r.Handle("PUT", "/api/v1/favorites/{id}", true, func(w http.ResponseWriter, r *http.Request) {
 		a.handleFavoriteSet(w, r, true)
 	})

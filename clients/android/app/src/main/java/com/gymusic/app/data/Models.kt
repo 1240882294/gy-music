@@ -182,3 +182,14 @@ data class DiskReport(
     val missing: Int,
     val roots: List<DiskRoot>,
 )
+
+/** 榜单条目：id 用于切换，name 是展示名。 */
+data class RankBoard(val id: String, val name: String)
+
+/** 一次榜单请求的结果。pub 是榜单更新日期。 */
+data class RankData(
+    val name: String,
+    val pub: String,
+    val items: List<OnlineSong>,
+    val bangs: List<RankBoard>,
+)
