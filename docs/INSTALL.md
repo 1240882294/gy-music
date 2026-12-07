@@ -101,7 +101,7 @@ MUSIC_DIR_3=/volume1/docker/sqmusic/file        # 另一个下载器目录，没
 DATA_DIR=/volume1/docker/gymusic/pgdata
 API_PORT=18080
 ADMIN_PORT=18081
-IMAGE_REGISTRY=ghcr.dockerproxy.net             # 国内直连用这个前缀
+IMAGE_REGISTRY=ghcr.1ms.run             # 国内直连用这个前缀
 TAG=latest                                      # 跟随最新发布；想锁版本就写 0.9.0
 ```
 
@@ -122,7 +122,7 @@ docker compose ps          # 三个容器都 Up (healthy) 才算成功
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `mkdirat .../music/xxx: read-only file system` | 把多个音乐目录的**父目录**整体只读挂载了，容器在子目录建不了挂载点 | 每个目录单独挂到 `/music/` 下的不同子目录，不要挂父级 |
-| `Error response from daemon: ... no matching manifest` 或长时间卡住 | 直连 `ghcr.io` 在国内基本不通 | `IMAGE_REGISTRY=ghcr.dockerproxy.net` |
+| `Error response from daemon: ... no matching manifest` 或长时间卡住 | 直连 `ghcr.io` 在国内基本不通 | `IMAGE_REGISTRY=ghcr.1ms.run` |
 | `Project launch failed` / 端口绑定失败 | 8080、8081 被 NAS 系统占用 | 用 `18080` / `18081`，或 `ss -ltnp` 查空闲端口 |
 
 ---
@@ -261,7 +261,7 @@ tar czf ~/gymusic-backup-$(date +%F).tar.gz .env pgdata/
 | 扫描有歌但客户端看不到 | 扫完没刷新 / 客户端缓存 | 后台点「重新扫描」，客户端下拉刷新 |
 | 能登录但播放报 401 | 旧版 Android 客户端的已知问题 | 升级到 0.2.0 及以上（已修复：播放请求动态带 token） |
 | 播放卡、拖进度条无效 | 反代没透传 Range | 见 README「放到公网」里的 nginx 配置 |
-| 拉镜像超时 | ghcr.io 国内不通 | 换 `IMAGE_REGISTRY=ghcr.dockerproxy.net` |
+| 拉镜像超时 | ghcr.io 国内不通 | 换 `IMAGE_REGISTRY=ghcr.1ms.run` |
 | 鸿蒙安装失败 `signature verify failed` | 签名 Profile 没绑这台设备的 UDID | 在 AGC 里把这台设备加进调试 Profile，重新签名 |
 
 日志怎么看：

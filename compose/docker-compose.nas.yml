@@ -12,7 +12,7 @@
 #
 #  与通用版 compose/docker-compose.yml 的差异，都是为了适配 NAS 环境：
 #    1. 端口默认 18080 / 18081 —— NAS 上 8080 基本都被系统或别的容器占了
-#    2. 镜像默认走 ghcr.dockerproxy.net —— 国内 NAS 直连 ghcr.io 多半超时
+#    2. 镜像默认走 ghcr.1ms.run —— 国内 NAS 直连 ghcr.io 多半超时
 #    3. 去掉 extra_hosts —— 部分 NAS 的 docker 版本不认 host-gateway，会直接报错
 #    4. 音乐目录改为「一个主目录 + 若干附加目录」分别挂载
 #       —— 下载器的目录和主曲库通常不在一起，不能对父目录做只读挂载
@@ -54,7 +54,7 @@ services:
   server:
     # 默认 latest：每次都拉最新发布版。数据库迁移在启动时自动执行，不用手动跑脚本。
     # 代价是「重启一次可能就换了版本」，介意就把 .env 的 TAG 改成具体版本号。
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-latest}
+    image: ${IMAGE_REGISTRY:-ghcr.1ms.run}/1240882294/gy-music-server:${TAG:-latest}
     restart: unless-stopped
     networks: [gymusic]
     environment:
@@ -79,7 +79,7 @@ services:
       # 服务端定期拉这个仓库的 latest.json，用来判断有没有新版本
       GITHUB_REPO: ${GITHUB_REPO:-1240882294/gy-music}
       # 更新时去拉哪个镜像。开了自动更新（watchtower）就是靠这个地址
-      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-latest}
+      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.1ms.run}/1240882294/gy-music-server:${TAG:-latest}
       # 可选：覆盖客户端下载安装包时用的加速源，逗号分隔，结尾斜杠别丢
       UPDATE_MIRRORS: ${UPDATE_MIRRORS:-}
 
@@ -118,7 +118,7 @@ services:
   # 管理后台：静态页面，只负责改配置，不放业务逻辑
   # ---------------------------------------------------------------------------
   admin:
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-latest}
+    image: ${IMAGE_REGISTRY:-ghcr.1ms.run}/1240882294/gy-music-admin:${TAG:-latest}
     restart: unless-stopped
     networks: [gymusic]
     ports:

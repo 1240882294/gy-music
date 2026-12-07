@@ -120,7 +120,7 @@ docker compose up -d
 | 项 | 通用版 | NAS 版 | 为什么 |
 |---|---|---|---|
 | 端口 | `8080` / `8081` | `18080` / `18081` | NAS 的 8080 基本已被占用 |
-| 镜像源 | `ghcr.io` | `ghcr.dockerproxy.net` | 国内直连 ghcr 大概率超时，改 `IMAGE_REGISTRY=ghcr.io` 可切回 |
+| 镜像源 | `ghcr.io` | `ghcr.1ms.run` | 国内直连 ghcr 大概率超时，改 `IMAGE_REGISTRY=ghcr.io` 可切回 |
 | `extra_hosts` | 有 | 无 | 部分 NAS 的 docker 不认 `host-gateway`，会直接启动失败 |
 | 音乐目录 | 单目录 | 主目录 + 两个附加目录，分别挂到 `/music/Library`、`/music/LyraNest`、`/music/SQMusic` | 下载器的目录和主曲库通常不在一起，且不能对父目录做只读挂载 |
 | 数据库 | 命名卷 `pgdata` | 宿主机绝对路径 `${DATA_DIR}` | 方便在文件管理器里直接备份 |
