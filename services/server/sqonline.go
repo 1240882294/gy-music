@@ -468,16 +468,19 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 	// 换 id：榜单的 rid 与音源内部的 id 并不总是同一个
 	if strings.TrimSpace(title) != "" {
 		for _, cand := range a.searchCandidates(ctx, source, title, artist, 3) {
-			q := pickQuality(cand.Qualities)
-			if q == "" {
-				q = a.songQuality(ctx, cand.Source, cand.ID)
+			for _, q := range candidateQualities(cand, pref, a.songQuality(ctx, cand.Source, cand.ID)) {
+				if u, ok := try(cand.Source, cand.ID, q); ok {
+					return u, nil
+				}
 			}
-			if q == "" {
-				q = qualityPrefRate(pref, nil, cand.Source)
-			}
-			if u, ok := try(cand.Source, cand.ID, q); ok {
-				return u, nil
-			}
+		}
+	}
+
+	// 最后一招：id 本身可能是对的，只是没人告诉过我们码率。
+	// 常见枚举名就那三个，挨个试一遍，比让用户看着"播放失败"强。
+	for _, q := range qualityLadder(source) {
+		if u, ok := try(source, id, q); ok {
+			return u, nil
 		}
 	}
 
@@ -542,6 +545,29 @@ func qualityPrefRate(pref string, qualities []string, source string) string {
 	default:
 		return source + "_MP3_128"
 	}
+}
+
+// candidateQualities 把一首搜索结果可能可用的码率排成候选：
+// 用户偏好在前，其次上游给的最佳码率，最后是常见枚举名兜底。
+func candidateQualities(c OnlineSong, pref, fromDetail string) []string {
+	out := []string{qualityPrefRate(pref, c.Qualities, c.Source), pickQuality(c.Qualities), fromDetail}
+	out = append(out, qualityLadder(c.Source)...)
+	seen := map[string]bool{}
+	uniq := make([]string, 0, len(out))
+	for _, q := range out {
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		uniq = append(uniq, q)
+	}
+	return uniq
+}
+
+// qualityLadder 是各音源通用的码率枚举。上游插件命名基本遵循
+// <PLUG>_<KIND>_<RATE>，不认的会直接报错，调用方逐条往下试即可。
+func qualityLadder(source string) []string {
+	return []string{source + "_FLAC_2000", source + "_MP3_320", source + "_MP3_128"}
 }
 
 // searchCandidates 用歌名+歌手在当前音源找几首，给换 id 兜底用。
