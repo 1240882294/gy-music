@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -85,6 +86,8 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     // 播放本地下载的歌：设置页只是入口，点一下回到主界面继续用
     onPlay: (com.gymusic.app.data.Track) -> Unit = {},
+    // 插件中心从底部 tab 挪进来了，从这里进二级页
+    onOpenPlugins: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -110,6 +113,8 @@ fun SettingsScreen(
     var storeTick by remember { mutableStateOf(0) }
     var localSongs by remember { mutableStateOf<List<AudioStore.LocalSong>>(emptyList()) }
     var serverVer by remember { mutableStateOf("") }
+    // 在线音质：auto 交给服务端挑最高；其余按用户选的码率去要
+    var quality by remember { mutableStateOf(Store.onlineQuality) }
 
     suspend fun refresh() {
         checking = true
@@ -292,7 +297,7 @@ fun SettingsScreen(
                             if (serverVer.isNotBlank()) {
                                 val low = cmpVersion(serverVer, MIN_SERVER) < 0
                                 Text(
-                                    if (low) "服务端 $serverVer · 过低，在线歌词取不到"
+                                    if (low) "服务端 $serverVer · 过低，榜单与在线歌词会缺"
                                     else "服务端 $serverVer",
                                     color = if (low) Color(0xFFF2657A) else Color.White.copy(alpha = 0.30f),
                                     fontSize = 10.5.sp,
@@ -439,6 +444,93 @@ fun SettingsScreen(
                     SettingRow("服务器", Store.server.ifBlank { "未连接" })
                     SettingRow("账号", Store.displayName.ifBlank { Store.user.ifBlank { "未登录" } })
                     SettingRow("角色", if (Store.role == "admin") "管理员" else "普通用户")
+                }
+            }
+
+            // ---------------- 在线音质 ----------------
+            item { SectionTitle("在线音质", "只影响在线试听与在线下载") }
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GYCard)
+                        .padding(16.dp),
+                ) {
+                    Text("试听/下载时向音源要的码率", color = GYText, fontSize = 13.sp)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "「自动」由音源给最高可用；选具体档位后，若音源没有这一档会自动回落到最接近的",
+                        color = Color.White.copy(alpha = 0.32f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        listOf(
+                            "auto" to "自动",
+                            "standard" to "标准",
+                            "high" to "高品质",
+                            "lossless" to "无损",
+                        ).forEach { (key, label) ->
+                            val on = quality == key
+                            Text(
+                                label,
+                                color = if (on) Color.White else GYDim,
+                                fontSize = 11.5.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                                    .clickable {
+                                        quality = key
+                                        Store.onlineQuality = key
+                                        msg = "在线音质已切换为「$label」，下一首生效"
+                                    }
+                                    .padding(vertical = 9.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 插件 ----------------
+            item { SectionTitle("插件与音源") }
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(GYCard)
+                        .clickable { onOpenPlugins() }
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(GYPrimary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.material3.Icon(
+                            androidx.compose.material.icons.Icons.Rounded.Extension,
+                            contentDescription = null,
+                            tint = GYPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("SQMusic 与在线搜歌", color = GYText, fontSize = 13.sp)
+                        Text(
+                            "音源状态、在线搜歌、酷我榜单、歌词索引",
+                            color = Color.White.copy(alpha = 0.32f),
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                    Text("›", color = GYDim, fontSize = 16.sp)
                 }
             }
 
@@ -686,7 +778,7 @@ private fun SettingRow(label: String, value: String) {
 }
 
 /** 服务端至少要是这个版本，在线歌词与下载入库才齐全。 */
-private const val MIN_SERVER = "0.9.8"
+private const val MIN_SERVER = "0.10.0"
 
 /** 只比三段数字，够用；拿不到就返回 0，别把界面弄成红色。 */
 private fun cmpVersion(a: String, b: String): Int {

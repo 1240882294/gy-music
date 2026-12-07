@@ -52,6 +52,19 @@ object Store {
         get() = sp.getBoolean("cacheAuto", true)
         set(v) = sp.edit().putBoolean("cacheAuto", v).apply()
 
+    // ---------------------------------------------------------------- 在线音质
+    // auto 交给服务端挑最高码率；standard / high / lossless 是用户在设置里选的偏好。
+    // 只影响在线试听与在线歌下载，本地文件不动。
+
+    var onlineQuality: String
+        get() = sp.getString("onlineQuality", "auto") ?: "auto"
+        set(v) = sp.edit().putString("onlineQuality", v).apply()
+
+    /** 榜单上次手动刷新的时间，用于首页显示「刚刚更新」。 */
+    var rankRefreshedAt: Long
+        get() = sp.getLong("rankRefreshedAt", 0L)
+        set(v) = sp.edit().putLong("rankRefreshedAt", v).apply()
+
     // ---------------------------------------------------------------- 搜索历史
     // 用 \u0001 分隔：关键词里基本不会出现这个字符，比 JSON 省事。
 

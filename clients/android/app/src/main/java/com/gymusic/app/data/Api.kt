@@ -382,9 +382,20 @@ class Api {
         list to note
     }
 
-    /** 酷我榜单：16 热歌 / 17 新歌 / 93 飙升 / 26 经典。 */
-    suspend fun onlineRank(bang: String = "16", limit: Int = 30): RankData = withContext(Dispatchers.IO) {
-        val o = JSONObject(request("/api/v1/plugins/sqmusic/rank?bang=$bang&limit=$limit"))
+    /**
+     * 酷我榜单：16 热歌 / 17 新歌 / 93 飙升 / 26 经典。
+     *
+     * 服务端默认一周才回源一次；refresh=true 是首页那颗「立即刷新」，
+     * 点了就立刻向酷我要一次新的，平时不用管。
+     */
+    suspend fun onlineRank(
+        bang: String = "16",
+        limit: Int = 30,
+        refresh: Boolean = false,
+    ): RankData = withContext(Dispatchers.IO) {
+        val q = "/api/v1/plugins/sqmusic/rank?bang=$bang&limit=$limit" +
+            if (refresh) "&refresh=1" else ""
+        val o = JSONObject(request(q))
         val items = mutableListOf<OnlineSong>()
         o.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) items.add(parseOnlineSong(arr.getJSONObject(i)))
@@ -397,7 +408,43 @@ class Api {
             }
         }
         Logs.add("plugin", "榜单「${o.optString("name")}」→ ${items.size} 首")
-        RankData(o.optString("name"), o.optString("pub"), items, bangs)
+        RankData(
+            name = o.optString("name"),
+            pub = o.optString("pub"),
+            items = items,
+            bangs = bangs,
+            updatedAt = o.optString("updatedAt"),
+            nextAt = o.optString("nextAt"),
+            refreshed = o.optBoolean("refreshed"),
+            stale = o.optBoolean("stale"),
+            warning = o.optString("warning"),
+        )
+    }
+
+    /** 歌曲详情：文件类型、平均码率、采样率、真实路径。 */
+    suspend fun trackDetail(id: Long): TrackDetail? = withContext(Dispatchers.IO) {
+        val text = runCatching { request("/api/v1/library/tracks/$id") }.getOrNull()
+            ?: return@withContext null
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        if (o.has("error")) return@withContext null
+        TrackDetail(
+            id = o.optLong("id"),
+            title = o.optString("title"),
+            artist = o.optString("artist"),
+            album = o.optString("album"),
+            genre = o.optString("genre"),
+            format = o.optString("format"),
+            durationMs = o.optInt("durationMs"),
+            sizeBytes = o.optLong("sizeBytes"),
+            fileName = o.optString("fileName"),
+            filePath = o.optString("filePath"),
+            bitrateKbps = o.optInt("bitrateKbps"),
+            sampleRateHz = o.optInt("sampleRateHz"),
+            channels = o.optInt("channels"),
+            bitDepth = o.optInt("bitDepth"),
+            year = o.optInt("year"),
+            trackNo = o.optInt("trackNo"),
+        )
     }
 
     /** 网络歌曲收藏列表。 */
@@ -473,6 +520,7 @@ class Api {
             .put("album", s.album)
             .put("quality", s.quality)
             .put("qualities", JSONArray(s.qualities))
+            .put("pref", Store.onlineQuality)
         val o = JSONObject(request("/api/v1/plugins/sqmusic/download", "POST", body))
         val q = o.optString("quality", s.quality)
         Logs.add("plugin", "已加入下载：${s.title}（$q）")
@@ -688,6 +736,7 @@ class Api {
             .put("album", t.album)
             .put("quality", t.onlineQuality)
             .put("qualities", JSONArray())
+            .put("pref", Store.onlineQuality)
         val o = JSONObject(request("/api/v1/plugins/sqmusic/download", "POST", body))
         val q = o.optString("quality", t.onlineQuality)
         Logs.add("download", "已提交服务器入库：${t.title}（$q）")
@@ -696,9 +745,14 @@ class Api {
 
     fun onlineStreamUrl(t: Track): String {
         val base = Store.server.trimEnd('/')
+        // title/artist 一定要带上：榜单只给了酷我的 rid，服务端在直链失败时
+        // 靠这两个字段重搜一个音源认的 id，否则榜单里的歌永远点不动。
         val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
             "&id=" + URLEncoder.encode(t.onlineId, "UTF-8") +
-            "&quality=" + URLEncoder.encode(t.onlineQuality, "UTF-8")
+            "&quality=" + URLEncoder.encode(t.onlineQuality, "UTF-8") +
+            "&pref=" + URLEncoder.encode(Store.onlineQuality, "UTF-8") +
+            "&title=" + URLEncoder.encode(t.title, "UTF-8") +
+            "&artist=" + URLEncoder.encode(t.artist, "UTF-8")
         val tok = Store.token
         return if (tok.isBlank()) "$base/api/v1/plugins/sqmusic/stream?$q"
         else "$base/api/v1/plugins/sqmusic/stream?$q&token=$tok"

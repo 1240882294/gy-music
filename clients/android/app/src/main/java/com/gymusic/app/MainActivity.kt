@@ -88,6 +88,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -105,6 +107,7 @@ import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.Playlist
+import com.gymusic.app.data.RankData
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.Track
@@ -125,9 +128,13 @@ import com.gymusic.app.ui.appVersionName
 import com.gymusic.app.ui.BottomDock
 import com.gymusic.app.ui.HomeFeed
 import com.gymusic.app.ui.PluginsPage
+import com.gymusic.app.ui.MenuDrawer
+import com.gymusic.app.ui.SongDetailScreen
+import com.gymusic.app.ui.TrackInfoScreen
 import com.gymusic.app.ui.PageHeader
 import com.gymusic.app.ui.DotBadge
 import com.gymusic.app.ui.EmptyHint
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
@@ -187,6 +194,22 @@ private fun Root(controller: MediaController?) {
     var showNow by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
+    // 插件中心从底部 tab 移到了设置里
+    var showPlugins by remember { mutableStateOf(false) }
+    // 右滑菜单：底部只留三个入口，其余都收在这里
+    var showMenu by remember { mutableStateOf(false) }
+    // 歌曲详情与详细介绍：列表点歌先进详情，点封面再进详细介绍
+    var detailTrack by remember { mutableStateOf<Track?>(null) }
+    var detailList by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var showTrackInfo by remember { mutableStateOf(false) }
+    // 加入歌单的目标曲目：详情页进来的不是"正在播放"那首
+    var playlistTarget by remember { mutableStateOf<Track?>(null) }
+
+    // 首页热曲榜：服务端每周缓存一份，refresh 才回源
+    var rank by remember { mutableStateOf<RankData?>(null) }
+    var rankLoading by remember { mutableStateOf(false) }
+    var rankRefreshing by remember { mutableStateOf(false) }
+    var rankBang by remember { mutableStateOf("16") }
 
     // 播放队列与播放模式：点某一首时把"眼前的列表"整份带进来，
     // 这样上一首/下一首才是用户看到的顺序。
@@ -215,8 +238,8 @@ private fun Root(controller: MediaController?) {
     // 推荐换一批：每次 +1，传给服务端当 salt
     var dailySeq by remember { mutableStateOf(0) }
 
-    // 底部导航：0 首页 / 1 曲库 / 2 插件中心 / 3 我的
-    // 搜索不再占 tab，从首页顶部的搜索条或曲库页进入，整页盖上来。
+    // 底部导航：0 首页 / 1 曲库 / 2 我的
+    // 插件中心已移到设置与右滑菜单里；搜索同样不占 tab，整页盖上来。
     var page by remember { mutableStateOf(0) }
 
     // 断点续播：resumePos 是上次落盘的位置，playedMs 用来判断"是不是真的播完了"
@@ -432,6 +455,31 @@ private fun Root(controller: MediaController?) {
         }
     }
 
+    /** 进歌曲详情。list 是进入时所在的列表，播放时带上，上/下一首才顺。 */
+    fun openDetail(t: Track, list: List<Track> = emptyList()) {
+        detailTrack = t
+        detailList = list
+        showTrackInfo = false
+    }
+
+    /** 拉榜单。refresh=true 是用户点了「立即刷新」，会强制服务端回源。 */
+    fun loadRank(bang: String = rankBang, refresh: Boolean = false) {
+        if (refresh) rankRefreshing = true else rankLoading = true
+        scope.launch {
+            runCatching { api.onlineRank(bang, 50, refresh) }
+                .onSuccess {
+                    rank = it
+                    if (refresh) Store.rankRefreshedAt = System.currentTimeMillis()
+                }
+                .onFailure {
+                    error = if (refresh) "榜单刷新失败：${it.message}" else error
+                    Logs.add("rank", (it.message ?: "").toString())
+                }
+            rankLoading = false
+            rankRefreshing = false
+        }
+    }
+
     LaunchedEffect(loggedIn) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
@@ -446,6 +494,24 @@ private fun Root(controller: MediaController?) {
         // 否则打开 App 第一屏是空的。
         runCatching { api.daily() }.onSuccess { daily = it }
         runCatching { api.history() }.onSuccess { history = it }
+    }
+
+    // 榜单跟着当前选中的榜走；服务端一周只回源一次，这里几乎不产生外部请求
+    LaunchedEffect(rankBang, loggedIn) {
+        if (loggedIn) loadRank(rankBang)
+    }
+
+    /** 下一首播放 / 加入队列。已经在队列里就不重复塞。 */
+    fun enqueue(t: Track, next: Boolean) {
+        if (queue.none { it.id == t.id }) {
+            queue = if (next) {
+                val i = queue.indexOfFirst { it.id == current?.id }
+                if (i >= 0) queue.toMutableList().apply { add(i + 1, t) } else listOf(t)
+            } else {
+                queue + t
+            }
+        }
+        error = if (next) "下一首就放《${t.title}》" else "已加入队列：${t.title}"
     }
 
     // ---------------- 断点续播 ----------------
@@ -648,6 +714,45 @@ private fun Root(controller: MediaController?) {
     // 否则搜完返回，曲库里还挂着搜索结果，看着像"歌少了"。
     val shown = baseList
 
+    // 歌曲详情：列表点一首歌先进这里，再点封面看详细介绍
+    val dt = detailTrack
+    if (dt != null) {
+        if (showTrackInfo) {
+            TrackInfoScreen(
+                api = api,
+                track = dt,
+                coverUrl = api.coverOf(dt),
+                onBack = { showTrackInfo = false },
+            )
+        } else {
+            SongDetailScreen(
+                api = api,
+                track = dt,
+                fav = favIds.contains(dt.id),
+                isCurrent = current?.id == dt.id,
+                playing = playing,
+                coverUrl = api.coverOf(dt),
+                onBack = { detailTrack = null },
+                onPlayNow = {
+                    play(dt, detailList.takeIf { it.isNotEmpty() })
+                    detailTrack = null
+                },
+                onPlayNext = { enqueue(dt, true) },
+                onAddQueue = { enqueue(dt, false) },
+                onAddPlaylist = { playlistTarget = dt; showPlaylists = true },
+                onFav = { toggleFav(dt) },
+                onOpenInfo = { showTrackInfo = true },
+            )
+        }
+        if (showPlaylists && playlistTarget != null) {
+            PlaylistsDialog(api, playlistTarget, onClose = {
+                showPlaylists = false
+                playlistTarget = null
+            })
+        }
+        return
+    }
+
     // 搜索整页：从首页搜索条进来，返回回到原页面
     if (showSearch) {
         SearchPage(
@@ -672,6 +777,7 @@ private fun Root(controller: MediaController?) {
             coverOf = { t -> api.coverOf(t) },
             onFav = { toggleFav(it) },
             onPlay = { t -> play(t, searchResults) },
+            onOpenDetail = { t -> openDetail(t, searchResults) },
             onBack = { showSearch = false },
             online = onlineSongs,
             note = searchNote,
@@ -711,11 +817,29 @@ private fun Root(controller: MediaController?) {
             api = api,
             onBack = { showSettings = false },
             onPlay = { t -> play(t, listOf(t)) },
+            onOpenPlugins = { showSettings = false; showPlugins = true },
             onLogout = {
                 Store.token = ""
                 showSettings = false
                 loggedIn = false
             },
+        )
+        return
+    }
+
+    // 插件中心：从设置或右滑菜单进来，整页接管
+    if (showPlugins) {
+        PluginsPage(
+            api = api,
+            onPlayOnline = { t -> play(t, listOf(t)) },
+            onLibraryChanged = {
+                // 服务端扫描是异步的，等它跑完再把本地列表拉新
+                scope.launch {
+                    delay(9000)
+                    runCatching { api.tracksAll() }.onSuccess { tracks = it }
+                }
+            },
+            onBack = { showPlugins = false },
         )
         return
     }
@@ -738,7 +862,12 @@ private fun Root(controller: MediaController?) {
             onNext = { next(false) },
             onSeek = { ms -> controller?.seekTo(ms) },
             onFav = { current?.let { toggleFav(it) } },
-            onAdd = { showPlaylists = true },
+            onAdd = { playlistTarget = current; showPlaylists = true },
+            onOpenDetail = {
+                val t = current ?: return@NowPlayingScreen
+                showNow = false
+                openDetail(t, queue)
+            },
             onShuffle = { shuffle = !shuffle },
             onRepeat = { repeatOne = !repeatOne },
             onRadio = { radio = !radio },
@@ -829,85 +958,157 @@ private fun Root(controller: MediaController?) {
             }
         }
 
-        Box(Modifier.weight(1f)) {
-            when (page) {
-                0 -> HomeFeed(
-                    daily = daily,
-                    history = history,
-                    trackCount = tracks.size,
-                    favCount = favorites.size,
-                    coverOf = { t -> api.coverOf(t) },
-                    onPlay = { t, list -> play(t, list) },
-                    onPlayAll = { daily.firstOrNull()?.let { play(it, daily) } },
-                    onRefresh = { refreshDaily() },
-                    onOpenSearch = { showSearch = true },
-                    onOpenLibrary = { page = 1; tab = 2 },
-                    onOpenFavorites = { page = 1; tab = 1 },
-                    onOpenPlaylists = { showPlaylists = true },
+        // 播放/网络出错时给一条能看见的提示：在线歌放不出来时界面只是没声音，
+        // 用户无从判断是网络、版权还是码率问题。
+        if (error.isNotBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFF2657A).copy(alpha = 0.12f))
+                    .clickable { error = "" }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    error,
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 3,
+                    modifier = Modifier.weight(1f),
                 )
-
-                1 -> LibraryPage(
-                    tab = tab,
-                    onTab = { tab = it },
-                    counts = listOf(
-                        "曲库" to tracks.size,
-                        "喜欢" to favorites.size,
-                        "最近" to history.size,
-                        "推荐" to daily.size,
-                    ),
-                    shown = shown,
-                    loading = loading || tabLoading,
-                    error = error,
-                    currentId = current?.id,
-                    favIds = favIds,
-                    coverOf = { t -> api.coverOf(t) },
-                    onFav = { toggleFav(it) },
-                    onPlay = { t -> play(t, shown) },
-                    onSearch = { showSearch = true },
-                    emptyText = when {
-                        tab == 1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
-                        tab == 2 -> "还没有播放记录\n随便放一首就有了"
-                        tab == 3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
-                        else -> "曲库是空的\n先去管理后台扫描一次"
-                    },
-                    onExtras = if (tab == 3) ({ refreshDaily() }) else null,
-                    onDelete = { pendingDelete = it },
-                )
-
-                2 -> PluginsPage(
-                    api = api,
-                    // 在线试听：单独成队，不混进本地曲库
-                    onPlayOnline = { t -> play(t, listOf(t)) },
-                    onLibraryChanged = {
-                        // 服务端扫描是异步的，等它跑完再把本地列表拉新
-                        scope.launch {
-                            delay(9000)
-                            runCatching { api.tracksAll() }.onSuccess { tracks = it }
-                        }
-                    },
-                )
-
-                else -> MinePage(
-                    user = Store.user.ifBlank { "未登录" },
-                    server = Store.server.removePrefix("http://").removePrefix("https://"),
-                    trackCount = tracks.size,
-                    favCount = favorites.size,
-                    histCount = history.size,
-                    hasUpdate = updateAvail != null,
-                    onSettings = { showSettings = true },
-                    onPlaylists = { showPlaylists = true },
-                    onLogs = { showLogs = true },
-                    onLogout = {
-                        Store.token = ""
-                        Store.clearLast()
-                        current = null
-                        loggedIn = false
-                    },
-                )
+                Spacer(Modifier.width(8.dp))
+                Text("✕", color = Color(0xFFFCA5A5), fontSize = 13.sp)
             }
         }
 
-        // 底部导航：中间那颗圆钮就是正在播放，点进去是歌词页
+        Box(Modifier.weight(1f)) {
+            // 手指从右往左划，拉出菜单（底部只剩三个入口，其余都收在这里）
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(page, showMenu) {
+                        var acc = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { acc = 0f },
+                            onHorizontalDrag = { _, drag ->
+                                acc += drag
+                                if (acc < -90f && !showMenu) {
+                                    showMenu = true
+                                    acc = 0f
+                                }
+                            },
+                        )
+                    },
+            ) {
+                when (page) {
+                    0 -> HomeFeed(
+                        daily = daily,
+                        history = history,
+                        trackCount = tracks.size,
+                        favCount = favorites.size,
+                        coverOf = { t -> api.coverOf(t) },
+                        onPlay = { t, list -> play(t, list) },
+                        onPlayAll = { daily.firstOrNull()?.let { play(it, daily) } },
+                        onRefresh = { refreshDaily() },
+                        onOpenSearch = { showSearch = true },
+                        onOpenLibrary = { page = 1; tab = 2 },
+                        onOpenFavorites = { page = 1; tab = 1 },
+                        onOpenPlaylists = { showPlaylists = true },
+                        rank = rank,
+                        rankLoading = rankLoading,
+                        rankRefreshing = rankRefreshing,
+                        rankBang = rankBang,
+                        onRankBang = { rankBang = it },
+                        onRankRefresh = { loadRank(rankBang, refresh = true) },
+                        onPlayRank = { song, list ->
+                            // 曲库里已经有这首就直接放本地那份，省一次回源
+                            val local = if (song.owned && song.localId > 0) {
+                                tracks.firstOrNull { it.id == song.localId }
+                            } else {
+                                null
+                            }
+                            val picked = local ?: song.toTrack()
+                            if (local != null) {
+                                play(local, listOf(local))
+                            } else {
+                                val queueOf = list.map { it.toTrack() }
+                                play(picked, queueOf)
+                            }
+                        },
+                        onOpenMenu = { showMenu = true },
+                    )
+
+                    1 -> LibraryPage(
+                        tab = tab,
+                        onTab = { tab = it },
+                        counts = listOf(
+                            "曲库" to tracks.size,
+                            "喜欢" to favorites.size,
+                            "最近" to history.size,
+                            "推荐" to daily.size,
+                        ),
+                        shown = shown,
+                        loading = loading || tabLoading,
+                        error = error,
+                        currentId = current?.id,
+                        favIds = favIds,
+                        coverOf = { t -> api.coverOf(t) },
+                        onFav = { toggleFav(it) },
+                        onPlay = { t -> play(t, shown) },
+                        onOpenDetail = { t -> openDetail(t, shown) },
+                        onSearch = { showSearch = true },
+                        emptyText = when {
+                            tab == 1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
+                            tab == 2 -> "还没有播放记录\n随便放一首就有了"
+                            tab == 3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
+                            else -> "曲库是空的\n先去管理后台扫描一次"
+                        },
+                        onExtras = if (tab == 3) ({ refreshDaily() }) else null,
+                        onDelete = { pendingDelete = it },
+                    )
+
+                    else -> MinePage(
+                        user = Store.user.ifBlank { "未登录" },
+                        server = Store.server.removePrefix("http://").removePrefix("https://"),
+                        trackCount = tracks.size,
+                        favCount = favorites.size,
+                        histCount = history.size,
+                        hasUpdate = updateAvail != null,
+                        onSettings = { showSettings = true },
+                        onPlaylists = { showPlaylists = true },
+                        onLogs = { showLogs = true },
+                        onPlugins = { showPlugins = true },
+                        onLogout = {
+                            Store.token = ""
+                            Store.clearLast()
+                            current = null
+                            loggedIn = false
+                        },
+                    )
+                }
+            }
+
+            MenuDrawer(
+                open = showMenu,
+                onClose = { showMenu = false },
+                nowTitle = current?.title,
+                nowSub = current?.artist,
+                nowSeed = current?.id?.toInt() ?: 0,
+                nowCover = current?.let { api.coverOf(it) },
+                playing = playing,
+                onOpenPlayer = { if (current != null) showNow = true else page = 1 },
+                onOpenSearch = { showSearch = true },
+                onOpenPlaylists = { showPlaylists = true },
+                onOpenPlugins = { showPlugins = true },
+                onOpenLogs = { showLogs = true },
+                onOpenSettings = { showSettings = true },
+            )
+        }
+
+        // 底部导航：左边那颗圆钮是"正在播放"，右边胶囊装首页 / 曲库 / 我的
         BottomDock(
             page = page,
             onSelect = { page = it },
@@ -1078,6 +1279,7 @@ private fun TrackRow(
     fav: Boolean,
     onFav: () -> Unit,
     onClick: () -> Unit,
+    onPlay: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
     Row(
@@ -1116,7 +1318,19 @@ private fun TrackRow(
                 DimText(t.format.uppercase(), 9)
             }
         }
-        // 心形单独可点：点行是播放，点这里是收藏，互不干扰
+        // 一行两件事：点行看详情，点这里直接播。想听歌不该被迫多按一次。
+        IconButton(
+            onClick = { (onPlay ?: onClick)() },
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "播放",
+                tint = if (active) GYPrimary else Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        // 心形单独可点：点行是详情，点这里是收藏，互不干扰
         TextButton(
             onClick = onFav,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1145,6 +1359,7 @@ private fun LibraryPage(
     coverOf: (Track) -> String?,
     onFav: (Track) -> Unit,
     onPlay: (Track) -> Unit,
+    onOpenDetail: (Track) -> Unit = {},
     onSearch: () -> Unit,
     emptyText: String,
     onExtras: (() -> Unit)?,
@@ -1227,7 +1442,8 @@ private fun LibraryPage(
                     fav = favIds.contains(t.id),
                     onFav = { onFav(t) },
                     onLongPress = { onDelete?.invoke(t) },
-                    onClick = { onPlay(t) },
+                    onPlay = { onPlay(t) },
+                    onClick = { onOpenDetail(t) },
                 )
             }
             item { Spacer(Modifier.height(16.dp)) }
@@ -1252,6 +1468,7 @@ private fun SearchPage(
     coverOf: (Track) -> String?,
     onFav: (Track) -> Unit,
     onPlay: (Track) -> Unit,
+    onOpenDetail: (Track) -> Unit = {},
     onBack: () -> Unit,
     online: List<OnlineSong>,
     note: String,
@@ -1369,7 +1586,8 @@ private fun SearchPage(
                             coverUrl = coverOf(t),
                             fav = favIds.contains(t.id),
                             onFav = { onFav(t) },
-                            onClick = { onPlay(t) },
+                            onPlay = { onPlay(t) },
+                            onClick = { onOpenDetail(t) },
                         )
                     }
                     item { Spacer(Modifier.height(16.dp)) }
@@ -1540,6 +1758,7 @@ private fun MinePage(
     onSettings: () -> Unit,
     onPlaylists: () -> Unit,
     onLogs: () -> Unit,
+    onPlugins: () -> Unit,
     onLogout: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -1605,6 +1824,7 @@ private fun MinePage(
                 .background(Color.White.copy(alpha = 0.04f)),
         ) {
             MineRow("设置与更新", if (hasUpdate) "有新版本" else "", Icons.Rounded.Settings, hasUpdate, onSettings)
+            MineRow("插件与音源", "在线搜歌 · 榜单", Icons.Rounded.Extension, false, onPlugins)
             MineRow("我的歌单", "", Icons.Rounded.QueueMusic, false, onPlaylists)
             MineRow("运行日志", "", Icons.Rounded.Article, false, onLogs)
         }
@@ -1794,6 +2014,7 @@ private fun NowPlayingScreen(
     onSeek: (Long) -> Unit,
     onFav: () -> Unit,
     onAdd: () -> Unit,
+    onOpenDetail: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
     onRadio: () -> Unit,
@@ -1817,6 +2038,31 @@ private fun NowPlayingScreen(
     var offset by remember { mutableStateOf(Store.lyricOffset) }
     var showSleep by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // 进度条下方那排「MP3 · 44.1 kHz · 直接播放」。
+    // 本地歌的采样率要读文件头，走一次详情接口；在线歌只有音源与码率枚举。
+    var formatChips by remember(track.id) {
+        mutableStateOf(listOf(if (track.online) "在线试听" else "直接播放"))
+    }
+    LaunchedEffect(track.id) {
+        formatChips = if (track.online) {
+            val q = when {
+                track.onlineQuality.contains("FLAC", true) -> "FLAC"
+                track.onlineQuality.contains("APE", true) -> "APE"
+                track.onlineQuality.contains("MP3", true) -> "MP3"
+                track.onlineQuality.isBlank() -> ""
+                else -> track.onlineQuality
+            }
+            listOf(track.onlineSource.uppercase(), q, "在线试听").filter { it.isNotBlank() }
+        } else {
+            val d = runCatching { api.trackDetail(track.id) }.getOrNull()
+            listOf(
+                track.format.uppercase(),
+                d?.sampleRateLabel.orEmpty(),
+                if (d != null && d.bitrateKbps > 0) "${d.bitrateKbps} kbps" else "",
+                "直接播放",
+            ).filter { it.isNotBlank() }
+        }
+    }
 
     // 300ms 足够跟手，也不会每帧读一次 controller
     LaunchedEffect(controller, track.id) {
@@ -1900,13 +2146,16 @@ private fun NowPlayingScreen(
             contentAlignment = Alignment.Center,
         ) {
             val side = if (maxWidth < 380.dp) (maxWidth * 0.42f).coerceAtMost(156.dp) else 168.dp
-            CoverBox(
-                title = track.title,
-                size = side.value.toInt(),
-                hueSeed = track.id.toInt(),
-                coverUrl = api.coverOf(track),
-                radius = (side.value * 0.13f).toInt(),
-            )
+            // 点封面看歌曲详情（详细介绍里还能查到码率与文件路径）
+            Box(Modifier.clip(RoundedCornerShape((side.value * 0.13f).toInt())).clickable { onOpenDetail() }) {
+                CoverBox(
+                    title = track.title,
+                    size = side.value.toInt(),
+                    hueSeed = track.id.toInt(),
+                    coverUrl = api.coverOf(track),
+                    radius = (side.value * 0.13f).toInt(),
+                )
+            }
         }
 
         // 标题 / 歌手 / 收藏
@@ -2095,6 +2344,26 @@ private fun NowPlayingScreen(
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 DimText(fmtMs(showMs), 10)
                 DimText(fmtMs(durMs), 10)
+            }
+            // 默认格式：一眼能看出这首是 MP3 还是无损、采样率多少
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val chips = formatChips
+                chips.forEachIndexed { i, c ->
+                    if (i > 0) Spacer(Modifier.width(6.dp))
+                    Text(
+                        c,
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 9.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
 

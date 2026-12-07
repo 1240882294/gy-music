@@ -246,6 +246,8 @@ func (a *App) handleOnlineDownload(w http.ResponseWriter, r *http.Request) {
 		Album     string   `json:"album"`
 		Quality   string   `json:"quality"`
 		Qualities []string `json:"qualities"`
+		// Pref 是设置里的音质偏好：auto / standard / high / lossless
+		Pref string `json:"pref"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "bad_request", err.Error())
@@ -254,6 +256,9 @@ func (a *App) handleOnlineDownload(w http.ResponseWriter, r *http.Request) {
 	if in.Source == "" || in.ID == "" {
 		writeErr(w, 400, "bad_request", "source 与 id 必填")
 		return
+	}
+	if in.Quality == "" && in.Pref != "" && in.Pref != "auto" {
+		in.Quality = qualityPrefRate(in.Pref, in.Qualities, in.Source)
 	}
 	if in.Quality == "" {
 		in.Quality = pickQuality(in.Qualities)
@@ -404,12 +409,161 @@ func (a *App) onlinePlayURL(ctx context.Context, source, id, quality string) (st
 
 func (a *App) handleOnlineStream(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	target, err := a.onlinePlayURL(r.Context(), q.Get("source"), q.Get("id"), q.Get("quality"))
+	target, err := a.playableURL(r.Context(),
+		q.Get("source"), q.Get("id"), q.Get("quality"), q.Get("pref"),
+		q.Get("title"), q.Get("artist"))
 	if err != nil {
 		writeErr(w, 502, "stream_unavailable", err.Error())
 		return
 	}
 	a.proxyMedia(w, r, target)
+}
+
+// playableURL 拿到一条真能播的直链，带四级兜底。
+//
+// 榜单只给「歌名 + 酷我 rid」，没有码率枚举；搜索结果自带码率，直接能播。
+// 所以同一首在线歌可能有四种失败点，逐个试：
+//  1. 客户端/搜索带来的码率        —— 最常见，一次请求就成
+//  2. 用户在设置里选的音质偏好     —— 只在能映射到具体枚举时用
+//  3. 歌曲详情里的最高码率         —— 榜单条目走这一步
+//  4. 用歌名+歌手重搜一个可用 id   —— 上游各音源 id 体系不一致时兜底
+//
+// 全都不行才报错，并把最后一次的真实原因带出去，别让用户只看到"播放失败"。
+func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title, artist string) (string, error) {
+	if source == "" {
+		source = a.defaultSource(ctx)
+	}
+	var lastErr error
+	try := func(src, sid, q string) (string, bool) {
+		if sid == "" || q == "" {
+			return "", false
+		}
+		u, err := a.onlinePlayURL(ctx, src, sid, q)
+		if err != nil {
+			lastErr = err
+			return "", false
+		}
+		return u, u != ""
+	}
+
+	if u, ok := try(source, id, quality); ok {
+		return u, nil
+	}
+
+	// 用户偏好：auto 或映射不出来就当没说
+	if pref != "" && pref != "auto" {
+		if q := qualityPrefRate(pref, nil, source); q != "" && q != quality {
+			if u, ok := try(source, id, q); ok {
+				return u, nil
+			}
+		}
+	}
+
+	if q := a.songQuality(ctx, source, id); q != "" && q != quality {
+		if u, ok := try(source, id, q); ok {
+			return u, nil
+		}
+	}
+
+	// 换 id：榜单的 rid 与音源内部的 id 并不总是同一个
+	if strings.TrimSpace(title) != "" {
+		for _, cand := range a.searchCandidates(ctx, source, title, artist, 3) {
+			q := pickQuality(cand.Qualities)
+			if q == "" {
+				q = a.songQuality(ctx, cand.Source, cand.ID)
+			}
+			if q == "" {
+				q = qualityPrefRate(pref, nil, cand.Source)
+			}
+			if u, ok := try(cand.Source, cand.ID, q); ok {
+				return u, nil
+			}
+		}
+	}
+
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("这首歌暂时没有可播放的地址")
+}
+
+// qualityPrefRate 把设置里的「标准/高品质/无损」映射成音源的码率枚举名。
+//
+// 枚举名形如 KW_FLAC_2000 / KW_MP3_320，末尾数字是码率，所以有候选列表时
+// 直接按数字挑最接近的；没有候选（榜单条目）时按音源给一个默认值，
+// 万一上游不认，playableURL 还有后面的兜底。
+func qualityPrefRate(pref string, qualities []string, source string) string {
+	if pref == "" || pref == "auto" {
+		return pickQuality(qualities)
+	}
+	want := 0
+	switch pref {
+	case "standard":
+		want = 128
+	case "high":
+		want = 320
+	case "lossless":
+		want = 2000
+	}
+	if want == 0 {
+		return pickQuality(qualities)
+	}
+
+	best, bestGap := "", 1<<30
+	for _, q := range qualities {
+		s := qualityScore(q)
+		if s == 0 {
+			continue
+		}
+		if pref == "lossless" && !strings.Contains(strings.ToUpper(q), "FLAC") &&
+			!strings.Contains(strings.ToUpper(q), "APE") {
+			continue
+		}
+		if pref != "lossless" && strings.Contains(strings.ToUpper(q), "FLAC") {
+			continue
+		}
+		gap := s - want
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap < bestGap {
+			best, bestGap = q, gap
+		}
+	}
+	if best != "" {
+		return best
+	}
+
+	switch pref {
+	case "lossless":
+		return source + "_FLAC_2000"
+	case "high":
+		return source + "_MP3_320"
+	default:
+		return source + "_MP3_128"
+	}
+}
+
+// searchCandidates 用歌名+歌手在当前音源找几首，给换 id 兜底用。
+func (a *App) searchCandidates(ctx context.Context, source, title, artist string, n int) []OnlineSong {
+	kw := strings.TrimSpace(title + " " + firstArtistName(artist))
+	if kw == "" {
+		return nil
+	}
+	uv := url.Values{}
+	uv.Set("plugName", source)
+	uv.Set("keyword", kw)
+	uv.Set("pageSize", strconv.Itoa(n))
+	uv.Set("pageIndex", "1")
+	raw, code, err := a.sqDo(ctx, http.MethodGet, "/api/music/searchSong?"+uv.Encode(), nil)
+	if err != nil || code >= 400 {
+		return nil
+	}
+	items, _, _ := parseOnlineSongs(raw, source)
+	if len(items) > n {
+		items = items[:n]
+	}
+	return items
 }
 
 // mediaClient 专门给代理用：没有整体超时（要一直传），只限制握手和响应头。

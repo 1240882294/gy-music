@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.9"
+	version   = "0.10.0"
 	buildTime = "dev"
 )
 
@@ -127,6 +127,8 @@ func main() {
 
 	app := &App{cfg: cfg, db: db}
 	app.sq = NewSQMusic()
+	// 榜单每周维护：启动补空 + 后台定时刷新（只在这里起一次，routes() 每个请求都会跑）
+	go app.rankScheduler(context.Background())
 	app.scan = NewScanner(db, cfg.MusicDir)
 	app.lyr = NewLyricIndex()
 
@@ -314,6 +316,7 @@ func (a *App) routes() *Router {
 	r.Handle("POST", "/api/v1/library/scan", true, a.handleScan)
 	r.Handle("GET", "/api/v1/library/stats", true, a.handleStats)
 	r.Handle("GET", "/api/v1/library/tracks", true, a.handleTracks)
+	r.Handle("GET", "/api/v1/library/tracks/{id}", true, a.handleTrackDetail)
 	r.Handle("GET", "/api/v1/stream/{id}", true, a.handleStream)
 	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
 	r.Handle("GET", "/api/v1/lyrics/{id}", true, a.handleLyrics)

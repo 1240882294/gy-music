@@ -17,24 +17,24 @@ func TestParseRankBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.title != "酷我热歌榜" || c.pub != "2026-12-07" {
-		t.Fatalf("榜单标题/日期不对: %q %q", c.title, c.pub)
+	if c.Name != "酷我热歌榜" || c.Pub != "2026-12-07" {
+		t.Fatalf("榜单标题/日期不对: %q %q", c.Name, c.Pub)
 	}
-	if len(c.items) != 2 {
-		t.Fatalf("歌曲数不对: %d", len(c.items))
+	if len(c.Items) != 2 {
+		t.Fatalf("歌曲数不对: %d", len(c.Items))
 	}
-	first := c.items[0]
+	first := c.Items[0]
 	if first.ID != "668801544" || first.Title == "" || first.Source != "kw" {
 		t.Fatalf("首条字段不对: %+v", first)
 	}
 	if first.DurationMs != 189000 {
 		t.Fatalf("时长换算错: %d", first.DurationMs)
 	}
-	if c.items[1].DurationMs != 215000 {
+	if c.Items[1].DurationMs != 215000 {
 		// 数字型 song_duration
-		t.Fatalf("数字型时长换算错: %d", c.items[1].DurationMs)
+		t.Fatalf("数字型时长换算错: %d", c.Items[1].DurationMs)
 	}
-	if b, _ := json.Marshal(c.items[0]); len(b) == 0 {
+	if b, _ := json.Marshal(c.Items[0]); len(b) == 0 {
 		t.Fatal("序列化失败")
 	}
 }

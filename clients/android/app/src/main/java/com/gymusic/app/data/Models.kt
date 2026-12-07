@@ -186,10 +186,61 @@ data class DiskReport(
 /** 榜单条目：id 用于切换，name 是展示名。 */
 data class RankBoard(val id: String, val name: String)
 
-/** 一次榜单请求的结果。pub 是榜单更新日期。 */
+/** 一次榜单请求的结果。pub 是榜单自身的更新日期，updatedAt 是服务端拉取时间。 */
 data class RankData(
     val name: String,
     val pub: String,
     val items: List<OnlineSong>,
     val bangs: List<RankBoard>,
+    /** 服务端拉取时间（RFC3339），用来显示「X 天前更新」 */
+    val updatedAt: String = "",
+    /** 下次自动刷新的时间 */
+    val nextAt: String = "",
+    /** 本次请求是否强制回源 */
+    val refreshed: Boolean = false,
+    /** 服务端缓存已过期但回源失败，先给旧数据 */
+    val stale: Boolean = false,
+    /** 回源失败但给了旧快照时的说明 */
+    val warning: String = "",
 )
+
+/**
+ * 歌曲详情：在 Track 之外补上文件层面的信息。
+ *
+ * 平均码率用「文件大小 / 时长」算，采样率/位深从音频头读，
+ * 本地歌才有；在线歌用 OnlineSong 的码率枚举名代替。
+ */
+data class TrackDetail(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val genre: String,
+    val format: String,
+    val durationMs: Int,
+    val sizeBytes: Long,
+    val fileName: String,
+    val filePath: String,
+    val bitrateKbps: Int,
+    val sampleRateHz: Int,
+    val channels: Int,
+    val bitDepth: Int,
+    val year: Int,
+    val trackNo: Int,
+) {
+    /** 「44.1 kHz」；采不到就返回空串，界面上整行不显示。 */
+    val sampleRateLabel: String
+        get() = when {
+            sampleRateHz <= 0 -> ""
+            sampleRateHz % 1000 == 0 -> "${sampleRateHz / 1000} kHz"
+            else -> String.format("%.1f kHz", sampleRateHz / 1000.0)
+        }
+
+    val sizeLabel: String
+        get() = when {
+            sizeBytes <= 0 -> ""
+            sizeBytes < 1024 * 1024 -> "${sizeBytes / 1024} KB"
+            else -> String.format("%.1f MB", sizeBytes / 1024.0 / 1024.0)
+        }
+}
+

@@ -76,6 +76,8 @@ fun PluginsPage(
     api: Api,
     onPlayOnline: (Track) -> Unit,
     onLibraryChanged: () -> Unit,
+    // 从设置/菜单进来时是整页，需要一条返回；作为 tab 时传 null
+    onBack: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var plugins by remember { mutableStateOf<List<PluginInfo>>(emptyList()) }
@@ -182,6 +184,17 @@ fun PluginsPage(
     val enabledSources = p?.sources?.filter { it.enabled } ?: emptyList()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (onBack != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 16.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text("‹", color = GYText, fontSize = 26.sp)
+                }
+                Text("插件与音源", color = GYText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         PageHeader("插件中心", "在线音源与曲库工具")
 
         if (err.isNotBlank()) {

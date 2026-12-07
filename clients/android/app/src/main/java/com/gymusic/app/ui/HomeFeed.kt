@@ -19,14 +19,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gymusic.app.data.OnlineSong
+import com.gymusic.app.data.RankBoard
+import com.gymusic.app.data.RankData
 import com.gymusic.app.data.Track
 import java.util.Calendar
 
@@ -60,6 +70,15 @@ fun HomeFeed(
     onOpenLibrary: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenPlaylists: () -> Unit,
+    // 热歌榜：榜单由服务端每周缓存一次，点「立即刷新」才强制回源
+    rank: RankData?,
+    rankLoading: Boolean,
+    rankRefreshing: Boolean,
+    rankBang: String,
+    onRankBang: (String) -> Unit,
+    onRankRefresh: () -> Unit,
+    onPlayRank: (OnlineSong, List<OnlineSong>) -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     val greeting = remember {
@@ -80,6 +99,18 @@ fun HomeFeed(
         PageHeader(
             title = greeting,
             subtitle = "曲库 $trackCount 首 · 喜欢 $favCount 首",
+            leading = {
+                Icon(
+                    Icons.Rounded.Menu,
+                    contentDescription = "菜单",
+                    tint = GYDim,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onOpenMenu() }
+                        .padding(6.dp)
+                        .size(20.dp),
+                )
+            },
         )
 
         // 搜索胶囊：只做入口，真正输入在搜索页，避免首页被键盘顶起来
@@ -150,6 +181,19 @@ fun HomeFeed(
                 }
             }
         }
+
+        // ---------------- 热曲榜 ----------------
+        // 只在服务端拉过一次榜单之后才有数据。榜单本身每周更新一次，
+        // 想要最新的就点右边「立即刷新」，平时不必反复拉。
+        RankSection(
+            rank = rank,
+            loading = rankLoading,
+            refreshing = rankRefreshing,
+            bang = rankBang,
+            onBang = onRankBang,
+            onRefresh = onRankRefresh,
+            onPlay = onPlayRank,
+        )
 
         // ---------------- 最近播放 ----------------
         if (history.isNotEmpty()) {
@@ -391,6 +435,234 @@ fun EmptyHint(text: String) {
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = GYDim, fontSize = 12.5.sp, lineHeight = 20.sp)
+    }
+}
+
+
+/* ---------------------------------------------------------------- 热曲榜 */
+
+/**
+ * 首页热曲榜。
+ *
+ * 数据来自服务端缓存的酷我榜单（每周拉一次），点「立即刷新」才强制回源。
+ * 行点击交给在线播放通道：服务端拿歌名+歌手去 SQMusic 取直链，
+ * 所以榜单里的歌既能出封面、出歌词，也能真的出声。
+ */
+@Composable
+private fun RankSection(
+    rank: RankData?,
+    loading: Boolean,
+    refreshing: Boolean,
+    bang: String,
+    onBang: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onPlay: (OnlineSong, List<OnlineSong>) -> Unit,
+) {
+    var expand by remember(bang) { mutableStateOf(false) }
+    val boards = rank?.bangs?.takeIf { it.isNotEmpty() } ?: listOf(
+        RankBoard("16", "热歌榜"),
+        RankBoard("17", "新歌榜"),
+        RankBoard("93", "飙升榜"),
+        RankBoard("26", "经典榜"),
+    )
+    val items = rank?.items.orEmpty()
+    val shown = if (expand) items else items.take(8)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 14.dp, top = 22.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                rank?.name?.ifBlank { "热曲榜" } ?: "热曲榜",
+                color = GYText,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                when {
+                    rank == null && loading -> "正在从服务端取榜单…"
+                    rank == null -> "榜单还没拉到，点右侧刷新试试"
+                    else -> listOf(
+                        rank.pub.takeIf { it.isNotBlank() }?.let { "榜单 $it" }.orEmpty(),
+                        "每周自动更新",
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                },
+                color = GYDim,
+                fontSize = 11.sp,
+            )
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(GYPrimary.copy(alpha = if (refreshing) 0.08f else 0.14f))
+                .clickable(enabled = !refreshing) { onRefresh() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (refreshing) {
+                CircularProgressIndicator(
+                    Modifier.size(12.dp),
+                    color = GYPrimary,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(5.dp))
+                Text("刷新中", color = GYPrimary, fontSize = 11.sp)
+            } else {
+                Icon(Icons.Rounded.Refresh, null, tint = GYPrimary, modifier = Modifier.size(13.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("立即刷新", color = GYPrimary, fontSize = 11.sp)
+            }
+        }
+    }
+
+    // 榜单切换
+    LazyRow(
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(bottom = 10.dp),
+    ) {
+        items(boards, key = { it.id }) { b ->
+            val on = b.id == bang
+            Text(
+                b.name,
+                color = if (on) Color.White else GYDim,
+                fontSize = 11.5.sp,
+                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                    .clickable { onBang(b.id) }
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
+            )
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(GYCard),
+    ) {
+        when {
+            shown.isEmpty() && loading -> Box(
+                Modifier.fillMaxWidth().padding(28.dp),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp) }
+
+            shown.isEmpty() -> Text(
+                "还没拿到榜单数据\n服务端连不上酷我时这里会是空的，稍后再试",
+                color = GYDim,
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(20.dp),
+            )
+
+            else -> {
+                if (rank?.warning?.isNotBlank() == true) {
+                    Text(
+                        rank.warning,
+                        color = Color(0xFFF0A35E),
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+                shown.forEachIndexed { i, song ->
+                    RankRow(i + 1, song, current = false) { onPlay(song, items) }
+                }
+                if (items.size > 8) {
+                    Text(
+                        if (expand) "收起" else "查看全部 ${items.size} 首",
+                        color = GYPrimary,
+                        fontSize = 11.5.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expand = !expand }
+                            .padding(vertical = 12.dp),
+                    )
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankRow(index: Int, song: OnlineSong, current: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$index",
+            color = when (index) {
+                1 -> Color(0xFFF87171)
+                2 -> Color(0xFFFBBF24)
+                3 -> Color(0xFFA78BFA)
+                else -> Color(0xFF5C5C68)
+            },
+            fontSize = if (index <= 3) 15.sp else 12.5.sp,
+            fontWeight = if (index <= 3) FontWeight.Bold else FontWeight.Normal,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.width(26.dp),
+        )
+        CoverBox(song.title, 44, song.title.hashCode(), song.cover.ifBlank { null }, radius = 12)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title,
+                color = if (current) GYPrimary else GYText,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                song.artist.ifBlank { "未知歌手" },
+                color = GYDim,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (song.owned) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF1F9D6B).copy(alpha = 0.16f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.CheckCircle,
+                    null,
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(11.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+                Text("已下载", color = Color(0xFF4ADE80), fontSize = 9.5.sp)
+            }
+            Spacer(Modifier.width(6.dp))
+        }
+        val sec = song.durationMs / 1000
+        if (sec > 0) {
+            Text(
+                "%d:%02d".format(sec / 60, sec % 60),
+                color = Color.White.copy(alpha = 0.28f),
+                fontSize = 10.sp,
+            )
+        }
     }
 }
 
