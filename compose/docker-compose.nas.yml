@@ -17,6 +17,8 @@
 #    4. 音乐目录改为「一个主目录 + 若干附加目录」分别挂载
 #       —— 下载器的目录和主曲库通常不在一起，不能对父目录做只读挂载
 #    5. 数据库文件用绝对路径落盘，方便在文件管理器里备份
+#    6. 业务镜像默认跟随 latest —— docker compose pull 即拿到最新发布；
+#       想锁死版本就在 .env 里写 TAG=0.3.0，升级时机自己掌握
 # =============================================================================
 
 name: gymusic
@@ -50,7 +52,9 @@ services:
   # 服务端：曲库扫描 / 鉴权 / 流式播放 / 版本更新
   # ---------------------------------------------------------------------------
   server:
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.3.0}
+    # 默认 latest：每次都拉最新发布版。数据库迁移在启动时自动执行，不用手动跑脚本。
+    # 代价是「重启一次可能就换了版本」，介意就把 .env 的 TAG 改成具体版本号。
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-latest}
     restart: unless-stopped
     networks: [gymusic]
     environment:
@@ -75,7 +79,7 @@ services:
       # 服务端定期拉这个仓库的 latest.json，用来判断有没有新版本
       GITHUB_REPO: ${GITHUB_REPO:-1240882294/gy-music}
       # 更新时去拉哪个镜像。开了自动更新（watchtower）就是靠这个地址
-      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-0.3.0}
+      UPDATE_IMAGE: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-server:${TAG:-latest}
       # 可选：覆盖客户端下载安装包时用的加速源，逗号分隔，结尾斜杠别丢
       UPDATE_MIRRORS: ${UPDATE_MIRRORS:-}
 
@@ -114,7 +118,7 @@ services:
   # 管理后台：静态页面，只负责改配置，不放业务逻辑
   # ---------------------------------------------------------------------------
   admin:
-    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-0.3.0}
+    image: ${IMAGE_REGISTRY:-ghcr.dockerproxy.net}/1240882294/gy-music-admin:${TAG:-latest}
     restart: unless-stopped
     networks: [gymusic]
     ports:

@@ -102,7 +102,7 @@ DATA_DIR=/volume1/docker/gymusic/pgdata
 API_PORT=18080
 ADMIN_PORT=18081
 IMAGE_REGISTRY=ghcr.dockerproxy.net             # 国内直连用这个前缀
-TAG=0.3.0
+TAG=latest                                      # 跟随最新发布；想锁版本就写 0.3.0
 ```
 
 ### 2.3 启动
@@ -208,12 +208,22 @@ hdc install gy-music-signed.hap
 
 ## 5. 升级
 
-```bash
-# 服务端：改 .env 里的 TAG，再拉一次
-vi .env && docker compose pull && docker compose up -d
+`TAG=latest`（默认）时，升级就是三件事：
 
-# 客户端：App 内「设置 → 检查更新」，或直接下新包覆盖安装
+```bash
+cd /volume1/docker/gymusic
+docker compose pull        # 拉最新发布版
+docker compose up -d       # 重建容器，迁移自动执行
+docker compose logs -f server   # 看到 initial scan done 即可
 ```
+
+数据库迁移在服务端启动时自动跑，不需要手工执行 SQL。升级过程中旧容器会先停，
+播放会中断几秒；库里几千首的话，新版首次启动可能多花几十秒重解析标签。
+
+想**锁定版本**（只在你有空的时候升级）：把 `.env` 里 `TAG` 写成具体版本号 `0.3.0`，
+之后 `docker compose pull` 只会拉这个版本，不会因为某次重启被悄悄换掉。
+
+客户端：App 内「设置 → 检查更新」，或直接下新包覆盖安装。
 
 想让它自己升级（可选，有代价）：
 

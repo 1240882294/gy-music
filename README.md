@@ -22,8 +22,9 @@
 镜像地址（公开，无需登录）：
 
 ```
-ghcr.io/1240882294/gy-music-server:0.3.0    # linux/amd64 + linux/arm64
-ghcr.io/1240882294/gy-music-admin:0.3.0
+ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
+ghcr.io/1240882294/gy-music-admin:latest
+ghcr.io/1240882294/gy-music-server:0.3.0    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -131,7 +132,7 @@ docker compose up -d
 | `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / 必填 | 首次启动创建的管理员；之后改这里无效，请在后台改密码 |
 | `PG_PASSWORD` | 必填 | Postgres 密码，只在容器内网使用 |
 | `JWT_SECRET` | 必填 | 登录 token 的签名密钥，至少 32 位随机串，**换掉会让所有客户端掉登录** |
-| `TAG` | `latest` | 镜像版本，建议钉死成 `0.3.0`，避免自动漂移 |
+| `TAG` | `latest` | 镜像版本。默认跟随最新发布；想锁版本就写 `0.3.0`，避免重启时被动升级 |
 | `GITHUB_REPO` | `1240882294/gy-music` | 拉取 `latest.json` 用，fork 后改成你自己的 |
 | `UPDATE_MIRRORS` | 空 | 覆盖默认加速源，逗号分隔，带结尾斜杠 |
 | `UPDATE_MANIFEST_URL` | 空 | 直接指定清单地址，内网自建更新源时用 |
