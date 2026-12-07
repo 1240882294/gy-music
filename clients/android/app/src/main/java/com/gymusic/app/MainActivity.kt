@@ -209,7 +209,8 @@ private fun Root(controller: MediaController?) {
     var rank by remember { mutableStateOf<RankData?>(null) }
     var rankLoading by remember { mutableStateOf(false) }
     var rankRefreshing by remember { mutableStateOf(false) }
-    var rankBang by remember { mutableStateOf("16") }
+    // 默认停在酷我热歌；上次看的是哪个榜就还停在哪个
+    var rankBang by remember { mutableStateOf(Store.rankBang) }
 
     // 播放队列与播放模式：点某一首时把"眼前的列表"整份带进来，
     // 这样上一首/下一首才是用户看到的顺序。
@@ -299,14 +300,13 @@ private fun Root(controller: MediaController?) {
     }
 
     /**
-     * 播放地址的取法，三级优先：
+     * 播放地址的取法，本地优先：
      *   1. 手动下载的文件（downloads）—— 断网也能听
      *   2. 边听边存的缓存（cache）—— 秒开，不走网络
-     *   3. 服务器流
-     * 在线歌不参与这套，它本来就只有服务端代理流一条路。
+     *   3. 服务端流（在线歌走 /plugins/sqmusic/stream 代理）
+     * 在线歌缓存过之后和本地歌一样直接读文件，不必再为同一首反复回源。
      */
     fun playUrl(t: Track): String {
-        if (t.online) return api.streamUrl(t)
         AudioStore.localFile(t)?.let { f ->
             if (AudioStore.isPlayable(f)) {
                 AudioStore.touch(t)
@@ -324,8 +324,8 @@ private fun Root(controller: MediaController?) {
         current = t
         when {
             !list.isNullOrEmpty() -> queue = list
-            // 在线试听的歌不在本地曲库里。这里不能兜底成整个曲库，
-            // 否则播完这首，下一首会跳到本地列表开头，听着像"串台"。
+            // 单点一首在线歌：队列就它自己，但仍然允许「上一首/下一首」在
+            // 外部列表里走——榜单点进来时 list 是有值的，不会走到这里。
             t.online -> queue = listOf(t)
             queue.none { it.id == t.id } -> queue = tracks
         }
@@ -343,10 +343,11 @@ private fun Root(controller: MediaController?) {
         if (!t.online) scope.launch { runCatching { api.reportPlay(t.id) } }
 
         // 边听边存：边播边把整首拉进缓存目录，下次点同一首直接本地起播。
+        // 在线歌也存一份（走服务端代理流），断网时榜单里听过的还能放。
         // 单独开 IO 协程，慢网也不会卡住播放。
-        if (!t.online && Store.cacheAuto) {
+        if (Store.cacheAuto) {
             scope.launch(Dispatchers.IO) {
-                runCatching { AudioStore.cache(api.streamUrl(t.id), t) }
+                runCatching { AudioStore.cache(api.streamUrl(t), t) }
                 cacheTick += 1
             }
         }
@@ -389,8 +390,9 @@ private fun Root(controller: MediaController?) {
     }
 
     fun next(auto: Boolean = false) {
-        // 在线歌既没有本地队列也没有相似推荐，播完就停，不乱跳
-        if (current?.online == true) return
+        // 队列就是当前列表：榜单 50 首、搜索结果、曲库都一样。
+        // 早先这里对在线歌直接 return，导致榜单里点开第一首之后
+        // 「下一首」按了没反应——队列明明有 50 首，却哪也去不了。
         val q = queue.ifEmpty { tracks }
         if (q.isEmpty()) return
         if (shuffle && q.size > 1) {
@@ -399,11 +401,18 @@ private fun Root(controller: MediaController?) {
             return
         }
         val i = q.indexOfFirst { it.id == current?.id }
-        val nxt = if (i in 0 until q.lastIndex) q[i + 1] else null
+        val nxt = when {
+            i in 0 until q.lastIndex -> q[i + 1]
+            // 最后一首：手动点就绕回第一首，自动播完则交给下面的分支停住
+            q.size > 1 && !auto -> q.first()
+            else -> null
+        }
         when {
             nxt != null -> play(nxt, q)
             auto && radio -> extendRadio()
-            else -> play(q.first(), q)
+            // 自动播完且没有续播：停在这里。单曲循环交给播放器的 repeat 模式，
+            // 我们不去主动重播，否则「播完下一首」会变成无限重来。
+            else -> Unit
         }
     }
 
@@ -414,8 +423,13 @@ private fun Root(controller: MediaController?) {
             return
         }
         val q = queue.ifEmpty { tracks }
+        if (q.isEmpty()) return
         val i = q.indexOfFirst { it.id == current?.id }
-        if (i > 0) play(q[i - 1], q)
+        when {
+            i > 0 -> play(q[i - 1], q)
+            // 第一首按上一曲：绕到最后，至少给个反馈，别像坏了一样
+            q.size > 1 -> play(q.last(), q)
+        }
     }
 
     /**
@@ -1021,7 +1035,10 @@ private fun Root(controller: MediaController?) {
                         rankLoading = rankLoading,
                         rankRefreshing = rankRefreshing,
                         rankBang = rankBang,
-                        onRankBang = { rankBang = it },
+                        onRankBang = {
+                            rankBang = it
+                            Store.rankBang = it
+                        },
                         onRankRefresh = { loadRank(rankBang, refresh = true) },
                         onPlayRank = { song, list ->
                             // 曲库里已经有这首就直接放本地那份，省一次回源
@@ -1619,6 +1636,9 @@ private fun SearchPage(
                             song = song,
                             busy = k in busyKeys,
                             done = k in doneKeys,
+                            // 手机本地已经有这首（下载或边听边存），标一下，
+                            // 和服务端「已下载」分开显示：本地有≠服务器有
+                            cached = AudioStore.localFile(song.toTrack()) != null,
                             onPlay = { onPlayOnline(song) },
                             onDownload = { onDownloadOnline(song) },
                         )
@@ -1648,6 +1668,7 @@ private fun OnlineSearchRow(
     song: OnlineSong,
     busy: Boolean,
     done: Boolean,
+    cached: Boolean = false,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
 ) {
@@ -1693,6 +1714,18 @@ private fun OnlineSearchRow(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(GYPrimary.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+                if (cached && !done) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "本地",
+                        color = Color(0xFF67E8F9),
+                        fontSize = 9.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF67E8F9).copy(alpha = 0.14f))
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }

@@ -65,6 +65,11 @@ object Store {
         get() = sp.getLong("rankRefreshedAt", 0L)
         set(v) = sp.edit().putLong("rankRefreshedAt", v).apply()
 
+    /** 上次看的榜单（kw:16 / qq:26 / kg:8888 …），下次打开还停在这个榜。 */
+    var rankBang: String
+        get() = sp.getString("rankBang", "kw:16")?.ifBlank { null } ?: "kw:16"
+        set(v) = sp.edit().putString("rankBang", v).apply()
+
     // ---------------------------------------------------------------- 搜索历史
     // 用 \u0001 分隔：关键词里基本不会出现这个字符，比 JSON 省事。
 

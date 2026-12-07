@@ -41,13 +41,16 @@ object AudioStore {
     /** 扩展名只用来让播放器认格式，取不到就按 mp3 兜底 */
     private fun extOf(t: Track): String {
         val f = t.format.lowercase().trim()
+        // 在线歌没有本地格式，按音源给的码率枚举猜一个（KW_FLAC_2000 / QQ_MP3_320）。
+        // 猜错也不影响播放，ExoPlayer 是按内容嗅探的，扩展名只影响可读性。
+        val src = if (f.isBlank() || f == "在线") t.onlineQuality.lowercase() else f
         return when {
-            f.isBlank() -> "mp3"
-            f.contains("flac") -> "flac"
-            f.contains("m4a") || f.contains("mp4") || f.contains("aac") -> "m4a"
-            f.contains("ogg") -> "ogg"
-            f.contains("wav") -> "wav"
-            f.contains("ape") -> "ape"
+            src.isBlank() -> "mp3"
+            src.contains("flac") -> "flac"
+            src.contains("m4a") || src.contains("mp4") || src.contains("aac") -> "m4a"
+            src.contains("ogg") -> "ogg"
+            src.contains("wav") -> "wav"
+            src.contains("ape") -> "ape"
             else -> "mp3"
         }
     }
@@ -126,7 +129,13 @@ object AudioStore {
      */
     private const val INDEX = "_index.json"
 
-    data class LocalSong(val track: Track, val file: File, val size: Long)
+    data class LocalSong(
+        val track: Track,
+        val file: File,
+        val size: Long,
+        /** true 表示来自 cache 目录（边听边存的），false 是用户主动下载的 */
+        val cached: Boolean = false,
+    )
 
     private fun indexFile() = File(downloadsDir, INDEX)
 
@@ -149,7 +158,10 @@ object AudioStore {
         }
     }
 
-    /** 下载成功时记一笔，之后本地歌曲列表才有名字可显示。 */
+    /**
+     * 下载/缓存成功时记一笔，之后本地歌曲列表才有名字可显示。
+     * 在线歌额外记住来源：缓存被清掉之后还得能回线上接着放。
+     */
     private fun rememberMeta(t: Track) {
         synchronized(this) {
             val m = readIndex()
@@ -159,34 +171,58 @@ object AudioStore {
                 .put("album", t.album)
                 .put("format", t.format)
                 .put("durationMs", t.durationMs)
+                .put("onlineSource", t.onlineSource)
+                .put("onlineId", t.onlineId)
+                .put("onlineQuality", t.onlineQuality)
+                .put("coverUrl", t.coverUrl)
             writeIndex(m)
         }
     }
 
-    /** 本地歌曲列表：以磁盘上的文件为准，索引只用来补元数据。 */
+    private fun trackOf(f: File, idx: Map<String, JSONObject>): Track? {
+        val id = f.name.substringBefore('.').toLongOrNull() ?: return null
+        val meta = idx[id.toString()]
+        return Track(
+            id = id,
+            title = meta?.optString("title")?.ifBlank { null } ?: f.name.substringBefore('.'),
+            artist = meta?.optString("artist").orEmpty(),
+            album = meta?.optString("album").orEmpty(),
+            format = meta?.optString("format").orEmpty(),
+            durationMs = meta?.optInt("durationMs") ?: 0,
+            hasCover = true,
+            onlineSource = meta?.optString("onlineSource").orEmpty(),
+            onlineId = meta?.optString("onlineId").orEmpty(),
+            onlineQuality = meta?.optString("onlineQuality").orEmpty(),
+            coverUrl = meta?.optString("coverUrl").orEmpty(),
+        )
+    }
+
+    /**
+     * 本地能离线播的全部歌曲：下载的 + 边听边存的。
+     *
+     * 两个目录合并成一份列表，同一个 id 只留一条（下载优先，它不会被清理）。
+     * 之前只扫 downloads，在线歌听了一整张榜，「我的下载」里却看不见。
+     */
     fun localSongs(): List<LocalSong> {
         val idx = readIndex()
         val out = mutableListOf<LocalSong>()
-        downloadsDir.listFiles()?.forEach { f ->
-            if (!isAudio(f)) return@forEach
-            // 坏文件不进列表，顺手清掉：留着只会让人以为已经下好了
-            if (!isPlayable(f)) {
-                f.delete()
-                return@forEach
+        val seen = mutableSetOf<Long>()
+
+        fun scan(dir: File, cached: Boolean) {
+            dir.listFiles()?.forEach { f ->
+                if (!isAudio(f)) return@forEach
+                // 坏文件不进列表，顺手清掉：留着只会让人以为已经下好了
+                if (!isPlayable(f)) {
+                    f.delete()
+                    return@forEach
+                }
+                val t = trackOf(f, idx) ?: return@forEach
+                if (!seen.add(t.id)) return@forEach
+                out.add(LocalSong(t, f, f.length(), cached))
             }
-            val id = f.name.substringBefore('.').toLongOrNull() ?: return@forEach
-            val meta = idx[id.toString()]
-            val track = Track(
-                id = id,
-                title = meta?.optString("title")?.ifBlank { null } ?: f.name.substringBefore('.'),
-                artist = meta?.optString("artist").orEmpty(),
-                album = meta?.optString("album").orEmpty(),
-                format = meta?.optString("format").orEmpty(),
-                durationMs = meta?.optInt("durationMs") ?: 0,
-                hasCover = true,
-            )
-            out.add(LocalSong(track, f, f.length()))
         }
+        scan(downloadsDir, false)
+        scan(cacheDir, true)
         return out.sortedBy { it.track.title }
     }
 

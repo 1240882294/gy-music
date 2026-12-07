@@ -7,36 +7,52 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// 酷我榜单。
+// 榜单：酷我 / QQ 音乐 / 酷狗，三家都是公开接口，不需要登录。
 //
-// SQMusic 只暴露搜索、详情、歌词、下载四类接口，没有榜单。
-// 这里直接读酷我自己仍在提供的榜单通道（kbangserver，不需要 csrf），
-// 把结果整理成与在线搜索一致的 OnlineSong，客户端就能复用同一套
-// 试听、下载、收藏逻辑，不必为榜单单写一条播放分支。
+// SQMusic 只暴露搜索、详情、歌词、下载四类接口，没有榜单，也没有
+// 「猜你喜欢」这类个性推荐（那要有账号 cookie，上游没给这条路）。
+// 榜单本身各家都有匿名可读的通道，直接读回来整理成与在线搜索一致的
+// OnlineSong，客户端就能复用同一套试听、下载、收藏逻辑。
 //
 // 榜单不是每次都回源：拉一次存进 rank_cache，一周内所有请求都用这份。
-// 理由很实际——榜单一天也就动几名，为了几行名次把酷我打成筛子不值当，
+// 理由很实际——榜单一天也就动几名，为了几行名次把人家打成筛子不值当，
 // 而且离线/外网抖的时候，旧榜单也比空白页有用。
 
 // rankTTL 榜单有效期。用户要的是「每周更新一次」，加上手动刷新兜底。
 const rankTTL = 7 * 24 * time.Hour
 
-// rankBoard 是客户端做榜单切换用的一项。id 是酷我榜单编号，已验证有效。
+// rankBoard 是客户端做榜单切换用的一项。
+// ID 是全局唯一的「平台:平台内编号」，同一个 bang 在库里对应一份快照。
 type rankBoard struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	BID      string `json:"bid"`
 }
 
+// 三家各取四个代表性榜单。编号都实测过，改动前先跑一遍 fetchRank。
 var rankBoards = []rankBoard{
-	{ID: "16", Name: "热歌榜"},
-	{ID: "17", Name: "新歌榜"},
-	{ID: "93", Name: "飙升榜"},
-	{ID: "26", Name: "经典榜"},
+	{ID: "kw:16", Name: "酷我 热歌", Platform: "kw", BID: "16"},
+	{ID: "kw:17", Name: "酷我 新歌", Platform: "kw", BID: "17"},
+	{ID: "kw:93", Name: "酷我 飙升", Platform: "kw", BID: "93"},
+	{ID: "kw:26", Name: "酷我 经典", Platform: "kw", BID: "26"},
+
+	{ID: "qq:26", Name: "QQ 热歌", Platform: "qq", BID: "26"},
+	{ID: "qq:27", Name: "QQ 新歌", Platform: "qq", BID: "27"},
+	{ID: "qq:62", Name: "QQ 飙升", Platform: "qq", BID: "62"},
+	{ID: "qq:60", Name: "QQ 抖音热歌", Platform: "qq", BID: "60"},
+
+	{ID: "kg:8888", Name: "酷狗 TOP500", Platform: "kg", BID: "8888"},
+	{ID: "kg:6666", Name: "酷狗 飙升", Platform: "kg", BID: "6666"},
+	{ID: "kg:74534", Name: "酷狗 新歌", Platform: "kg", BID: "74534"},
+	{ID: "kg:82831", Name: "酷狗 网络热歌", Platform: "kg", BID: "82831"},
 }
 
 // rankSnapshot 是一份完整的榜单快照，也是落库的单位。
@@ -48,7 +64,20 @@ type rankSnapshot struct {
 	FetchedAt time.Time    `json:"fetchedAt"`
 }
 
+// normalizeBang 兼容老客户端：0.10.1 及以前只传 "16" 这种裸编号，按酷我处理。
+func normalizeBang(bang string) string {
+	bang = strings.TrimSpace(bang)
+	if bang == "" {
+		return rankBoards[0].ID
+	}
+	if !strings.Contains(bang, ":") {
+		return "kw:" + bang
+	}
+	return bang
+}
+
 func rankBoardByID(bang string) (rankBoard, bool) {
+	bang = normalizeBang(bang)
 	for _, b := range rankBoards {
 		if b.ID == bang {
 			return b, true
@@ -59,9 +88,9 @@ func rankBoardByID(bang string) (rankBoard, bool) {
 
 func (a *App) handleOnlineRank(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	bang := strings.TrimSpace(q.Get("bang"))
-	if _, ok := rankBoardByID(bang); !ok {
-		bang = rankBoards[0].ID
+	b, ok := rankBoardByID(q.Get("bang"))
+	if !ok {
+		b = rankBoards[0]
 	}
 	limit := 30
 	if v := atoiOr(q.Get("limit"), 0); v > 0 && v <= 100 {
@@ -70,7 +99,7 @@ func (a *App) handleOnlineRank(w http.ResponseWriter, r *http.Request) {
 	// refresh=1：用户点了「立即刷新」，忽略缓存立刻回源
 	force := q.Get("refresh") == "1"
 
-	snap, warn, err := a.rankSnapshot(r.Context(), bang, force)
+	snap, warn, err := a.rankSnapshot(r.Context(), b, force)
 	if err != nil {
 		writeErr(w, 502, "rank_unavailable", err.Error())
 		return
@@ -92,6 +121,7 @@ func (a *App) handleOnlineRank(w http.ResponseWriter, r *http.Request) {
 		"updatedAt": snap.FetchedAt.Format(time.RFC3339),
 		"nextAt":    snap.FetchedAt.Add(rankTTL).Format(time.RFC3339),
 		"refreshed": force,
+		"platform":  b.Platform,
 	}
 	if !force && time.Now().After(snap.FetchedAt.Add(rankTTL)) {
 		payload["stale"] = true
@@ -107,11 +137,11 @@ func (a *App) handleOnlineRank(w http.ResponseWriter, r *http.Request) {
 //
 // 回源失败时如果手里有旧快照，宁可给旧的也不给 502 ——
 // 榜单是「看看别人在听什么」，不是交易数据，陈旧一点远比空白好。
-func (a *App) rankSnapshot(ctx context.Context, bang string, force bool) (rankSnapshot, string, error) {
+func (a *App) rankSnapshot(ctx context.Context, b rankBoard, force bool) (rankSnapshot, string, error) {
 	var cached rankSnapshot
 	hasCache := false
 	if a.db != nil {
-		if s, ok := a.loadRank(ctx, bang); ok {
+		if s, ok := a.loadRank(ctx, b.ID); ok {
 			cached, hasCache = s, true
 		}
 	}
@@ -121,11 +151,12 @@ func (a *App) rankSnapshot(ctx context.Context, bang string, force bool) (rankSn
 
 	fctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	fresh, err := a.fetchRank(fctx, bang, 100)
+	fresh, err := a.fetchRank(fctx, b, 100)
 	if err != nil {
 		if hasCache {
-			log.Printf("rank %s 刷新失败，继续用 %s 的快照: %v", bang, cached.FetchedAt.Format("2006-01-02"), err)
-			return cached, "这次没连上酷我，先显示 " + cached.FetchedAt.Format("01-02") + " 的榜单：" + err.Error(), nil
+			log.Printf("rank %s 刷新失败，继续用 %s 的快照: %v", b.ID, cached.FetchedAt.Format("2006-01-02"), err)
+			return cached, "这次没连上" + platformLabel(b.Platform) + "，先显示 " +
+				cached.FetchedAt.Format("01-02") + " 的榜单：" + err.Error(), nil
 		}
 		return rankSnapshot{}, "", err
 	}
@@ -168,7 +199,7 @@ func (a *App) saveRank(ctx context.Context, s rankSnapshot) {
 }
 
 // rankScheduler 每周维护一次榜单：启动时补空，之后每半小时检查谁过期了。
-// 检查很便宜（只有 4 行数据库查询），真正的回源一周才发生一次。
+// 检查很便宜（只有十几行数据库查询），真正的回源一周才发生一次。
 func (a *App) rankScheduler(ctx context.Context) {
 	// 稍等一下，让首次扫描先把 CPU 让给曲库
 	select {
@@ -191,57 +222,108 @@ func (a *App) rankScheduler(ctx context.Context) {
 }
 
 func (a *App) refreshDueRanks(ctx context.Context) {
+	// 十几个榜单串行拉，一家卡住会拖很久。限并发 3 路：
+	// 对上游客气一点，也别让启动后的第一次补空拖到十分钟。
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+
 	for _, b := range rankBoards {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if s, ok := a.loadRank(ctx, b.ID); ok && time.Since(s.FetchedAt) < rankTTL {
 			continue
 		}
-		fctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		s, err := a.fetchRank(fctx, b.ID, 100)
-		cancel()
-		if err != nil {
-			log.Printf("rank %s 拉取失败: %v", b.Name, err)
-			continue
-		}
-		a.saveRank(context.WithoutCancel(ctx), s)
-		log.Printf("rank %s 已更新: %s · %d 首", b.Name, s.Pub, len(s.Items))
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(b rankBoard) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			s, err := a.fetchRank(fctx, b, 100)
+			cancel()
+			if err != nil {
+				log.Printf("rank %s 拉取失败: %v", b.Name, err)
+				return
+			}
+			a.saveRank(context.WithoutCancel(ctx), s)
+			log.Printf("rank %s 已更新: %s · %d 首", b.Name, s.Pub, len(s.Items))
+		}(b)
+	}
+	wg.Wait()
+}
+
+// ---------------------------------------------------------------- 抓取
+
+func platformLabel(p string) string {
+	switch p {
+	case "qq":
+		return "QQ 音乐"
+	case "kg":
+		return "酷狗"
+	default:
+		return "酷我"
 	}
 }
 
-func (a *App) fetchRank(ctx context.Context, bang string, rn int) (rankSnapshot, error) {
-	u := "http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=" +
-		strconv.Itoa(rn) + "&type=bang&data=content&id=" + bang +
-		"&show_copyright_off=0&pcmp4=1&isbang=1"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+func (a *App) fetchRank(ctx context.Context, b rankBoard, rn int) (rankSnapshot, error) {
+	var (
+		s   rankSnapshot
+		err error
+	)
+	switch b.Platform {
+	case "qq":
+		s, err = fetchQQRank(ctx, b, rn)
+	case "kg":
+		s, err = fetchKGRank(ctx, b, rn)
+	default:
+		s, err = fetchKWRank(ctx, b, rn)
+	}
 	if err != nil {
 		return rankSnapshot{}, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+	s.Bang = b.ID
+	// 统一用配置里的名字（「酷我 热歌」「QQ 抖音热歌」），
+	// 免得同一个榜在不同平台叫法不一样，界面上看着像两个东西。
+	s.Name = b.Name
+	if s.Pub == "" {
+		s.Pub = time.Now().Format("2006-01-02")
+	}
+	// QQ 的部分榜单按周发布（2026_49），直接显示数字串没人看得懂
+	if y, w, ok := splitWeekPeriod(s.Pub); ok {
+		s.Pub = y + " 第" + w + "周"
+	}
+	s.FetchedAt = time.Now()
+	return s, nil
+}
 
-	resp, err := http.DefaultClient.Do(req)
+// splitWeekPeriod 认 "2026_49" 这种「年_周」的发布周期。
+func splitWeekPeriod(p string) (string, string, bool) {
+	i := strings.Index(p, "_")
+	if i <= 0 || i == len(p)-1 {
+		return "", "", false
+	}
+	y, w := p[:i], p[i+1:]
+	for _, c := range y + w {
+		if c < '0' || c > '9' {
+			return "", "", false
+		}
+	}
+	return y, w, true
+}
+
+// ---------------------------------------------------------------- 酷我
+
+func fetchKWRank(ctx context.Context, b rankBoard, rn int) (rankSnapshot, error) {
+	u := "http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=" +
+		strconv.Itoa(rn) + "&type=bang&data=content&id=" + b.BID +
+		"&show_copyright_off=0&pcmp4=1&isbang=1"
+
+	raw, err := httpGet(ctx, u)
 	if err != nil {
 		return rankSnapshot{}, fmt.Errorf("请求酷我榜单失败: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return rankSnapshot{}, fmt.Errorf("酷我榜单返回 %d", resp.StatusCode)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return rankSnapshot{}, fmt.Errorf("读取酷我榜单失败: %w", err)
-	}
-
-	s, err := parseRankBody(raw)
-	if err != nil {
-		return rankSnapshot{}, err
-	}
-	s.Bang = bang
-	s.FetchedAt = time.Now()
-	return s, nil
+	return parseRankBody(raw)
 }
 
 // parseRankBody 单独拆出来，方便用真实响应做回归测试。
@@ -289,4 +371,206 @@ func parseRankBody(raw []byte) (rankSnapshot, error) {
 		Pub:   str(root, "pub"),
 		Items: items,
 	}, nil
+}
+
+// ---------------------------------------------------------------- QQ 音乐
+
+// QQ 的榜单走 musicu.fcg：一个 POST/GET 的 JSON 网关，不需要登录态。
+// comm 那几个字段看着像凑数，少一个就返回 500001，别删。
+func fetchQQRank(ctx context.Context, b rankBoard, rn int) (rankSnapshot, error) {
+	topID, _ := strconv.Atoi(b.BID)
+	payload := map[string]any{
+		"comm": map[string]any{
+			"ct": 24, "cv": 0, "format": "json",
+			"inCharset": "utf8", "outCharset": "utf-8",
+			"notice": 0, "platform": "yqq.json", "needNewCode": 0, "uin": 0,
+		},
+		"req": map[string]any{
+			"module": "musicToplist.ToplistInfoServer",
+			"method": "GetDetail",
+			"param": map[string]any{
+				"topId": topID, "offset": 0, "num": rn, "period": "",
+			},
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return rankSnapshot{}, err
+	}
+	u := "https://u.y.qq.com/cgi-bin/musicu.fcg?data=" + url.QueryEscape(string(body))
+
+	raw, err := httpGetWith(ctx, u, map[string]string{
+		"Referer": "https://y.qq.com/",
+	})
+	if err != nil {
+		return rankSnapshot{}, fmt.Errorf("请求 QQ 音乐榜单失败: %w", err)
+	}
+	return parseQQRankBody(raw)
+}
+
+func parseQQRankBody(raw []byte) (rankSnapshot, error) {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return rankSnapshot{}, fmt.Errorf("QQ 榜单格式异常: %w", err)
+	}
+	if c, ok := root["code"].(float64); ok && c != 0 {
+		return rankSnapshot{}, fmt.Errorf("QQ 榜单返回 code=%v", c)
+	}
+
+	// 结构：{"req":{"code":0,"data":{"data":{"title":..,"period":..,"song":[...]}}}}
+	req, _ := root["req"].(map[string]any)
+	data, _ := req["data"].(map[string]any)
+	detail, _ := data["data"].(map[string]any)
+	if detail == nil {
+		return rankSnapshot{}, fmt.Errorf("QQ 榜单没有返回内容")
+	}
+	songs, _ := detail["song"].([]any)
+
+	items := make([]OnlineSong, 0, len(songs))
+	for _, it := range songs {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := ""
+		switch v := m["songId"].(type) {
+		case float64:
+			id = strconv.FormatInt(int64(v), 10)
+		case string:
+			id = v
+		}
+		title := str(m, "title")
+		if id == "" || title == "" {
+			continue
+		}
+		items = append(items, OnlineSong{
+			ID:      id,
+			Source:  "qq",
+			Title:   title,
+			Artist:  str(m, "singerName"),
+			Cover:   str(m, "cover"),
+			Album:   str(m, "albumName"),
+			Quality: "",
+		})
+	}
+	if len(items) == 0 {
+		return rankSnapshot{}, fmt.Errorf("QQ 榜单没有返回歌曲")
+	}
+
+	name := str(detail, "title")
+	if name == "" {
+		name = "QQ 榜单"
+	}
+	return rankSnapshot{
+		Name:  name,
+		Pub:   str(detail, "period", "updateTime"),
+		Items: items,
+	}, nil
+}
+
+// ---------------------------------------------------------------- 酷狗
+
+func fetchKGRank(ctx context.Context, b rankBoard, rn int) (rankSnapshot, error) {
+	u := "http://mobilecdn.kugou.com/api/v3/rank/song?rankid=" + b.BID +
+		"&page=1&pagesize=" + strconv.Itoa(rn) + "&version=9108"
+
+	raw, err := httpGet(ctx, u)
+	if err != nil {
+		return rankSnapshot{}, fmt.Errorf("请求酷狗榜单失败: %w", err)
+	}
+	return parseKGRankBody(raw)
+}
+
+func parseKGRankBody(raw []byte) (rankSnapshot, error) {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return rankSnapshot{}, fmt.Errorf("酷狗榜单格式异常: %w", err)
+	}
+	data, _ := root["data"].(map[string]any)
+	info, _ := data["info"].([]any)
+	if len(info) == 0 {
+		return rankSnapshot{}, fmt.Errorf("酷狗榜单没有返回歌曲")
+	}
+
+	items := make([]OnlineSong, 0, len(info))
+	pub := ""
+	for _, it := range info {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		hash := str(m, "hash")
+		title := str(m, "songname")
+		if hash == "" || title == "" {
+			continue
+		}
+		if pub == "" {
+			if d := str(m, "rank_id_publish_date"); len(d) >= 10 {
+				pub = d[:10]
+			}
+		}
+		sec := 0
+		switch v := m["duration"].(type) {
+		case float64:
+			sec = int(v)
+		case string:
+			sec, _ = strconv.Atoi(v)
+		}
+		items = append(items, OnlineSong{
+			// 酷狗插件认 hash；album_id 拼在后面是常见写法，这里只留 hash，
+			// 播不了还有 playableURL 的「按歌名重搜」兜底。
+			ID:         hash,
+			Source:     "kg",
+			Title:      title,
+			Artist:     kgArtists(m["authors"]),
+			Album:      str(m, "album_name"),
+			DurationMs: sec * 1000,
+		})
+	}
+	if len(items) == 0 {
+		return rankSnapshot{}, fmt.Errorf("酷狗榜单没有返回歌曲")
+	}
+	return rankSnapshot{Pub: pub, Items: items}, nil
+}
+
+func kgArtists(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return ""
+	}
+	parts := make([]string, 0, len(arr))
+	for _, x := range arr {
+		if m, ok := x.(map[string]any); ok {
+			if s := str(m, "author_name"); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return strings.Join(parts, " / ")
+}
+
+// ---------------------------------------------------------------- HTTP 小工具
+
+func httpGet(ctx context.Context, u string) ([]byte, error) {
+	return httpGetWith(ctx, u, nil)
+}
+
+func httpGetWith(ctx context.Context, u string, headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("返回 %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }

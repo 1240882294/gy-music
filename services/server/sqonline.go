@@ -450,6 +450,21 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 		return u, nil
 	}
 
+	// 榜单可能来自没启用的音源（QQ / 酷狗），那种 id 上游也不认。
+	// 这时候一路试下去每个请求都注定失败，只会让用户干等好几秒；
+	// 直接按歌名+歌手去启用的音源找同一首，通常一次就中。
+	if title != "" && !contains(a.enabledSources(ctx), source) {
+		src := a.defaultSource(ctx)
+		for _, cand := range a.searchCandidates(ctx, src, title, artist, 3) {
+			for _, q := range candidateQualities(cand, pref, a.songQuality(ctx, cand.Source, cand.ID)) {
+				if u, ok := try(cand.Source, cand.ID, q); ok {
+					return u, nil
+				}
+			}
+		}
+		// 没找到就继续走下面的常规流程，万一上游其实认这个 id
+	}
+
 	// 用户偏好：auto 或映射不出来就当没说
 	if pref != "" && pref != "auto" {
 		if q := qualityPrefRate(pref, nil, source); q != "" && q != quality {
@@ -476,11 +491,26 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 		}
 	}
 
-	// 最后一招：id 本身可能是对的，只是没人告诉过我们码率。
+	// id 本身可能是对的，只是没人告诉过我们码率。
 	// 常见枚举名就那三个，挨个试一遍，比让用户看着"播放失败"强。
 	for _, q := range qualityLadder(source) {
 		if u, ok := try(source, id, q); ok {
 			return u, nil
+		}
+	}
+
+	// 换源：QQ / 酷狗的榜单条目用的是别家的 id 体系，本音源认不出来，
+	// 但只要歌名和歌手在，酷我那边大概率也有同一首。
+	// 每条只用 1 个候选、不加码率阶梯，控制在几个请求内。
+	if strings.TrimSpace(title) != "" {
+		for _, src := range a.otherSources(ctx, source) {
+			for _, cand := range a.searchCandidates(ctx, src, title, artist, 1) {
+				for _, q := range candidateQualities(cand, pref, "") {
+					if u, ok := try(cand.Source, cand.ID, q); ok {
+						return u, nil
+					}
+				}
+			}
 		}
 	}
 
@@ -568,6 +598,25 @@ func candidateQualities(c OnlineSong, pref, fromDetail string) []string {
 // <PLUG>_<KIND>_<RATE>，不认的会直接报错，调用方逐条往下试即可。
 func qualityLadder(source string) []string {
 	return []string{source + "_FLAC_2000", source + "_MP3_320", source + "_MP3_128"}
+}
+
+// otherSources 是换源兜底要试的其它音源：取配置里启用的、排除当前这个，
+// 最多两个（再多就是拿用户的时间换成功率了）。
+// 一个都没启用时退回酷我——它一直是上游默认值，也是实测最稳的。
+func (a *App) otherSources(ctx context.Context, exclude string) []string {
+	out := make([]string, 0, 3)
+	for _, s := range a.enabledSources(ctx) {
+		if s != exclude {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 && exclude != "kw" {
+		out = append(out, "kw")
+	}
+	if len(out) > 2 {
+		out = out[:2]
+	}
+	return out
 }
 
 // searchCandidates 用歌名+歌手在当前音源找几首，给换 id 兜底用。

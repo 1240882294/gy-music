@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.RankBoard
 import com.gymusic.app.data.RankData
@@ -459,11 +460,13 @@ private fun RankSection(
     onPlay: (OnlineSong, List<OnlineSong>) -> Unit,
 ) {
     var expand by remember(bang) { mutableStateOf(false) }
+    // 服务端一次给全三家的榜单清单；没拿到之前先摆酷我那四个，
+    // 至少让人有个能点的东西，不至于空白一片。
     val boards = rank?.bangs?.takeIf { it.isNotEmpty() } ?: listOf(
-        RankBoard("16", "热歌榜"),
-        RankBoard("17", "新歌榜"),
-        RankBoard("93", "飙升榜"),
-        RankBoard("26", "经典榜"),
+        RankBoard("kw:16", "酷我 热歌"),
+        RankBoard("kw:17", "酷我 新歌"),
+        RankBoard("kw:93", "酷我 飙升"),
+        RankBoard("kw:26", "酷我 经典"),
     )
     val items = rank?.items.orEmpty()
     val shown = if (expand) items else items.take(8)
@@ -527,17 +530,34 @@ private fun RankSection(
     ) {
         items(boards, key = { it.id }) { b ->
             val on = b.id == bang
-            Text(
-                b.name,
-                color = if (on) Color.White else GYDim,
-                fontSize = 11.5.sp,
-                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+            // 三家的榜单挤在一行里，光看名字分不清是谁的，加个品牌色点
+            val dot = when {
+                b.id.startsWith("qq") -> Color(0xFF31C27C)
+                b.id.startsWith("kg") -> Color(0xFF2A8BF2)
+                else -> Color(0xFFF2657A)
+            }
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                    .background(if (on) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
                     .clickable { onBang(b.id) }
-                    .padding(horizontal = 13.dp, vertical = 7.dp),
-            )
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (on) dot else dot.copy(alpha = 0.55f)),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    b.name,
+                    color = if (on) Color.White else GYDim,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                )
+            }
         }
     }
 
@@ -555,7 +575,7 @@ private fun RankSection(
             ) { CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp) }
 
             shown.isEmpty() -> Text(
-                "还没拿到榜单数据\n服务端连不上酷我时这里会是空的，稍后再试",
+                "还没拿到榜单数据\n服务端连不上音源时这里会是空的，稍后再试",
                 color = GYDim,
                 fontSize = 12.sp,
                 lineHeight = 19.sp,
@@ -636,6 +656,11 @@ private fun RankRow(index: Int, song: OnlineSong, current: Boolean, onClick: () 
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // 「已下载」是服务器曲库里有了（换设备也能听），「本地」只是这台手机存过。
+        // 两个都标出来，用户才分得清清缓存会不会把这首弄没。
+        // 不用 remember：缓存是播放时异步写进去的，key 不变但它会从无到有，
+        // 记住旧值就会一直显示「还没缓存」。
+        val localCached = AudioStore.localFile(song.toTrack()) != null
         if (song.owned) {
             Row(
                 Modifier
@@ -652,6 +677,17 @@ private fun RankRow(index: Int, song: OnlineSong, current: Boolean, onClick: () 
                 )
                 Spacer(Modifier.width(3.dp))
                 Text("已下载", color = Color(0xFF4ADE80), fontSize = 9.5.sp)
+            }
+            Spacer(Modifier.width(6.dp))
+        } else if (localCached) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF67E8F9).copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("本地", color = Color(0xFF67E8F9), fontSize = 9.5.sp)
             }
             Spacer(Modifier.width(6.dp))
         }

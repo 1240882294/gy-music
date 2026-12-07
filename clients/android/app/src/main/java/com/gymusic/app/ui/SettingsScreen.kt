@@ -631,7 +631,7 @@ fun SettingsScreen(
             // ---------------- 我的下载 ----------------
             item {
                 SectionTitle(
-                    "我的下载",
+                    "我的下载与缓存",
                     if (localSongs.isEmpty()) "暂无" else "${localSongs.size} 首 · ${fmtSize(localSongs.sumOf { it.size })}",
                 )
             }
@@ -644,9 +644,10 @@ fun SettingsScreen(
                 ) {
                     if (localSongs.isEmpty()) {
                         Text(
-                            "还没有下载过歌曲。播放页点「下载」，歌就会存到这里。",
+                            "还没有下载过歌曲。播放页点「下载」会存到本地，在线歌听一遍也会自动缓存一份。",
                             color = Color.White.copy(alpha = 0.34f),
                             fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     } else {
@@ -668,14 +669,19 @@ fun SettingsScreen(
                                     .clip(RoundedCornerShape(50))
                                     .clickable {
                                         scope.launch {
-                                            withContext(Dispatchers.IO) { AudioStore.clearDownloads() }
+                                            // 列表已经把两处合并了，清理也要一起清，
+                                            // 否则点完「全部删除」还剩一半，像没生效
+                                            withContext(Dispatchers.IO) {
+                                                AudioStore.clearDownloads()
+                                                AudioStore.clearCache()
+                                            }
                                             storeTick += 1
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                             )
                         }
-                        localSongs.forEach { song ->
+                        localSongs.take(200).forEach { song ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -693,8 +699,11 @@ fun SettingsScreen(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        listOf(song.track.artist.ifBlank { "未知歌手" }, fmtSize(song.size))
-                                            .joinToString(" · "),
+                                        listOf(
+                                            song.track.artist.ifBlank { "未知歌手" },
+                                            fmtSize(song.size),
+                                            if (song.cached) "缓存" else "已下载",
+                                        ).joinToString(" · "),
                                         color = Color.White.copy(alpha = 0.32f),
                                         fontSize = 10.5.sp,
                                     )
