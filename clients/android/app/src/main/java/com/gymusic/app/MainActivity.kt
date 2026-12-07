@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Root(controller: MediaController?) {
     val api = remember { Api() }
+    val scope = rememberCoroutineScope()
 
     var loggedIn by remember { mutableStateOf(Store.server.isNotBlank() && Store.token.isNotBlank()) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -122,6 +124,14 @@ private fun Root(controller: MediaController?) {
     var showUpdate by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var showLyric by remember { mutableStateOf(false) }
+
+    // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
+    var tab by remember { mutableStateOf(0) }
+    var favIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var favorites by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var history by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var daily by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var tabLoading by remember { mutableStateOf(false) }
 
     // 把播放器的真实状态和错误接到界面上。
     // 之前没有任何监听，遇到 401/404 时用户只看到"没声音、进度不动"，无从判断。
@@ -141,6 +151,37 @@ private fun Root(controller: MediaController?) {
         onDispose { controller?.removeListener(listener) }
     }
 
+    fun play(t: Track) {
+        current = t
+        controller?.apply {
+            setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
+            prepare()
+            play()
+        }
+        playing = true
+        // 历史在起播时就上报，之后切歌、退出都不影响这条记录
+        scope.launch { runCatching { api.reportPlay(t.id) } }
+    }
+
+    fun toggleFav(t: Track) {
+        val on = !favIds.contains(t.id)
+        // 先改本地：心形要立刻响应；服务端失败再回滚
+        favIds = if (on) favIds + t.id else favIds - t.id
+        favorites = if (on) {
+            if (favorites.none { it.id == t.id }) listOf(t) + favorites else favorites
+        } else {
+            favorites.filter { it.id != t.id }
+        }
+        scope.launch {
+            runCatching { api.setFavorite(t.id, on) }
+                .onFailure { e ->
+                    favIds = if (on) favIds - t.id else favIds + t.id
+                    error = "收藏失败：${e.message}"
+                    Logs.add("favorite", "${t.title} → ${e.message}")
+                }
+        }
+    }
+
     LaunchedEffect(loggedIn) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
@@ -148,7 +189,26 @@ private fun Root(controller: MediaController?) {
         runCatching { api.tracks() }
             .onSuccess { tracks = it }
             .onFailure { error = it.message ?: "加载失败" }
+        runCatching { api.favoriteIds() }.onSuccess { favIds = it }
         loading = false
+    }
+
+    LaunchedEffect(tab, loggedIn) {
+        if (!loggedIn) return@LaunchedEffect
+        tabLoading = true
+        val r = when (tab) {
+            1 -> runCatching { api.favorites() }.onSuccess { favorites = it }
+            2 -> runCatching { api.history() }.onSuccess { history = it }
+            3 -> runCatching { api.daily() }.onSuccess { daily = it }
+            else -> Result.success(Unit)
+        }
+        if (tab != 0) {
+            r.onFailure {
+                error = "加载失败：${it.message}"
+                Logs.add("library", "tab=$tab ${it.message}")
+            }
+        }
+        tabLoading = false
     }
 
     if (!loggedIn) {
@@ -158,10 +218,18 @@ private fun Root(controller: MediaController?) {
         return
     }
 
+    val shown = when (tab) {
+        1 -> favorites
+        2 -> history
+        3 -> daily
+        else -> tracks
+    }
+    val queue = if (shown.any { it.id == current?.id }) shown else tracks
+
     Column(Modifier.fillMaxSize()) {
         // 顶栏
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 10.dp),
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -176,6 +244,25 @@ private fun Root(controller: MediaController?) {
             }) { Text("退出", color = GYDim) }
         }
 
+        // 四个入口：曲库 / 喜欢 / 最近 / 推荐
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+            listOf(
+                "曲库" to tracks.size,
+                "喜欢" to favorites.size,
+                "最近" to history.size,
+                "推荐" to daily.size,
+            ).forEachIndexed { i, (label, n) ->
+                TextButton(onClick = { tab = i }) {
+                    Text(
+                        if (n > 0) "$label $n" else label,
+                        color = if (tab == i) GYPrimary else GYDim,
+                        fontSize = 13.sp,
+                        fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+
         if (loading) {
             Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = GYPrimary)
@@ -186,20 +273,30 @@ private fun Root(controller: MediaController?) {
         }
 
         LazyColumn(Modifier.weight(1f)) {
-            items(tracks, key = { it.id }) { t ->
+            if (shown.isEmpty() && !tabLoading) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            when (tab) {
+                                1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
+                                2 -> "还没有播放记录\n随便放一首就有了"
+                                3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
+                                else -> "曲库是空的\n先去管理后台扫描一次"
+                            },
+                            color = GYDim,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+            items(shown, key = { it.id }) { t ->
                 TrackRow(
                     t = t,
                     active = current?.id == t.id,
                     coverUrl = if (t.hasCover) api.coverUrl(t.id) else null,
-                ) {
-                    current = t
-                    controller?.apply {
-                        setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
-                        prepare()
-                        play()
-                    }
-                    playing = true
-                }
+                    fav = favIds.contains(t.id),
+                    onFav = { toggleFav(t) },
+                ) { play(t) }
             }
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -215,17 +312,9 @@ private fun Root(controller: MediaController?) {
                     playing = !playing
                 },
                 onNext = {
-                    val i = tracks.indexOfFirst { it.id == current?.id }
-                    val next = tracks.getOrNull(i + 1)
-                    if (next != null) {
-                        current = next
-                        controller?.apply {
-                            setMediaItem(MediaItem.fromUri(api.streamUrl(next.id)))
-                            prepare()
-                            play()
-                        }
-                        playing = true
-                    }
+                    val i = queue.indexOfFirst { it.id == current?.id }
+                    val next = queue.getOrNull(i + 1) ?: queue.firstOrNull()
+                    if (next != null) play(next)
                 },
             )
         }
@@ -245,7 +334,14 @@ private fun Root(controller: MediaController?) {
 /* ---------------------------------------------------------------- 列表项 */
 
 @Composable
-private fun TrackRow(t: Track, active: Boolean, coverUrl: String?, onClick: () -> Unit) {
+private fun TrackRow(
+    t: Track,
+    active: Boolean,
+    coverUrl: String?,
+    fav: Boolean,
+    onFav: () -> Unit,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -281,6 +377,17 @@ private fun TrackRow(t: Track, active: Boolean, coverUrl: String?, onClick: () -
                 Spacer(Modifier.height(2.dp))
                 DimText(t.format.uppercase(), 9)
             }
+        }
+        // 心形单独可点：点行是播放，点这里是收藏，互不干扰
+        TextButton(
+            onClick = onFav,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+        ) {
+            Text(
+                if (fav) "♥" else "♡",
+                color = if (fav) Color(0xFFF472B6) else GYDim,
+                fontSize = 19.sp,
+            )
         }
     }
 }

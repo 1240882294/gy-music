@@ -561,3 +561,32 @@ body {
 .modal-card input:focus { border-color: rgba(167, 139, 250, .6); background: rgba(255, 255, 255, .07); }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .modal-foot .ghost-btn { padding: 7px 14px; border-radius: 9px; }
+
+/* ---------------- 我的音乐 / 收藏 ---------------- */
+.mine-tabs { display: flex; gap: 8px; margin: 2px 0 12px; flex-wrap: wrap; }
+.chip.tab {
+  cursor: pointer; border: 1px solid transparent; background: rgba(255, 255, 255, .05);
+  color: #b6b6c4; font-size: 12px; padding: 6px 12px; font: inherit; font-size: 12px;
+}
+.chip.tab.on { background: rgba(167, 139, 250, .16); color: #c4b5fd; border-color: rgba(167, 139, 250, .35); }
+.chip.tab b { font-weight: 600; opacity: .7; margin-left: 2px; }
+
+.fav-btn {
+  border: 0; background: transparent; cursor: pointer; padding: 5px; line-height: 0;
+  color: rgba(255, 255, 255, .32); border-radius: 50%; transition: color .15s, transform .15s;
+}
+.fav-btn:hover { color: rgba(255, 255, 255, .72); transform: scale(1.08); }
+.fav-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.fav-btn.on { color: #f472b6; }
+.fav-btn.on svg { fill: currentColor; stroke: currentColor; }
+
+.card-album { position: relative; }
+.card-album .fav-btn {
+  position: absolute; top: 7px; right: 7px; background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(6px);
+}
+.daily-item .fav-btn { margin-left: auto; }
+.daily-item .m { flex: 1; }
+.rank-row .fav-btn { flex: 0 0 auto; }
+.rank-row .c { min-width: 44px; text-align: right; }
+.mine-empty { padding: 42px 16px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.7; }

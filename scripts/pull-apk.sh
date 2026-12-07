@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 拉取手机端 APK：默认取最新 Release，也可指定 tag
-# 用法: ./scripts/pull-apk.sh [latest|v0.4.0] [输出目录, 默认 dist/android]
+# 用法: ./scripts/pull-apk.sh [latest|v0.5.0] [输出目录, 默认 dist/android]
 set -euo pipefail
 
 REPO="${GY_REPO:-1240882294/gy-music}"

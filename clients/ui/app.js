@@ -58,6 +58,7 @@ const I = {
   grid: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
   user: '<circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0114 0"/>',
   play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
+  heart: '<path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/>',
 };
 
 const svg = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${d}</svg>`;
@@ -73,22 +74,119 @@ function cover(t, cls = '') {
 }
 
 /* ---------------- 渲染 ---------------- */
-function renderHome() {
-  const card = (t) => `
-    <div class="card-album" data-play="${t.id || ''}" data-nav="lyrics">
+
+/* 收藏、历史、每日推荐：从服务端拿，换设备也在 */
+const Library = {
+  daily: [],
+  favorites: [],
+  history: [],
+  favIds: new Set(),
+  dailyDate: '',
+  basedOn: { favorites: 0, history: 0 },
+};
+
+let mineTab = 'fav';
+
+function normTrack(t, i = 0) {
+  return {
+    ...t,
+    id: t.id ?? t.ID,
+    title: t.title || '未知曲目',
+    artist: t.artist || '未知歌手',
+    album: t.album || '',
+    hue: (String(t.title || '').charCodeAt(0) * 37 + i * 29) % 360,
+    dur: fmtDur(t.duration || t.durationSec || (t.durationMs || 0) / 1000),
+  };
+}
+
+function favBtn(id) {
+  const on = Library.favIds.has(Number(id));
+  return `<button class="fav-btn ${on ? 'on' : ''}" data-fav="${id}" title="${on ? '取消喜欢' : '喜欢'}">
+    <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/></svg>
+  </button>`;
+}
+
+function trackCard(t) {
+  return `
+    <div class="card-album" data-play="${t.id || ''}">
       ${cover(t)}
-      <b>${t.title}</b><span>${t.artist}</span>
+      ${t.id ? favBtn(t.id) : ''}
+      <b>${esc(t.title)}</b><span>${esc(t.artist)}</span>
     </div>`;
+}
 
-  $('#guess-row').innerHTML = TRACKS.slice(0, 5).map(card).join('');
-  $('#recent-row').innerHTML = TRACKS.slice(3, 8).map(card).join('');
-
-  $('#daily-list').innerHTML = TRACKS.slice(3, 5).map((t, i) => `
-    <div class="daily-item">
+function dailyRow(t, i) {
+  return `
+    <div class="daily-item" data-play="${t.id}">
       <span class="idx">0${i + 1}</span>
       ${cover(t)}
-      <div class="m"><b>${t.title}</b><span>${t.artist}</span></div>
-    </div>`).join('');
+      <div class="m"><b>${esc(t.title)}</b><span>${esc(t.artist)}</span></div>
+      ${favBtn(t.id)}
+    </div>`;
+}
+
+function renderHome() {
+  const daily = Library.daily.length ? Library.daily : TRACKS.slice(0, 6);
+  const recent = Library.history.length ? Library.history : TRACKS.slice(3, 8);
+  const favs = Library.favorites;
+
+  $('#guess-row').innerHTML = daily.slice(0, 8).map(trackCard).join('');
+  $('#daily-count').textContent = daily.length;
+  $('#daily-list').innerHTML = daily.slice(0, 2).map(dailyRow).join('');
+
+  const known = Library.basedOn.favorites + Library.basedOn.history;
+  $('#daily-sub').textContent = known
+    ? `根据 ${Library.basedOn.favorites} 首收藏、${Library.basedOn.history} 次播放生成 · ${Library.dailyDate}`
+    : '还没有足够的行为数据，先从曲库里挑一批';
+
+  $('#recent-row').innerHTML = recent.slice(0, 8).map(trackCard).join('');
+  $('#fav-row').innerHTML = favs.length
+    ? favs.slice(0, 8).map(trackCard).join('')
+    : '<p class="footnote dim">点卡片上的心形收藏，这里就会出现。</p>';
+  $('#tab-fav-count').textContent = favs.length;
+}
+
+const MINE_TITLE = { fav: '我喜欢的音乐', history: '最近播放', daily: '每日推荐' };
+
+function relTime(iso) {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (!t) return '';
+  const min = Math.floor((Date.now() - t) / 60000);
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min} 分钟前`;
+  if (min < 1440) return `${Math.floor(min / 60)} 小时前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function renderMine() {
+  const buckets = { fav: Library.favorites, history: Library.history, daily: Library.daily };
+  const list = buckets[mineTab] || [];
+
+  $('#mine-title').textContent = MINE_TITLE[mineTab];
+  $$('.mine-tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.mine === mineTab));
+
+  const empty = {
+    fav: '还没有喜欢的歌。点歌曲旁边的心形，就会收进这里。',
+    history: '还没有播放记录。随便放一首，这里就有内容了。',
+    daily: '每日推荐需要先连上服务器。',
+  }[mineTab];
+
+  $('#mine-list').innerHTML = list.length
+    ? list.map((t, i) => `
+      <div class="rank-row" data-play="${t.id}">
+        <span class="n">${i + 1}</span>
+        ${cover(t)}
+        <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
+        <span class="c">${mineTab === 'history' ? relTime(t.playedAt) : (t.dur || '')}</span>
+        ${favBtn(t.id)}
+      </div>`).join('')
+    : `<div class="mine-empty">${empty}</div>`;
+
+  $('#mine-note').textContent = mineTab === 'daily' && Library.dailyDate
+    ? `${Library.dailyDate} · 同一天刷新顺序不变，第二天换一批`
+    : '';
 }
 
 function renderLyrics() {
@@ -156,14 +254,15 @@ function renderProbes() {
 /* ---------------- 导航 ---------------- */
 const NAV_DEF = [
   { id: 'home', label: '曲库', ico: 'library' },
-  { id: 'home', label: '发现', ico: 'spark', center: true },
+  { id: 'mine', label: '喜欢', ico: 'heart' },
+  { id: 'mine', label: '每日', ico: 'spark', center: true, tab: 'daily' },
   { id: 'stats', label: '报告', ico: 'chart' },
   { id: 'plugins', label: '插件', ico: 'grid' },
-  { id: 'account', label: '我的', ico: 'user' },
 ];
 
 const RAIL_DEF = [
   { id: 'home', label: '首页', ico: 'library' },
+  { id: 'mine', label: '我的音乐', ico: 'heart' },
   { id: 'lyrics', label: '正在播放', ico: 'play' },
   { id: 'stats', label: '聆听报告', ico: 'chart' },
   { id: 'plugins', label: '插件', ico: 'grid' },
@@ -172,7 +271,7 @@ const RAIL_DEF = [
 
 function renderNav() {
   $('#dock').innerHTML = NAV_DEF.map((n, i) => `
-    <button class="dock-item ${i === 0 ? 'on' : ''} ${n.center ? 'center' : ''}" data-nav="${n.id}" data-idx="${i}">
+    <button class="dock-item ${i === 0 ? 'on' : ''} ${n.center ? 'center' : ''}" data-nav="${n.id}" data-tab="${n.tab || ''}" data-idx="${i}">
       ${n.center ? `<span class="orb">${svg(I[n.ico])}</span>` : `${svg(I[n.ico])}<span>${n.label}</span>`}
     </button>`).join('');
 
@@ -182,10 +281,12 @@ function renderNav() {
     </button>`).join('');
 }
 
-function go(id) {
+function go(id, tab) {
+  if (tab) mineTab = tab;
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 's-' + id));
   $$('#dock .dock-item').forEach((b) => b.classList.toggle('on', b.dataset.nav === id));
   $$('#rail-nav .rail-item').forEach((b) => b.classList.toggle('on', b.dataset.nav === id));
+  if (id === 'mine') renderMine();
 }
 
 /* ---------------- 设备切换 ---------------- */
@@ -198,6 +299,18 @@ function setDevice(kind) {
 
 /* ---------------- 事件 ---------------- */
 document.addEventListener('click', (e) => {
+  // 心形按钮在卡片内部，必须先于播放处理，否则点收藏会顺带开始播放
+  const fav = e.target.closest('[data-fav]');
+  if (fav) {
+    toggleFav(fav.dataset.fav);
+    return;
+  }
+  const tab = e.target.closest('[data-mine]');
+  if (tab) {
+    mineTab = tab.dataset.mine;
+    renderMine();
+    return;
+  }
   const play = e.target.closest('[data-play]');
   if (play) {
     const id = play.dataset.play;
@@ -205,7 +318,7 @@ document.addEventListener('click', (e) => {
   }
   const nav = e.target.closest('[data-nav]');
   if (nav) {
-    go(nav.dataset.nav);
+    go(nav.dataset.nav, nav.dataset.tab || '');
     return;
   }
   const dev = e.target.closest('[data-device]');
@@ -279,7 +392,7 @@ const Player = {
   },
 
   async toggle(id) {
-    const t = TRACKS.find((x) => String(x.id) === String(id));
+    const t = findTrack(id);
     if (!t) return;
     if (this.current === t.id) {
       this.audio.paused ? this.audio.play() : this.audio.pause();
@@ -307,6 +420,24 @@ const Player = {
     document.querySelectorAll('.lyric-title span').forEach((el) => { el.textContent = t.artist; });
     loadLyrics(t.id);
     go('lyrics');
+
+    // 历史在起播时就记，不等播完——大部分人不会听完每一首
+    GY.request(`/api/v1/history/${t.id}`, {
+      method: 'POST',
+      body: JSON.stringify({ positionMs: 0 }),
+    }).catch(() => {});
+    Library.history = [t, ...Library.history.filter((x) => x.id !== t.id)].slice(0, 60);
+  },
+
+  playDaily() {
+    const list = Library.daily.length ? Library.daily : TRACKS;
+    if (list[0]) this.play(list[0]);
+  },
+
+  playMine() {
+    const buckets = { fav: Library.favorites, history: Library.history, daily: Library.daily };
+    const list = buckets[mineTab] || [];
+    if (list[0]) this.play(list[0]);
   },
 
   sync() {
@@ -322,6 +453,12 @@ const Player = {
     if (i >= 0 && i + 1 < TRACKS.length) this.play(TRACKS[i + 1]);
   },
 };
+
+/** 在曲库、推荐、历史、收藏里找这首歌——列表来源不止一处。 */
+function findTrack(id) {
+  const all = [...TRACKS, ...Library.daily, ...Library.favorites, ...Library.history];
+  return all.find((t) => String(t.id) === String(id));
+}
 
 /* ---------------- 连接 ---------------- */
 
@@ -376,9 +513,10 @@ async function bootstrap() {
   if (!GY.store.get(GY.KEY.token)) { updateConnLabel('未登录'); return; }
 
   try {
-    const r = await GY.request('/api/v1/library/tracks?limit=60');
+    const r = await GY.request('/api/v1/library/tracks?limit=200');
     const items = (r.items || []).map((t) => ({ ...t, id: t.id ?? t.ID }));
     setTracks(items);
+    await loadLibrary();
     updateConnLabel(`已连接 · ${items.length} 首`);
   } catch (e) {
     updateConnLabel('连接失败');
@@ -386,11 +524,92 @@ async function bootstrap() {
   }
 }
 
+/* ---------------- 收藏 / 历史 / 推荐 ---------------- */
+
+async function loadLibrary() {
+  const [daily, favs, ids, hist] = await Promise.allSettled([
+    GY.request('/api/v1/recommend/daily?limit=30'),
+    GY.request('/api/v1/favorites?limit=500'),
+    GY.request('/api/v1/favorites/ids'),
+    GY.request('/api/v1/history?limit=60'),
+  ]);
+
+  if (daily.status === 'fulfilled') {
+    Library.daily = (daily.value.items || []).map(normTrack);
+    Library.dailyDate = daily.value.date || '';
+    Library.basedOn = daily.value.basedOn || { favorites: 0, history: 0 };
+  }
+  if (favs.status === 'fulfilled') {
+    Library.favorites = (favs.value.items || []).map(normTrack);
+  }
+  if (ids.status === 'fulfilled') {
+    Library.favIds = new Set((ids.value.ids || []).map(Number));
+  }
+  if (hist.status === 'fulfilled') {
+    Library.history = (hist.value.items || []).map(normTrack);
+  }
+
+  renderHome();
+  renderMine();
+}
+
+/** 收藏是"立即生效"的操作：先打服务端，再更新本地状态，失败就回滚不动。 */
+async function toggleFav(id) {
+  id = Number(id);
+  const on = !Library.favIds.has(id);
+  try {
+    await GY.request(`/api/v1/favorites/${id}`, { method: on ? 'PUT' : 'DELETE' });
+  } catch (e) {
+    updateConnLabel('收藏失败：' + e.message);
+    return;
+  }
+
+  if (on) {
+    Library.favIds.add(id);
+    const t = findTrack(id);
+    if (t && !Library.favorites.some((x) => x.id === id)) {
+      Library.favorites.unshift({ ...t, favoritedAt: new Date().toISOString() });
+    }
+  } else {
+    Library.favIds.delete(id);
+    Library.favorites = Library.favorites.filter((x) => x.id !== id);
+  }
+
+  renderHome();
+  renderMine();
+  updateConnLabel(on ? '已加入喜欢' : '已取消喜欢');
+}
+
 Player.init();
 document.getElementById('c-pass').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') GYConnect.submit();
 });
-bootstrap();
+
+/**
+ * 地址栏带 ?base=&user=&pass= 时自动连接。
+ * 换设备/开无痕窗口时不用再手填一遍；不带参数就还是手动连接。
+ */
+async function maybeAutoConnect() {
+  const p = new URLSearchParams(location.search);
+  const base = p.get('base');
+  if (!base) return false;
+  GY.setCandidates([base]);
+  GY.setBase(base);
+  try {
+    await GY.login(p.get('user') || 'admin', p.get('pass') || '');
+    return true;
+  } catch (e) {
+    console.warn('自动连接失败', e);
+    return false;
+  }
+}
+
+(async () => {
+  await maybeAutoConnect();
+  await bootstrap();
+  const nav = new URLSearchParams(location.search).get('nav');
+  if (nav) go(nav, new URLSearchParams(location.search).get('tab') || '');
+})();
 
 
 /* ---------------- 歌词 ---------------- */

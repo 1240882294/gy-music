@@ -115,9 +115,15 @@ class Api {
 
     suspend fun tracks(limit: Int = 100): List<Track> = withContext(Dispatchers.IO) {
         val text = request("/api/v1/library/tracks?limit=$limit")
-        val arr = JSONObject(text).optJSONArray("items") ?: return@withContext emptyList()
-        Logs.add("library", "曲库返回 ${arr.length()} 首")
-        buildList {
+        val list = parseTracks(text)
+        Logs.add("library", "曲库返回 ${list.size} 首")
+        list
+    }
+
+    /** 服务端所有列表接口的曲目结构一致，解析逻辑只写一份。 */
+    private fun parseTracks(text: String): List<Track> {
+        val arr = JSONObject(text).optJSONArray("items") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val t = arr.getJSONObject(i)
                 add(
@@ -136,6 +142,41 @@ class Api {
                 )
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 收藏 / 历史 / 推荐
+
+    /** 只取 id：进曲库时一次拿到，列表里据此点亮爱心。 */
+    suspend fun favoriteIds(): Set<Long> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/favorites/ids")
+        val arr = JSONObject(text).optJSONArray("ids") ?: return@withContext emptySet()
+        buildSet {
+            for (i in 0 until arr.length()) add(arr.getLong(i))
+        }
+    }
+
+    suspend fun favorites(): List<Track> = withContext(Dispatchers.IO) {
+        parseTracks(request("/api/v1/favorites?limit=500"))
+    }
+
+    suspend fun history(limit: Int = 50): List<Track> = withContext(Dispatchers.IO) {
+        parseTracks(request("/api/v1/history?limit=$limit"))
+    }
+
+    suspend fun daily(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
+        parseTracks(request("/api/v1/recommend/daily?limit=$limit"))
+    }
+
+    suspend fun setFavorite(id: Long, on: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/favorites/$id", if (on) "PUT" else "DELETE")
+        JSONObject(text).optBoolean("favorited", on)
+    }
+
+    /** 起播就上报，不等播完——大多数人不会听完每一首。 */
+    suspend fun reportPlay(id: Long, positionMs: Int = 0): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("positionMs", positionMs)
+        val text = request("/api/v1/history/$id", "POST", body)
+        JSONObject(text).optBoolean("recorded", false)
     }
 
     suspend fun lyrics(id: Long): List<LyricLine> = withContext(Dispatchers.IO) {

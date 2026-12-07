@@ -298,6 +298,19 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
 	r.Handle("GET", "/api/v1/lyrics/{id}", true, a.handleLyrics)
 
+	// 收藏 / 播放历史 / 每日推荐
+	r.Handle("GET", "/api/v1/favorites", true, a.handleFavorites)
+	r.Handle("GET", "/api/v1/favorites/ids", true, a.handleFavoriteIDs)
+	r.Handle("PUT", "/api/v1/favorites/{id}", true, func(w http.ResponseWriter, r *http.Request) {
+		a.handleFavoriteSet(w, r, true)
+	})
+	r.Handle("DELETE", "/api/v1/favorites/{id}", true, func(w http.ResponseWriter, r *http.Request) {
+		a.handleFavoriteSet(w, r, false)
+	})
+	r.Handle("GET", "/api/v1/history", true, a.handleHistory)
+	r.Handle("POST", "/api/v1/history/{id}", true, a.handleReportPlay)
+	r.Handle("GET", "/api/v1/recommend/daily", true, a.handleDaily)
+
 	// 搜索 / 下载
 	r.Handle("GET", "/api/v1/search", true, a.handleSearch)
 	r.Handle("GET", "/api/v1/downloads", true, a.handleListDownloads)

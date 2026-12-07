@@ -74,30 +74,57 @@
         </div>
 
         <section class="block">
-          <div class="block-head"><h2>猜你喜欢</h2><a class="more">查看全部</a></div>
+          <div class="block-head"><h2>猜你喜欢</h2><a class="more" data-nav="mine">查看全部</a></div>
           <div class="rail-scroll" id="guess-row"></div>
         </section>
 
         <section class="block">
-          <div class="daily-card" data-nav="lyrics">
+          <div class="daily-card">
             <div class="daily-top">
               <div class="daily-badge">
                 <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>
               </div>
               <div class="daily-txt">
-                <h2>每日推荐 30 首</h2>
-                <p>今天的 30 首音乐陪伴。</p>
+                <h2>每日推荐 <span id="daily-count">30</span> 首</h2>
+                <p id="daily-sub">根据你的收藏与最近播放生成。</p>
               </div>
-              <button class="play-fab"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>
+              <button class="play-fab" onclick="Player.playDaily()"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>
             </div>
             <div class="daily-list" id="daily-list"></div>
           </div>
         </section>
 
         <section class="block">
-          <div class="block-head"><h2>最近入库</h2><a class="more">查看全部</a></div>
+          <div class="block-head"><h2>最近播放</h2><a class="more" data-nav="mine">查看全部</a></div>
           <div class="rail-scroll" id="recent-row"></div>
         </section>
+
+        <section class="block">
+          <div class="block-head"><h2>我喜欢的音乐</h2><a class="more" data-nav="mine">查看全部</a></div>
+          <div class="rail-scroll" id="fav-row"></div>
+        </section>
+      </section>
+
+      <!-- ============ 我的音乐：喜欢 / 最近 / 每日 ============ -->
+      <section class="screen" id="s-mine">
+        <header class="home-head">
+          <div class="greet" style="margin-left:2px">
+            <p class="dim small">我的音乐</p>
+            <h1 id="mine-title">我喜欢的音乐</h1>
+          </div>
+          <div class="head-actions">
+            <button class="ghost-btn" onclick="Player.playMine()">播放全部</button>
+          </div>
+        </header>
+
+        <div class="mine-tabs">
+          <button class="chip tab on" data-mine="fav">喜欢 <b id="tab-fav-count">0</b></button>
+          <button class="chip tab" data-mine="history">最近播放</button>
+          <button class="chip tab" data-mine="daily">每日推荐</button>
+        </div>
+
+        <div class="rank-list" id="mine-list"></div>
+        <p class="footnote dim" id="mine-note"></p>
       </section>
 
       <!-- ============ 歌词页 ============ -->

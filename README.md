@@ -12,18 +12,18 @@
 
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
-| Android | [`gy-music-0.4.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.4.0/gy-music-0.4.0.apk) | 13.0 MB | 直接安装，支持覆盖升级 |
-| Windows | [`GY-Music_0.4.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.4.0/GY-Music_0.4.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
-| HarmonyOS | [`GY-Music_0.2.0_harmony_unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/GY-Music_0.2.0_harmony_unsigned.hap) | 126 KB | **未签名 HAP**，用你自己的签名工具签完即可侧载（0.4.0 未改动鸿蒙端，沿用 0.2.0 的包） |
-| HarmonyOS 源码 | [`gy-music-harmony-src-0.4.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.4.0/gy-music-harmony-src-0.4.0.zip) | 64 KB | 完整 DevEco 工程，想自己构建时用 |
+| Android | [`gy-music-0.5.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.5.0/gy-music-0.5.0.apk) | 13.0 MB | 直接安装，支持覆盖升级 |
+| Windows | [`GY-Music_0.5.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.5.0/GY-Music_0.5.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
+| HarmonyOS | [`GY-Music_0.2.0_harmony_unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.2.0/GY-Music_0.2.0_harmony_unsigned.hap) | 126 KB | **未签名 HAP**，用你自己的签名工具签完即可侧载（0.5.0 未改动鸿蒙端，沿用 0.2.0 的包） |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.5.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.5.0/gy-music-harmony-src-0.5.0.zip) | 64 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.4.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.5.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
 ```bash
 ./scripts/pull-apk.sh                 # 最新版 → dist/android/
-./scripts/pull-apk.sh v0.4.0 ./tmp    # 指定版本 → ./tmp
+./scripts/pull-apk.sh v0.5.0 ./tmp    # 指定版本 → ./tmp
 ```
 
 镜像地址（公开，无需登录）：
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.4.0    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.5.0    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -139,7 +139,7 @@ docker compose up -d
 | `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / 必填 | 首次启动创建的管理员；之后改这里无效，请在后台改密码 |
 | `PG_PASSWORD` | 必填 | Postgres 密码，只在容器内网使用 |
 | `JWT_SECRET` | 必填 | 登录 token 的签名密钥，至少 32 位随机串，**换掉会让所有客户端掉登录** |
-| `TAG` | `latest` | 镜像版本。默认跟随最新发布；想锁版本就写 `0.4.0`，避免重启时被动升级 |
+| `TAG` | `latest` | 镜像版本。默认跟随最新发布；想锁版本就写 `0.5.0`，避免重启时被动升级 |
 | `GITHUB_REPO` | `1240882294/gy-music` | 拉取 `latest.json` 用，fork 后改成你自己的 |
 | `UPDATE_MIRRORS` | 空 | 覆盖默认加速源，逗号分隔，带结尾斜杠 |
 | `UPDATE_MANIFEST_URL` | 空 | 直接指定清单地址，内网自建更新源时用 |
@@ -243,7 +243,7 @@ docker compose --profile auto-update up -d
 
 ### Android
 
-1. 下载 `gy-music-0.4.0.apk`，手机上允许「安装未知来源应用」
+1. 下载 `gy-music-0.5.0.apk`，手机上允许「安装未知来源应用」
 2. 安装后打开，填服务器地址：内网 `http://192.168.x.x:8080`，公网 `https://music.example.com`
 3. 登录后曲库自动同步
 
@@ -273,7 +273,7 @@ hdc install gy-music-signed.hap
 想用 DevEco 的自动签名（它会替你申请证书和 profile）：
 
 ```bash
-unzip gy-music-harmony-src-0.4.0.zip -d gy-music-harmony
+unzip gy-music-harmony-src-0.5.0.zip -d gy-music-harmony
 ```
 
 1. DevEco Studio → **File → Open** → 选 `gy-music-harmony`，等 Sync 完成（首次拉依赖需要几分钟）
@@ -293,7 +293,7 @@ P12_PASS=私钥密码 ./sign-hap.sh GY-Music_0.2.0_harmony_unsigned.hap gy-music
 
 ### Windows
 
-1. 下载 `GY-Music_0.4.0_x64-setup.exe`，双击安装
+1. 下载 `GY-Music_0.5.0_x64-setup.exe`，双击安装
 2. 首次运行时 Windows 可能提示「已保护你的电脑」，点 **更多信息 → 仍要运行**（安装包未做代码签名，这是正常的）
 3. 填服务器地址，登录
 
@@ -306,8 +306,8 @@ P12_PASS=私钥密码 ./sign-hap.sh GY-Music_0.2.0_harmony_unsigned.hap gy-music
 一条链路解决三件事：镜像怎么更新、客户端怎么更新、国内下载慢怎么办。
 
 ```
-打 tag v0.4.0
-  ├─ CI 构建镜像 → ghcr.io/1240882294/gy-music-server:0.4.0（amd64 + arm64）
+打 tag v0.5.0
+  ├─ CI 构建镜像 → ghcr.io/1240882294/gy-music-server:0.5.0（amd64 + arm64）
   ├─ CI 构建 APK / Windows 安装包
   ├─ CI 生成 latest.json（含每个包的 size 与 sha256）
   └─ 挂到 GitHub Release
@@ -395,6 +395,10 @@ Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 | POST | `/api/v1/system/update/apply` | 触发更新（管理员） |
 | GET | `/api/v1/system/update/download` | 代下载安装包 + 校验 |
 | GET | `/api/v1/system/logs` | 最近运行日志（管理员），供三端「日志」页读取 |
+| GET/PUT/DELETE | `/api/v1/favorites[/{id}]` | 收藏列表 / 收藏 / 取消收藏（幂等） |
+| GET | `/api/v1/favorites/ids` | 仅返回收藏 id，客户端点亮爱心用 |
+| GET/POST | `/api/v1/history[/{id}]` | 播放历史 / 起播上报（30 秒内同曲合并） |
+| GET | `/api/v1/recommend/daily` | 每日推荐：收藏 + 近期播放的歌手/流派加权，按日期固定 |
 
 流式播放用 `http.ServeContent`，Range 请求返回 `206`。**这是拖进度条的前提**，手写 `io.Copy` 会直接导致播放器 seek 失效。
 
@@ -458,11 +462,12 @@ box-shadow:
 - [x] 用户体系、内外网探测、更新体系
 - [x] 三端首版 + CI 出包
 - [x] 元数据解析（ID3 / FLAC / MP4 标签、内嵌封面、精确时长）
-- [ ] 每日推荐（音频 embedding + 行为序列）
+- [ ] 每日推荐 v2（音频 embedding + 行为序列）
 - [ ] QQ 歌单同步与缺口补齐
 - [x] 歌词接口与逐行滚动（.lrc / 内嵌歌词）
 - [x] 三端运行日志（服务端环形缓冲 + 客户端本地日志）
 - [x] 下载任务看板（SQMusic 任务解析成成败与原因）
+- [x] 收藏 / 播放历史 / 每日推荐（收藏与近期播放加权，同一天结果稳定）
 
 ## 许可
 
