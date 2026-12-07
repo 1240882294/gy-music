@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.5"
+	version   = "0.9.6"
 	buildTime = "dev"
 )
 
@@ -289,6 +289,7 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/plugins/sqmusic/search", true, a.handleOnlineSearch)
 	r.Handle("POST", "/api/v1/plugins/sqmusic/download", true, a.handleOnlineDownload)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/stream", true, a.handleOnlineStream)
+	r.Handle("GET", "/api/v1/plugins/sqmusic/lyric", true, a.handleOnlineLyric)
 
 	// 用户（多账号与角色）
 	r.Handle("GET", "/api/v1/users", true, a.handleListUsers)
@@ -300,6 +301,7 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/system/update/check", true, a.handleUpdateCheck)
 	r.Handle("POST", "/api/v1/system/update/apply", true, a.handleUpdateApply)
 	r.Handle("GET", "/api/v1/system/update/download", true, a.handleUpdateDownload)
+	r.Handle("GET", "/api/v1/system/update/apk", true, a.handleUpdateApk)
 	r.Handle("GET", "/api/v1/system/changelog", true, a.handleChangelog)
 	r.Handle("GET", "/api/v1/system/notice", true, a.handleNotice)
 

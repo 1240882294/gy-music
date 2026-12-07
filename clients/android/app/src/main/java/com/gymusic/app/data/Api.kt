@@ -255,9 +255,25 @@ class Api {
     }
 
     suspend fun lyrics(id: Long): List<LyricLine> = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/lyrics/$id")
-        val arr = JSONObject(text).optJSONArray("lines") ?: return@withContext emptyList()
-        buildList {
+        parseLyricLines(request("/api/v1/lyrics/$id"))
+    }
+
+    /**
+     * 歌词统一入口：本地歌走曲库，网络歌走插件代理。
+     *
+     * 网络歌没有曲库 id（是负数），直接取会 404；而上游本来就有歌词接口，
+     * 让服务端转一道，客户端拿到的仍是同一份 {timeMs,text}。
+     */
+    suspend fun lyricsFor(t: Track): List<LyricLine> = withContext(Dispatchers.IO) {
+        if (!t.online) return@withContext lyrics(t.id)
+        val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
+            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8")
+        parseLyricLines(request("/api/v1/plugins/sqmusic/lyric?$q"))
+    }
+
+    private fun parseLyricLines(text: String): List<LyricLine> {
+        val arr = JSONObject(text).optJSONArray("lines") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 add(LyricLine(o.optInt("timeMs", -1), o.optString("text")))
@@ -334,6 +350,8 @@ class Api {
                         cover = x.optString("cover"),
                         qualities = qualities,
                         quality = x.optString("quality"),
+                        owned = x.optBoolean("owned"),
+                        localId = x.optLong("localId"),
                     ),
                 )
             }
@@ -508,6 +526,7 @@ class Api {
             notes = o.optString("notes"),
             assets = assets,
             sources = sources,
+            warning = o.optString("warning"),
             error = o.optString("error"),
         )
     }

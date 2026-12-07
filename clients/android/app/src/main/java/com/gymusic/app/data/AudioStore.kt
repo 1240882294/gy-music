@@ -2,6 +2,7 @@ package com.gymusic.app.data
 
 import android.content.Context
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -78,7 +79,80 @@ object AudioStore {
 
     fun cacheBytes(): Long = dirSize(cacheDir)
     fun downloadBytes(): Long = dirSize(downloadsDir)
-    fun downloadCount(): Int = downloadsDir.listFiles()?.count { it.isFile } ?: 0
+
+    // 文件名是 {id}.{ext}，索引文件不能算进歌曲数
+    private fun isAudio(f: File): Boolean = f.isFile && f.name != INDEX && f.length() > 0
+
+    fun downloadCount(): Int = downloadsDir.listFiles()?.count { isAudio(it) } ?: 0
+
+    // ---------------------------------------------------------------- 元数据索引
+
+    /**
+     * 下载目录里只有音频文件本身，没有标题歌手。设置页要列出"我下过哪些歌"，
+     * 就得有个 id -> 元数据的索引；只存一份 JSON，几十 KB，比给每个文件写标签可靠。
+     */
+    private const val INDEX = "_index.json"
+
+    data class LocalSong(val track: Track, val file: File, val size: Long)
+
+    private fun indexFile() = File(downloadsDir, INDEX)
+
+    private fun readIndex(): MutableMap<String, JSONObject> {
+        val f = indexFile()
+        if (!f.isFile) return mutableMapOf()
+        return runCatching {
+            val o = JSONObject(f.readText())
+            val m = mutableMapOf<String, JSONObject>()
+            o.keys().forEach { k -> o.optJSONObject(k)?.let { m[k] = it } }
+            m
+        }.getOrDefault(mutableMapOf())
+    }
+
+    private fun writeIndex(m: Map<String, JSONObject>) {
+        runCatching {
+            val o = JSONObject()
+            m.forEach { (k, v) -> o.put(k, v) }
+            indexFile().writeText(o.toString())
+        }
+    }
+
+    /** 下载成功时记一笔，之后本地歌曲列表才有名字可显示。 */
+    private fun rememberMeta(t: Track) {
+        synchronized(this) {
+            val m = readIndex()
+            m[t.id.toString()] = JSONObject()
+                .put("title", t.title)
+                .put("artist", t.artist)
+                .put("album", t.album)
+                .put("format", t.format)
+                .put("durationMs", t.durationMs)
+            writeIndex(m)
+        }
+    }
+
+    /** 本地歌曲列表：以磁盘上的文件为准，索引只用来补元数据。 */
+    fun localSongs(): List<LocalSong> {
+        val idx = readIndex()
+        val out = mutableListOf<LocalSong>()
+        downloadsDir.listFiles()?.forEach { f ->
+            if (!isAudio(f)) return@forEach
+            val id = f.name.substringBefore('.').toLongOrNull() ?: return@forEach
+            val meta = idx[id.toString()]
+            val track = Track(
+                id = id,
+                title = meta?.optString("title")?.ifBlank { null } ?: f.name.substringBefore('.'),
+                artist = meta?.optString("artist").orEmpty(),
+                album = meta?.optString("album").orEmpty(),
+                format = meta?.optString("format").orEmpty(),
+                durationMs = meta?.optInt("durationMs") ?: 0,
+                hasCover = true,
+            )
+            out.add(LocalSong(track, f, f.length()))
+        }
+        return out.sortedBy { it.track.title }
+    }
+
+    fun deleteFile(f: File): Boolean = f.delete()
 
     /** 上限（字节）。0 表示不缓存。 */
     fun cacheLimitBytes(): Long = Store.cacheLimitMb * 1024L * 1024L
@@ -152,6 +226,7 @@ object AudioStore {
     /** 用户主动下载。落 downloads 目录，永久保留。 */
     fun download(url: String, t: Track): File = synchronized(dlLock) {
         val f = fetch(url, downloadsDir, t)
+        rememberMeta(t)
         Logs.add("download", "已下载到本地：${t.title} ${f.length() / 1024}KB")
         f
     }

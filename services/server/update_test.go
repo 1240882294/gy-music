@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -66,5 +68,68 @@ func TestSemver(t *testing.T) {
 		if got := compareSemver(c.a, c.b); got != c.want {
 			t.Fatalf("compareSemver(%q,%q)=%d want %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func resetUpdateCache() {
+	updateCache.Lock()
+	updateCache.at = time.Time{}
+	updateCache.data, updateCache.err, updateCache.warn = nil, nil, ""
+	updateCache.Unlock()
+}
+
+// 内网 NAS 连不上 GitHub 时必须仍然能提示版本。
+// 旧实现把拉取失败直接塞进 error，客户端整块显示"检查失败"，
+// 新版明明发了用户也升不上去——这是 0.9.5 之后最影响使用的一个问题。
+func TestUpdateCheckFallsBackToBuiltin(t *testing.T) {
+	// 指向一个必然拒绝连接的地址，模拟外网不可达
+	t.Setenv("UPDATE_MANIFEST_URL", "http://127.0.0.1:1/latest.json")
+	resetUpdateCache()
+
+	a := &App{}
+	info := a.buildUpdateInfo(context.Background(), "0.9.4")
+
+	if info.Err != "" {
+		t.Fatalf("外网不可达不该报错，得到 %q", info.Err)
+	}
+	if info.Latest == "" {
+		t.Fatal("内置清单没给出最新版本号")
+	}
+	if !info.HasUpdate {
+		t.Fatalf("0.9.4 应该看到 %s 的更新", info.Latest)
+	}
+	if info.Warning == "" {
+		t.Fatal("降级到内置清单时应给出提示")
+	}
+	if len(info.Assets) == 0 || info.Assets[0].Platform != "android" {
+		t.Fatalf("内置清单应带安卓资产: %+v", info.Assets)
+	}
+}
+
+// 本机有安装包时，清单里的地址要指回本机，客户端才能走局域网。
+func TestUpdateUsesLocalAPK(t *testing.T) {
+	dir := t.TempDir()
+	name := "gy-music-" + builtinManifest().Version + ".apk"
+	body := make([]byte, 2048)
+	if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UPDATE_APK_DIR", dir)
+	t.Setenv("UPDATE_MANIFEST_URL", "http://127.0.0.1:1/latest.json")
+	resetUpdateCache()
+
+	info := (&App{}).buildUpdateInfo(context.Background(), "0.1.0")
+	if len(info.Assets) == 0 {
+		t.Fatal("没有资产")
+	}
+	got := info.Assets[0]
+	if got.URL != "/api/v1/system/update/apk" {
+		t.Fatalf("应指向本机分发，得到 %q", got.URL)
+	}
+	if got.Size != int64(len(body)) {
+		t.Fatalf("大小不对: %d", got.Size)
+	}
+	if got.SHA256 == "" {
+		t.Fatal("应带校验值")
 	}
 }

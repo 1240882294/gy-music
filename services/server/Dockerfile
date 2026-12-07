@@ -23,6 +23,9 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=build /out/core-api /usr/local/bin/core-api
+# 安装包随镜像分发：客户端从局域网服务器拉，比任何 GitHub 加速源都稳。
+# 目录里没有包时服务端会自动退回外网清单，不影响启动。
+COPY dist/ /app/dist/
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1

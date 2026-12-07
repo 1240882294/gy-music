@@ -49,6 +49,8 @@ data class UpdateInfo(
     val notes: String,
     val assets: List<UpdateAsset>,
     val sources: List<String>,
+    /** 降级提示：版本号可用，但清单来自内置兜底而非外网 */
+    val warning: String,
     val error: String,
 )
 
@@ -103,6 +105,9 @@ data class OnlineSong(
     val cover: String,
     val qualities: List<String>,
     val quality: String,
+    /** 服务器曲库里已经有这首，搜索页直接显示「已下载」 */
+    val owned: Boolean = false,
+    val localId: Long = 0L,
 ) {
     val durationLabel: String
         get() {

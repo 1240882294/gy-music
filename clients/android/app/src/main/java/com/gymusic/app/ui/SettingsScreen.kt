@@ -2,6 +2,8 @@ package com.gymusic.app.ui
 
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -76,7 +79,13 @@ private fun fmtSize(bytes: Long): String = when {
  * 所以版本号、更新内容、检查更新放在同一屏最上面，连接与账号类信息往下排。
  */
 @Composable
-fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
+fun SettingsScreen(
+    api: Api,
+    onBack: () -> Unit,
+    onLogout: () -> Unit,
+    // 播放本地下载的歌：设置页只是入口，点一下回到主界面继续用
+    onPlay: (com.gymusic.app.data.Track) -> Unit = {},
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -99,13 +108,41 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
     var dlBytes by remember { mutableStateOf(0L) }
     var dlCount by remember { mutableStateOf(0) }
     var storeTick by remember { mutableStateOf(0) }
+    var localSongs by remember { mutableStateOf<List<AudioStore.LocalSong>>(emptyList()) }
 
     suspend fun refresh() {
         checking = true
+        msg = ""
         info = runCatching { api.checkUpdate(version) }
-            .onFailure { msg = "检查失败：${it.message}" }
+            .onFailure { msg = it.message ?: "网络异常" }
             .getOrNull()
         checking = false
+    }
+
+    // 手动安装：所有自动通道都失败时，用户从浏览器下好包，在这里选一下就能装。
+    // 这是最后一公里——不依赖 GitHub、不依赖加速源，也不依赖服务端有没有带包。
+    val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            msg = "正在读取安装包…"
+            try {
+                val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+                val out = File(dir, "manual.apk")
+                withContext(Dispatchers.IO) {
+                    val input = ctx.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("读不到这个文件")
+                    input.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                }
+                if (out.length() < 1024 * 1024) throw IllegalStateException("这不像是安装包")
+                msg = "正在打开安装程序"
+                Updater.install(ctx, out)
+            } catch (e: Exception) {
+                msg = e.message ?: "安装失败"
+            } finally {
+                busy = false
+            }
+        }
     }
 
     LaunchedEffect(storeTick) {
@@ -113,6 +150,7 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
             audioCacheBytes = AudioStore.cacheBytes()
             dlBytes = AudioStore.downloadBytes()
             dlCount = AudioStore.downloadCount()
+            localSongs = AudioStore.localSongs()
         }
     }
 
@@ -134,10 +172,16 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
             progress = 0
             try {
                 val urls = buildList {
+                    // 顺序就是优先级：自家服务器（局域网）→ 加速源 → 官方
                     add("${Store.server}/api/v1/system/update/download?platform=android&arch=${asset.arch}")
-                    target.sources.forEach { add(it + asset.url) }
-                    add(asset.url)
-                }
+                    add("${Store.server}/api/v1/system/update/apk?version=${target.latest}")
+                    if (asset.url.startsWith("http")) {
+                        target.sources.forEach { src -> add(src.trimEnd('/') + "/" + asset.url) }
+                        add(asset.url)
+                    } else if (asset.url.startsWith("/")) {
+                        add("${Store.server}${asset.url}")
+                    }
+                }.distinct()
                 msg = "选择最快线路…"
                 val best = Updater.race(urls) ?: urls.last()
                 msg = "下载中…"
@@ -213,14 +257,14 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                             when {
                                 checking -> "检查中"
                                 info?.hasUpdate == true -> "有新版本"
-                                info?.error?.isNotBlank() == true -> "检查失败"
-                                else -> "已是最新"
+                                info?.latest?.isNotBlank() == true -> "已是最新"
+                                else -> "检查失败"
                             },
                             color = when {
                                 info?.hasUpdate == true -> GYPrimary
                                 checking -> GYDim
-                                info?.error?.isNotBlank() == true -> Color(0xFFF2657A)
-                                else -> Color(0xFF4ADE80)
+                                info?.latest?.isNotBlank() == true -> Color(0xFF4ADE80)
+                                else -> Color(0xFFF2657A)
                             },
                             fontSize = 11.sp,
                         )
@@ -259,10 +303,24 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                             DimText("正在获取最新版本…", 12)
                         }
 
-                        u == null || u.error.isNotBlank() -> DimText(
-                            "暂时无法获取版本信息，稍后再试",
-                            12,
-                        )
+                        u == null || u.latest.isBlank() -> Column {
+                            DimText("没能从服务器拿到版本信息，可以直接装本地安装包", 12)
+                            if (u?.error?.isNotBlank() == true) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(u.error, color = GYDim, fontSize = 11.sp)
+                            } else if (msg.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(msg, color = GYDim, fontSize = 11.sp)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { pickApk.launch(arrayOf("*/*")) },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("选择本地安装包", fontSize = 13.sp) }
+                            Spacer(Modifier.height(4.dp))
+                            DimText("在浏览器里下好 APK，再回到这里选中它即可安装", 11)
+                        }
 
                         u.hasUpdate -> Column {
                             Text(
@@ -292,6 +350,16 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                                 enabled = !busy && asset != null,
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(if (busy) "处理中…" else "下载并安装", fontSize = 13.5.sp) }
+                            Spacer(Modifier.height(2.dp))
+                            TextButton(
+                                onClick = { pickApk.launch(arrayOf("*/*")) },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("下载不动？改用本地安装包", color = GYDim, fontSize = 12.sp) }
+                            if (u.warning.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(u.warning, color = GYDim, fontSize = 10.5.sp)
+                            }
                         }
 
                         else -> DimText("当前已是最新版本", 12)
@@ -448,6 +516,98 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                         Text("清空音频缓存", color = GYText, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         Text(AudioStore.fmtSize(audioCacheBytes), color = GYDim, fontSize = 11.5.sp)
+                    }
+                }
+            }
+
+            // ---------------- 我的下载 ----------------
+            item {
+                SectionTitle(
+                    "我的下载",
+                    if (localSongs.isEmpty()) "暂无" else "${localSongs.size} 首 · ${fmtSize(localSongs.sumOf { it.size })}",
+                )
+            }
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GYCard),
+                ) {
+                    if (localSongs.isEmpty()) {
+                        Text(
+                            "还没有下载过歌曲。播放页点「下载」，歌就会存到这里。",
+                            color = Color.White.copy(alpha = 0.34f),
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "点歌名直接播放，右侧可单首删除",
+                                color = Color.White.copy(alpha = 0.30f),
+                                fontSize = 10.5.sp,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "全部删除",
+                                color = Color(0xFFF2657A),
+                                fontSize = 11.5.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { AudioStore.clearDownloads() }
+                                            storeTick += 1
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
+                        localSongs.forEach { song ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPlay(song.track); onBack() }
+                                    .padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        song.track.title,
+                                        color = GYText,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        listOf(song.track.artist.ifBlank { "未知歌手" }, fmtSize(song.size))
+                                            .joinToString(" · "),
+                                        color = Color.White.copy(alpha = 0.32f),
+                                        fontSize = 10.5.sp,
+                                    )
+                                }
+                                Text(
+                                    "✕",
+                                    color = Color.White.copy(alpha = 0.35f),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { AudioStore.deleteFile(song.file) }
+                                                storeTick += 1
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
             }

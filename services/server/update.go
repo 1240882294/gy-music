@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -138,14 +139,130 @@ type UpdateInfo struct {
 	// 镜像仓库，供 Watchtower / 手动更新参考
 	Image   string `json:"image"`
 	Checked string `json:"checkedAt"`
-	Err     string `json:"error,omitempty"`
+	// Warning 是"能用但降级了"的提示，例如外网不可达、已改用内置清单。
+	// 它必须与 error 分开：error 一出客户端就整块显示"检查失败"，而这里
+	// 版本号是准的、下载按钮是可点的，只是说明来源不同。
+	Warning string `json:"warning,omitempty"`
+	// Err 只在真的拿不到任何版本信息时才有值（连内置清单都没有，几乎不会发生）
+	Err string `json:"error,omitempty"`
 }
 
 var updateCache struct {
 	sync.Mutex
 	at   time.Time
 	data *UpdateManifest
+	warn string
 	err  error
+}
+
+// ------------------------------------------------------------ 本地安装包
+
+// LocalAPK 是本地找到的一个安装包。
+type LocalAPK struct {
+	Path    string
+	Version string
+	Size    int64
+	SHA256  string // 首次需要时才算，之后按 路径+mtime 缓存
+}
+
+var apkCache struct {
+	sync.Mutex
+	byKey map[string]LocalAPK
+}
+
+// apkDirs 是找安装包的目录，按优先级排列。
+//
+// /app/dist 是镜像里自带的那一份（CI 把 APK 打进镜像），/data/updates 是
+// 留给人手动丢包的挂载点。两者都有时取版本更高的那个。
+func apkDirs() []string {
+	if v := strings.TrimSpace(os.Getenv("UPDATE_APK_DIR")); v != "" {
+		return []string{v}
+	}
+	return []string{"/data/updates", "/app/dist"}
+}
+
+var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
+
+// localAPK 找出本地与 want 版本匹配（或版本最高）的安装包。
+func localAPK(want string) (LocalAPK, bool) {
+	best := LocalAPK{}
+	found := false
+	for _, dir := range apkDirs() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".apk") {
+				continue
+			}
+			path := dir + "/" + e.Name()
+			st, err := e.Info()
+			if err != nil {
+				continue
+			}
+			ver := strings.TrimPrefix(apkVerRe.FindString(e.Name()), "v")
+			if ver == "" {
+				ver = strings.TrimPrefix(version, "v")
+			}
+			// 指定版本时必须严格匹配，否则会把旧包当成新包推给用户
+			if want != "" && ver != strings.TrimPrefix(want, "v") {
+				continue
+			}
+			cur := LocalAPK{Path: path, Version: ver, Size: st.Size()}
+			if !found || compareSemver(cur.Version, best.Version) > 0 {
+				best, found = cur, true
+			}
+		}
+	}
+	if !found {
+		return LocalAPK{}, false
+	}
+
+	// 校验值只算一次：13MB 算一遍约 30ms，但不该每次检查更新都算
+	key := fmt.Sprintf("%s:%d", best.Path, best.Size)
+	apkCache.Lock()
+	defer apkCache.Unlock()
+	if apkCache.byKey == nil {
+		apkCache.byKey = map[string]LocalAPK{}
+	}
+	if hit, ok := apkCache.byKey[key]; ok {
+		return hit, true
+	}
+	if sum, err := fileSHA256(best.Path); err == nil {
+		best.SHA256 = sum
+	}
+	apkCache.byKey[key] = best
+	return best, true
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// handleUpdateApk 把本地安装包直接吐给客户端。
+// http.ServeFile 自带 Range，客户端的分片下载能原样用上。
+func (a *App) handleUpdateApk(w http.ResponseWriter, r *http.Request) {
+	want := strings.TrimSpace(r.URL.Query().Get("version"))
+	apk, ok := localAPK(want)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "apk_not_found", "本机没有对应版本的安装包")
+		return
+	}
+	if apk.SHA256 != "" {
+		w.Header().Set("X-Checksum-SHA256", apk.SHA256)
+	}
+	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	http.ServeFile(w, r, apk.Path)
 }
 
 // mirrorPrefixes 是 Release 资源的加速前缀。顺序即优先级，客户端仍会竞速择优。
@@ -193,12 +310,13 @@ func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
 		info.Image = "ghcr.io/" + env("GITHUB_REPO", "gy-music/gy-music") + "-server:" + version
 	}
 
-	m, err := fetchManifest(ctx)
+	m, warn, err := fetchManifest(ctx)
 	if err != nil {
 		info.Err = err.Error()
 		info.Latest = ""
 		return info
 	}
+	info.Warning = warn
 
 	info.Latest = m.Version
 	info.Channel = m.Channel
@@ -207,47 +325,123 @@ func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
 	info.Assets = m.Assets
 	info.HasUpdate = compareSemver(m.Version, current) > 0
 	info.Mandatory = m.MinVersion != "" && compareSemver(current, m.MinVersion) < 0
+
+	// 本地有安装包时，把它的真实大小与校验值补进去，并把地址指到本机。
+	// 局域网里从服务器拉 13MB 只要一两秒，比任何 GitHub 加速源都靠得住。
+	if apk, ok := localAPK(m.Version); ok {
+		for i := range info.Assets {
+			if info.Assets[i].Platform != "android" {
+				continue
+			}
+			info.Assets[i].Size = apk.Size
+			if apk.SHA256 != "" {
+				info.Assets[i].SHA256 = apk.SHA256
+			}
+			if info.Assets[i].URL == "" {
+				info.Assets[i].URL = "/api/v1/system/update/apk"
+			}
+			break
+		}
+	}
 	return info
 }
 
-func fetchManifest(ctx context.Context) (*UpdateManifest, error) {
+// fetchManifest 先尝试远端清单，失败就退回内置清单。
+//
+// 为什么一定要有内置清单：NAS 大多在国内家庭宽带后面，github.com 的
+// releases 重定向经常连不上。以前这里直接把 error 甩给客户端，用户看到的
+// 就是"检查失败"——明明新版本早就发了，却永远升不上去。
+// 服务端自己就知道"我是哪个版本、我带了什么更新说明"，这份信息不该依赖外网。
+func fetchManifest(ctx context.Context) (*UpdateManifest, string, error) {
 	updateCache.Lock()
 	defer updateCache.Unlock()
 
 	if time.Since(updateCache.at) < manifestTTL && (updateCache.data != nil || updateCache.err != nil) {
-		return updateCache.data, updateCache.err
+		return updateCache.data, updateCache.warn, updateCache.err
 	}
 
 	url := manifestURL()
 	if url == "" {
-		updateCache.at, updateCache.err = time.Now(), fmt.Errorf("未配置 GITHUB_REPO 或 UPDATE_MANIFEST_URL")
-		return nil, updateCache.err
+		// 连仓库都没配：直接用内置清单，照样能提示更新
+		m := builtinManifest()
+		updateCache.at, updateCache.data, updateCache.err = time.Now(), m, nil
+		updateCache.warn = "未配置 GITHUB_REPO，已按内置版本清单提示"
+		return m, updateCache.warn, nil
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
+	fail := func(err error) (*UpdateManifest, string, error) {
+		m := builtinManifest()
+		updateCache.at, updateCache.data, updateCache.err = time.Now(), m, nil
+		updateCache.warn = fmt.Sprintf("外网版本清单不可达（%v），已改用内置清单", err)
+		return m, updateCache.warn, nil
+	}
+
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
 	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		updateCache.at, updateCache.err = time.Now(), fmt.Errorf("拉取版本清单失败: %w", err)
-		return nil, updateCache.err
+		return fail(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		updateCache.at, updateCache.err = time.Now(), fmt.Errorf("版本清单返回 %d", resp.StatusCode)
-		return nil, updateCache.err
+		return fail(fmt.Errorf("返回 %d", resp.StatusCode))
 	}
 
 	var m UpdateManifest
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m); err != nil {
-		updateCache.at, updateCache.err = time.Now(), fmt.Errorf("版本清单格式错误: %w", err)
-		return nil, updateCache.err
+		return fail(fmt.Errorf("格式错误: %w", err))
+	}
+	if strings.TrimSpace(m.Version) == "" {
+		return fail(fmt.Errorf("清单缺少 version"))
 	}
 
 	updateCache.at, updateCache.data, updateCache.err = time.Now(), &m, nil
-	return &m, nil
+	updateCache.warn = ""
+	return &m, "", nil
+}
+
+// builtinManifest 用编译进二进制的版本号与更新说明凑出一份清单。
+//
+// 它永远不会失败，因此"检查更新"不会再因为外网问题整体失败。
+// 下载地址按 Release 的命名约定拼，客户端会拿去竞速（先试本机服务器）。
+func builtinManifest() *UpdateManifest {
+	c := loadChangelog()
+	ver := strings.TrimPrefix(strings.TrimSpace(c.Current), "v")
+	if ver == "" {
+		ver = strings.TrimPrefix(version, "v")
+	}
+	repo := strings.TrimSpace(os.Getenv("GITHUB_REPO"))
+	if repo == "" {
+		repo = "1240882294/gy-music"
+	}
+
+	m := &UpdateManifest{Version: ver, Channel: "stable"}
+	if len(c.History) > 0 {
+		top := c.History[0]
+		if strings.TrimPrefix(top.Version, "v") == ver {
+			m.ReleasedAt = top.Date
+			m.Notes = strings.Join(top.Notes, "\n")
+		}
+	}
+	base := fmt.Sprintf("https://github.com/%s/releases/download/v%s", repo, ver)
+	m.Assets = []UpdateAsset{
+		{
+			Platform: "android",
+			Arch:     "arm64-v8a",
+			Name:     fmt.Sprintf("gy-music-%s.apk", ver),
+			URL:      fmt.Sprintf("%s/gy-music-%s.apk", base, ver),
+		},
+	}
+	if apk, ok := localAPK(ver); ok {
+		m.Assets[0].Size = apk.Size
+		m.Assets[0].SHA256 = apk.SHA256
+		// 指向本机：客户端拿到后优先走局域网
+		m.Assets[0].URL = "/api/v1/system/update/apk"
+	}
+	return m
 }
 
 // handleUpdateApply 触发一次容器更新。
@@ -322,6 +516,21 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	platform := r.URL.Query().Get("platform")
 	arch := r.URL.Query().Get("arch")
 
+	// 本机有就绝不绕外网：NAS 在内网，客户端从服务器拉是几十 MB/s，
+	// 走 GitHub 加速源则可能只有几 KB/s，还经常断。
+	if platform == "android" {
+		if apk, ok := localAPK(strings.TrimPrefix(version, "v")); ok {
+			if arch == "" || arch == "arm64-v8a" {
+				if apk.SHA256 != "" {
+					w.Header().Set("X-Checksum-SHA256", apk.SHA256)
+				}
+				w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+				http.ServeFile(w, r, apk.Path)
+				return
+			}
+		}
+	}
+
 	info := a.buildUpdateInfo(r.Context(), "")
 	var hit *UpdateAsset
 	for i := range info.Assets {
@@ -332,6 +541,20 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if hit == nil {
 		writeErr(w, http.StatusNotFound, "asset_not_found", "没有匹配的安装包")
+		return
+	}
+
+	// 清单指向本机（说明本机有包）时，直接吐文件
+	if strings.HasPrefix(hit.URL, "/") {
+		if apk, ok := localAPK(apkVerRe.FindString(hit.Name)); ok {
+			if apk.SHA256 != "" {
+				w.Header().Set("X-Checksum-SHA256", apk.SHA256)
+			}
+			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+			http.ServeFile(w, r, apk.Path)
+			return
+		}
+		writeErr(w, http.StatusNotFound, "apk_not_found", "本机没有对应版本的安装包")
 		return
 	}
 

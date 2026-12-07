@@ -637,7 +637,9 @@ private fun Root(controller: MediaController?) {
             online = onlineSongs,
             note = searchNote,
             busyKeys = onlineBusy,
-            doneKeys = onlineDone,
+            doneKeys = onlineDone + onlineSongs.filter { it.owned }
+                .map { it.source + ":" + it.id }
+                .toSet(),
             onPlayOnline = { song -> play(song.toTrack(), listOf(song.toTrack())) },
             onDownloadOnline = { song ->
                 val k = song.source + ":" + song.id
@@ -647,7 +649,13 @@ private fun Root(controller: MediaController?) {
                         runCatching { api.onlineDownload(song) }
                             .onSuccess {
                                 onlineDone = onlineDone + k
-                                searchNote = "《" + song.title + "》已交给服务器下载，完成后自动进曲库"
+                                searchNote = "《" + song.title + "》已交给服务器下载，落盘后会自动入库，十几秒后再搜就有"
+                                // 服务端在下载器完成后会自动扫描；这里等一会儿把曲库拉新，
+                                // 用户回到列表就能看到这首，不必手动刷新。
+                                scope.launch {
+                                    delay(15_000)
+                                    runCatching { api.tracksAll() }.onSuccess { tracks = it }
+                                }
                             }
                             .onFailure { searchNote = "下载失败：" + it.message }
                         onlineBusy = onlineBusy - k
@@ -663,6 +671,7 @@ private fun Root(controller: MediaController?) {
         SettingsScreen(
             api = api,
             onBack = { showSettings = false },
+            onPlay = { t -> play(t, listOf(t)) },
             onLogout = {
                 Store.token = ""
                 showSettings = false
@@ -1419,35 +1428,48 @@ private fun OnlineSearchRow(
                 }
             }
         }
-        Box(
-            Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(
-                    if (done) Color(0xFF4ADE80).copy(alpha = 0.14f)
-                    else Color.White.copy(alpha = 0.06f),
-                )
-                .clickable(enabled = !busy && !done, onClick = onDownload),
-            contentAlignment = Alignment.Center,
-        ) {
-            when {
-                busy -> CircularProgressIndicator(
-                    Modifier.size(15.dp),
-                    color = GYPrimary,
-                    strokeWidth = 2.dp,
-                )
-                done -> Icon(
+        if (done) {
+            // 服务器里已有这首：不要再建一条重复下载任务
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF4ADE80).copy(alpha = 0.13f))
+                    .clickable(enabled = false, onClick = onDownload)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
                     Icons.Rounded.Check,
-                    contentDescription = "已加入下载",
+                    contentDescription = null,
                     tint = Color(0xFF4ADE80),
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(12.dp),
                 )
-                else -> Icon(
-                    Icons.Rounded.Download,
-                    contentDescription = "下载到服务器",
-                    tint = GYDim,
-                    modifier = Modifier.size(17.dp),
-                )
+                Spacer(Modifier.width(3.dp))
+                Text("已下载", color = Color(0xFF4ADE80), fontSize = 10.sp)
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .clickable(enabled = !busy, onClick = onDownload),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        Modifier.size(15.dp),
+                        color = GYPrimary,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Download,
+                        contentDescription = "下载到服务器",
+                        tint = GYDim,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
         }
     }
@@ -1752,7 +1774,7 @@ private fun NowPlayingScreen(
 
     LaunchedEffect(track.id) {
         loading = true
-        lines = runCatching { api.lyrics(track.id) }.getOrElse {
+        lines = runCatching { api.lyricsFor(track) }.getOrElse {
             Logs.add("lyrics", "加载失败：${it.message}")
             emptyList()
         }
@@ -1914,14 +1936,15 @@ private fun NowPlayingScreen(
                 lines.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            "这首歌还没有匹配到歌词",
+                            if (track.online) "这首歌暂时没有歌词" else "这首歌还没有匹配到歌词",
                             color = GYDim,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找",
+                            if (track.online) "音源没有返回歌词，换一首试试"
+                            else "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找",
                             color = Color(0xFF5A5A66),
                             fontSize = 11.sp,
                             lineHeight = 17.sp,

@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -188,22 +186,10 @@ func (a *App) handleTestPlugin(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- library
 
 func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
-	if a.scan.Running() {
+	if !a.startScan() {
 		writeErr(w, http.StatusConflict, "scan_running", "已有扫描任务在进行")
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		n, err := a.scan.Run(ctx)
-		if err != nil {
-			log.Printf("scan failed: %v", err)
-		} else {
-			log.Printf("scan done: %d tracks", n)
-		}
-		// 曲目变了，歌词索引也跟着失效，下次取词时重建
-		a.lyr.Reset()
-	}()
 	writeJSON(w, 202, map[string]any{"status": "started"})
 }
 

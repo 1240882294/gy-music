@@ -35,6 +35,10 @@ type OnlineSong struct {
 	Cover      string   `json:"cover,omitempty"`
 	Qualities  []string `json:"qualities,omitempty"`
 	Quality    string   `json:"quality,omitempty"`
+	// Owned 表示服务器曲库里已经有这首歌，客户端直接显示「已下载」
+	Owned bool `json:"owned,omitempty"`
+	// LocalID 是曲库里的 id，点已下载的歌直接播本地那份
+	LocalID int64 `json:"localId,omitempty"`
 }
 
 // defaultSource 取配置里第一个启用的音源，没配就用酷我（上游默认值）。
@@ -84,6 +88,8 @@ func (a *App) handleOnlineSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, total, note := parseOnlineSongs(raw, source)
+	// 顺手标出"服务器里已经有"的结果，客户端据此显示已下载
+	a.markOwned(r.Context(), items)
 	resp := map[string]any{"items": items, "total": total, "source": source}
 	if note != "" {
 		resp["note"] = note
@@ -287,6 +293,9 @@ func (a *App) handleOnlineDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 下游下载器是异步的：等它落盘后自动扫描一次，手机端才搜得到新歌
+	a.watchOnlineDownload(in.Title, in.Artist)
+
 	writeJSON(w, 202, map[string]any{
 		"accepted": true,
 		"quality":  in.Quality,

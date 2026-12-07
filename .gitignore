@@ -3,6 +3,8 @@ music/
 *.log
 .DS_Store
 dist/
+# 服务端镜像要带安装包，这个目录本身得进仓库（apk 仍然忽略）
+!services/server/dist/
 .claude/
 .gradle/
 build/
