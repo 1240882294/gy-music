@@ -360,6 +360,11 @@ private fun Root(controller: MediaController?) {
         resumePos = 0L
         playedMs = 0L
         Store.saveLast(t, 0L)
+        // 本地有文件的歌：索引里缺元数据就补一笔（老缓存文件没有名字）。
+        // 放 IO 线程，索引几十 KB，别卡住起播。
+        if (AudioStore.localFile(t) != null) {
+            scope.launch(Dispatchers.IO) { runCatching { AudioStore.rememberTrack(t) } }
+        }
         // 历史在起播时就上报，之后切歌、退出都不影响这条记录。
         // 本地歌走 /history/{id}；在线歌没有曲库 id，走 /history/online，
         // 「猜你想听」正是靠这张表知道用户在外面听了什么。
@@ -535,6 +540,11 @@ private fun Root(controller: MediaController?) {
                 .onSuccess {
                     rank = it
                     if (refresh) Store.rankRefreshedAt = System.currentTimeMillis()
+                    // 榜单曲目是「边听边存」的主要来源，顺手把缓存文件的
+                    // 名称补上，免得设置页里显示成一串负数 id
+                    scope.launch(Dispatchers.IO) {
+                        AudioStore.rememberKnown(it.items.map { s -> s.toTrack() })
+                    }
                 }
                 .onFailure {
                     // 离线时榜单已经用快照显示出来了，不再弹红条
@@ -613,6 +623,19 @@ private fun Root(controller: MediaController?) {
         runCatching { api.daily() }.onSuccess { daily = it }
         runCatching { api.history() }.onSuccess { history = it }
         loadGuess()
+
+        // 0.10.4 之前的边听边存只落音频文件、不写元数据索引，设置页里
+        // 只能拿文件名（也就是 id）当歌名。用刚加载到的这些曲目补一次，
+        // 剩下的交给 AudioStore 从音频标签里读。
+        withContext(Dispatchers.IO) {
+            runCatching {
+                AudioStore.rememberKnown(
+                    tracks + favorites + history + daily +
+                        guess?.items.orEmpty().map { it.toTrack() } +
+                        api.offlineKnownTracks(),
+                )
+            }
+        }
     }
 
     // 榜单跟着当前选中的榜走；服务端一周只回源一次，这里几乎不产生外部请求

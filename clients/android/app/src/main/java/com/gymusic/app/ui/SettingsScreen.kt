@@ -719,16 +719,18 @@ fun SettingsScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        song.track.title,
-                                        color = GYText,
+                                        song.track.title.ifBlank { "未知歌曲" },
+                                        color = if (song.track.title.isBlank()) Color.White.copy(alpha = 0.55f) else GYText,
                                         fontSize = 13.sp,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        listOf(
-                                            song.track.artist.ifBlank { "未知歌手" },
+                                        listOfNotNull(
+                                            song.track.artist.ifBlank {
+                                                if (song.track.title.isNotBlank()) "未知歌手" else null
+                                            },
                                             fmtSize(song.size),
                                             if (song.cached) "缓存" else "已下载",
                                         ).joinToString(" · "),

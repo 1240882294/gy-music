@@ -71,6 +71,20 @@ object OfflineCache {
     fun count(): Int = apiDir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
 
     /**
+     * 某个前缀下已有的快照名（去掉前缀与 .json）。
+     *
+     * 调用方用账号前缀筛出自己的那份：`names("admin__")` 返回 tracks、rank_kw:16…
+     * 清理缓存时要保留这里列出的所有内容。
+     */
+    fun names(prefix: String): List<String> {
+        if (!::apiDir.isInitialized) return emptyList()
+        return apiDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".json") }
+            ?.map { it.name.removePrefix(prefix).removeSuffix(".json") }
+            .orEmpty()
+    }
+
+    /**
      * 换账号时整体丢弃。
      *
      * 这不是「清理缓存」：A 的曲库/收藏快照留在盘上，B 登录后断网会看到 A 的数据。

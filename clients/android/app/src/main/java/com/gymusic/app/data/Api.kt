@@ -175,6 +175,33 @@ class Api {
     }
 
     /**
+     * 快照里出现过的全部曲目：曲库、每个榜单、收藏、历史、推荐、猜你想听。
+     *
+     * 用途是给本地缓存文件补元数据。0.10.4 之前的边听边存不写索引，
+     * 文件名又只有 id，光看磁盘根本还原不出歌名。这些快照里恰好都带着
+     * 标题和歌手，拿 id 对一遍就能补上，而且不用联网。
+     */
+    fun offlineKnownTracks(): List<Track> {
+        val out = ArrayList<Track>()
+        for (name in OfflineCache.names(ckey(""))) {
+            when {
+                name in setOf("tracks", "favorites", "history", "daily") ->
+                    trackSnapshot(name)?.let { out.addAll(it) }
+                name == "guess" ->
+                    cacheGet(name)?.let { runCatching { parseGuess(it) }.getOrNull() }
+                        ?.items?.forEach { out.add(it.toTrack()) }
+                name == "online_favs" ->
+                    cacheGet(name)?.let { runCatching { parseOnlineFavs(it) }.getOrNull() }
+                        ?.forEach { out.add(it.toTrack()) }
+                name.startsWith("rank_") ->
+                    cacheGet(name)?.let { runCatching { parseRank(it) }.getOrNull() }
+                        ?.items?.forEach { out.add(it.toTrack()) }
+            }
+        }
+        return out
+    }
+
+    /**
      * 服务端版本。设置页把它显示出来，用户一眼能判断"到底是 App 旧还是服务端旧"。
      * 在线歌词这类新接口只存在于新版服务端，缺了它只能显示一句没有歌词。
      */

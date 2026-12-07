@@ -1,6 +1,7 @@
 package com.gymusic.app.data
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import okhttp3.Request
@@ -158,6 +159,17 @@ object AudioStore {
         }
     }
 
+    private fun metaJson(t: Track) = JSONObject()
+        .put("title", t.title)
+        .put("artist", t.artist)
+        .put("album", t.album)
+        .put("format", t.format)
+        .put("durationMs", t.durationMs)
+        .put("onlineSource", t.onlineSource)
+        .put("onlineId", t.onlineId)
+        .put("onlineQuality", t.onlineQuality)
+        .put("coverUrl", t.coverUrl)
+
     /**
      * 下载/缓存成功时记一笔，之后本地歌曲列表才有名字可显示。
      * 在线歌额外记住来源：缓存被清掉之后还得能回线上接着放。
@@ -165,30 +177,138 @@ object AudioStore {
     private fun rememberMeta(t: Track) {
         synchronized(this) {
             val m = readIndex()
-            m[t.id.toString()] = JSONObject()
-                .put("title", t.title)
-                .put("artist", t.artist)
-                .put("album", t.album)
-                .put("format", t.format)
-                .put("durationMs", t.durationMs)
-                .put("onlineSource", t.onlineSource)
-                .put("onlineId", t.onlineId)
-                .put("onlineQuality", t.onlineQuality)
-                .put("coverUrl", t.coverUrl)
+            m[t.id.toString()] = metaJson(t)
             writeIndex(m)
         }
     }
 
-    private fun trackOf(f: File, idx: Map<String, JSONObject>): Track? {
+    /**
+     * 索引里还没有这首歌时才补写。
+     *
+     * 播放时顺手调一次：用户点开一首老缓存，即使索引丢了，下次进设置页
+     * 也能看到歌名，不用等磁盘扫描去读标签。
+     */
+    fun rememberTrack(t: Track) {
+        if (t.title.isBlank()) return
+        synchronized(this) {
+            val m = readIndex()
+            val old = m[t.id.toString()]
+            if (!old?.optString("title").isNullOrBlank()) return
+            m[t.id.toString()] = metaJson(t)
+            writeIndex(m)
+        }
+    }
+
+    /**
+     * 用内存里已知的曲目把本地文件的元数据补齐。
+     *
+     * 只认磁盘上真的有文件的 id，不会把整个曲库塞进索引——那样索引会从
+     * 几十 KB 涨到几百 KB，而绝大多数条目在本地根本没有音频。
+     */
+    fun rememberKnown(list: List<Track>) {
+        if (list.isEmpty()) return
+        val byId = HashMap<Long, Track>(list.size)
+        list.forEach { if (it.title.isNotBlank()) byId[it.id] = it }
+        if (byId.isEmpty()) return
+
+        val onDisk = mutableSetOf<Long>()
+        for (dir in listOf(downloadsDir, cacheDir)) {
+            dir.listFiles()?.forEach { f ->
+                if (!isAudio(f)) return@forEach
+                f.name.substringBefore('.').toLongOrNull()?.let { onDisk.add(it) }
+            }
+        }
+        if (onDisk.isEmpty()) return
+
+        synchronized(this) {
+            val m = readIndex()
+            var changed = false
+            onDisk.forEach { id ->
+                if (!m[id.toString()]?.optString("title").isNullOrBlank()) return@forEach
+                val t = byId[id] ?: return@forEach
+                m[id.toString()] = metaJson(t)
+                changed = true
+            }
+            if (changed) writeIndex(m)
+        }
+    }
+
+    // ---------------------------------------------------------------- 读音频标签
+
+    private data class Tags(val title: String, val artist: String, val album: String, val durationMs: Int)
+
+    /**
+     * 从音频文件本身读标题/歌手。
+     *
+     * 0.10.4 之前的边听边存只落文件、不写索引，列表里只能拿文件名（也就是 id）
+     * 当歌名。这些文件多半带 ID3 / FLAC 标签，直接读出来就能还原成正常歌名，
+     * 不需要联网、也不需要用户重听一遍。
+     */
+    private fun readTags(f: File): Tags? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(f.absolutePath)
+            fun m(k: Int) = mmr.extractMetadata(k)?.trim().orEmpty()
+            var title = m(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            var artist = m(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val album = m(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.toInt() ?: 0
+            // 有些源把「歌名 - 歌手」整串塞在标题里，歌手字段是空的
+            if (artist.isBlank() && title.contains(" - ")) {
+                val cut = title.lastIndexOf(" - ")
+                artist = title.substring(cut + 3).trim()
+                title = title.substring(0, cut).trim()
+            }
+            if (title.isBlank() && artist.isBlank()) null else Tags(title, artist, album, dur)
+        } catch (e: Throwable) {
+            // 裸流、损坏文件、被截断的无损都可能读不出来，静默放过
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * @param fixed 本次靠读标签补出来的条目，由调用方统一落盘
+     */
+    private fun trackOf(f: File, idx: Map<String, JSONObject>, fixed: MutableMap<String, JSONObject>): Track? {
         val id = f.name.substringBefore('.').toLongOrNull() ?: return null
-        val meta = idx[id.toString()]
+        val key = id.toString()
+        val meta = idx[key] ?: fixed[key]
+        var title = meta?.optString("title")?.trim().orEmpty()
+        var artist = meta?.optString("artist")?.trim().orEmpty()
+        var album = meta?.optString("album")?.trim().orEmpty()
+        var duration = meta?.optInt("durationMs") ?: 0
+
+        // 老版本留下的文件没有索引，title 会退化成文件名（id）
+        val missing = title.isBlank() || title == key
+        // 读过一次标签就记个标记：读不出来的文件下次不必再解析一遍
+        val tried = meta?.optBoolean("tagsTried") == true
+        if (missing && !tried) {
+            val tag = readTags(f)
+            if (tag != null) {
+                if (title.isBlank() || title == key) title = tag.title
+                if (artist.isBlank()) artist = tag.artist
+                if (album.isBlank()) album = tag.album
+                if (duration <= 0) duration = tag.durationMs
+            }
+            val o = (meta ?: JSONObject()).put("tagsTried", true)
+            if (title.isNotBlank() && title != key) {
+                o.put("title", title).put("artist", artist).put("album", album).put("durationMs", duration)
+            }
+            fixed[key] = o
+        }
+        // 实在读不出来就给空串，交给界面显示「未知歌曲」，绝不把 id 当歌名
+        if (title == key) title = ""
+
         return Track(
             id = id,
-            title = meta?.optString("title")?.ifBlank { null } ?: f.name.substringBefore('.'),
-            artist = meta?.optString("artist").orEmpty(),
-            album = meta?.optString("album").orEmpty(),
+            title = title,
+            artist = artist,
+            album = album,
             format = meta?.optString("format").orEmpty(),
-            durationMs = meta?.optInt("durationMs") ?: 0,
+            durationMs = duration,
             hasCover = true,
             onlineSource = meta?.optString("onlineSource").orEmpty(),
             onlineId = meta?.optString("onlineId").orEmpty(),
@@ -207,6 +327,8 @@ object AudioStore {
         val idx = readIndex()
         val out = mutableListOf<LocalSong>()
         val seen = mutableSetOf<Long>()
+        // 这次靠读标签补出来的元数据，扫完统一写一次盘
+        val fixed = mutableMapOf<String, JSONObject>()
 
         fun scan(dir: File, cached: Boolean) {
             dir.listFiles()?.forEach { f ->
@@ -216,14 +338,23 @@ object AudioStore {
                     f.delete()
                     return@forEach
                 }
-                val t = trackOf(f, idx) ?: return@forEach
+                val t = trackOf(f, idx, fixed) ?: return@forEach
                 if (!seen.add(t.id)) return@forEach
                 out.add(LocalSong(t, f, f.length(), cached))
             }
         }
         scan(downloadsDir, false)
         scan(cacheDir, true)
-        return out.sortedBy { it.track.title }
+
+        if (fixed.isNotEmpty()) {
+            // 合并后一次写回，别在扫描循环里反复读写索引
+            writeIndex(idx + fixed)
+            Logs.add("cache", "补全 ${fixed.size} 首缓存歌曲的名称")
+        }
+        // 没有歌名的排在最后，避免一串「未知歌曲」顶在列表最上面
+        return out.sortedWith(
+            compareBy<LocalSong>({ if (it.track.title.isBlank()) 1 else 0 }, { it.track.title }),
+        )
     }
 
     fun deleteFile(f: File): Boolean = f.delete()
