@@ -122,6 +122,30 @@ class Api {
         list
     }
 
+    /**
+     * 曲库全量。
+     *
+     * 服务端单页最多 500 条，默认 100。之前客户端只发一次请求又不带 offset，
+     * 于是 380 首的库永远只显示前 100 首——不是扫描少了，是没翻页。
+     * 这里按 200 一页翻到底，并用 total 兜底，避免页数算错漏歌。
+     */
+    suspend fun tracksAll(pageSize: Int = 200): List<Track> = withContext(Dispatchers.IO) {
+        val out = ArrayList<Track>()
+        var offset = 0
+        var total = -1
+        while (true) {
+            val text = request("/api/v1/library/tracks?limit=$pageSize&offset=$offset")
+            val o = JSONObject(text)
+            val batch = parseTracks(text)
+            out.addAll(batch)
+            total = o.optInt("total", out.size)
+            offset += batch.size
+            if (batch.isEmpty() || batch.size < pageSize || out.size >= total) break
+        }
+        Logs.add("library", "曲库全量 ${out.size} 首（服务端 $total）")
+        out
+    }
+
     /** 服务端所有列表接口的曲目结构一致，解析逻辑只写一份。 */
     private fun parseTracks(text: String): List<Track> {
         val arr = JSONObject(text).optJSONArray("items") ?: return emptyList()
@@ -357,6 +381,49 @@ class Api {
                 )
             }
         }
+    }
+
+    /**
+     * 删一首歌。
+     *
+     * deleteFile=true 表示连服务器上的音频文件一起删，仅管理员可用；
+     * 服务端会再校验一次角色，客户端传了也没用。
+     */
+    suspend fun deleteTrack(id: Long, deleteFile: Boolean): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val q = if (deleteFile) "?file=1" else ""
+            val text = request("/api/v1/library/tracks/$id$q", "DELETE")
+            val o = JSONObject(text)
+            Logs.add("library", "删除曲目 #$id 删文件=$deleteFile")
+            (o.optBoolean("fileDeleted", false)) to o.optString("fileError", "")
+        }
+
+    /** 服务器磁盘上各挂载目录的真实曲目数，用来对照"为什么库里少了"。 */
+    suspend fun libraryDisk(force: Boolean = false): DiskReport = withContext(Dispatchers.IO) {
+        val q = if (force) "?force=1" else ""
+        val o = JSONObject(request("/api/v1/library/disk$q"))
+        val roots = mutableListOf<DiskRoot>()
+        o.optJSONArray("roots")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val r = arr.getJSONObject(i)
+                roots.add(
+                    DiskRoot(
+                        path = r.optString("path"),
+                        files = r.optInt("files"),
+                        bytes = r.optLong("bytes"),
+                        inDb = r.optInt("inDb"),
+                    ),
+                )
+            }
+        }
+        DiskReport(
+            root = o.optString("root"),
+            files = o.optInt("files"),
+            bytes = o.optLong("bytes"),
+            inDb = o.optInt("inDb"),
+            missing = o.optInt("missing"),
+            roots = roots,
+        )
     }
 
     /** 让服务端重扫一次曲库（下载完的歌要扫过才进本地列表）。 */

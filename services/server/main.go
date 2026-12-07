@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.4"
+	version   = "0.9.5"
 	buildTime = "dev"
 )
 
@@ -320,6 +320,9 @@ func (a *App) routes() *Router {
 
 	// 搜索 / 歌手 / 专辑 / 聆听报告
 	r.Handle("GET", "/api/v1/library/search", true, a.handleLibrarySearch)
+	// 曲库管理：磁盘文件统计、删歌（删服务器文件仅管理员）
+	r.Handle("GET", "/api/v1/library/disk", true, a.handleLibraryDisk)
+	r.Handle("DELETE", "/api/v1/library/tracks/{id}", true, a.handleDeleteTrack)
 	r.Handle("GET", "/api/v1/library/albums", true, a.handleAlbums)
 	r.Handle("GET", "/api/v1/library/albums/tracks", true, a.handleAlbumTracks)
 	r.Handle("GET", "/api/v1/library/artists", true, a.handleArtists)

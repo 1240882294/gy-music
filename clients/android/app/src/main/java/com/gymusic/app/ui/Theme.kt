@@ -60,11 +60,13 @@ fun GYTheme(content: @Composable () -> Unit) {
  */
 @Composable
 fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? = null, radius: Int = 0) {
-    val a = (hueSeed * 37 % 360).toFloat()
+    // 必须 floorMod：hueSeed 可能是负数（在线音源的 id 是字符串哈希），
+    // 负数进 Color.hsl 会直接抛 IllegalArgumentException，一渲染就闪退。
+    val a = Math.floorMod(hueSeed * 37, 360).toFloat()
     val brush = Brush.linearGradient(
         listOf(
             Color.hsl(a, 0.55f, 0.34f),
-            Color.hsl((a + 52) % 360, 0.6f, 0.2f),
+            Color.hsl((a + 52f) % 360f, 0.6f, 0.2f),
         ),
     )
     Box(

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,11 +42,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gymusic.app.data.Api
+import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.ChangelogEntry
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.update.Updater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 从系统读版本名，避免 BuildConfig（AGP 8 默认不生成）与手动常量对不上。 */
@@ -88,12 +92,28 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
     var openVersion by remember { mutableStateOf(version) }
     var cacheBytes by remember { mutableStateOf(0L) }
 
+    // 音频缓存与本地下载：各自独立计量，清理只碰缓存
+    var autoCache by remember { mutableStateOf(Store.cacheAuto) }
+    var limitMb by remember { mutableStateOf(Store.cacheLimitMb) }
+    var audioCacheBytes by remember { mutableStateOf(0L) }
+    var dlBytes by remember { mutableStateOf(0L) }
+    var dlCount by remember { mutableStateOf(0) }
+    var storeTick by remember { mutableStateOf(0) }
+
     suspend fun refresh() {
         checking = true
         info = runCatching { api.checkUpdate(version) }
             .onFailure { msg = "检查失败：${it.message}" }
             .getOrNull()
         checking = false
+    }
+
+    LaunchedEffect(storeTick) {
+        withContext(Dispatchers.IO) {
+            audioCacheBytes = AudioStore.cacheBytes()
+            dlBytes = AudioStore.downloadBytes()
+            dlCount = AudioStore.downloadCount()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -338,6 +358,100 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                 }
             }
 
+            // ---------------- 缓存与下载 ----------------
+            item { SectionTitle("缓存与下载") }
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GYCard),
+                ) {
+                    // 边听边存
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("边听边存", color = GYText, fontSize = 13.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "播放时顺手把整首存下来，下次秒开、断网也能听",
+                                color = Color.White.copy(alpha = 0.32f),
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                        Switch(
+                            checked = autoCache,
+                            onCheckedChange = {
+                                autoCache = it
+                                Store.cacheAuto = it
+                            },
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    SettingRow("已缓存音频", AudioStore.fmtSize(audioCacheBytes))
+                    SettingRow("已下载到本地", "$dlCount 首 · ${AudioStore.fmtSize(dlBytes)}")
+
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("缓存上限", color = GYText, fontSize = 13.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "超过上限会先删最久没听过的缓存；手动下载的歌不受影响",
+                            color = Color.White.copy(alpha = 0.32f),
+                            fontSize = 10.5.sp,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0 to "关闭", 512 to "512M", 1024 to "1G", 2048 to "2G", 4096 to "4G", 8192 to "8G")
+                                .forEach { (mb, label) ->
+                                    val on = limitMb == mb
+                                    Text(
+                                        label,
+                                        color = if (on) Color.White else GYDim,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                                            .clickable {
+                                                limitMb = mb
+                                                Store.cacheLimitMb = mb
+                                                // 调小上限立即生效，不用等下一次写入
+                                                scope.launch(Dispatchers.IO) {
+                                                    AudioStore.trimCache()
+                                                    storeTick += 1
+                                                }
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    )
+                                }
+                        }
+                    }
+
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch(Dispatchers.IO) {
+                                    AudioStore.clearCache()
+                                    storeTick += 1
+                                }
+                                msg = "音频缓存已清空"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("清空音频缓存", color = GYText, fontSize = 13.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(AudioStore.fmtSize(audioCacheBytes), color = GYDim, fontSize = 11.5.sp)
+                    }
+                }
+            }
+
             item { SectionTitle("存储") }
             item {
                 Column(
@@ -358,7 +472,7 @@ fun SettingsScreen(api: Api, onBack: () -> Unit, onLogout: () -> Unit) {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("清理缓存", color = GYText, fontSize = 13.sp)
+                        Text("清理更新包", color = GYText, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         Text("›", color = GYDim, fontSize = 16.sp)
                     }

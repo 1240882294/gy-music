@@ -97,6 +97,8 @@ const GY = (() => {
     });
     store.set(KEY.token, r.token);
     store.set(KEY.user, r.user);
+    // 角色决定界面上能不能看到「删服务器」这类高危操作
+    store.set('gy.role', r.role || 'user');
     if (password) store.set('gy.pw', btoa(password));
     return r;
   }
@@ -247,6 +249,7 @@ const GY = (() => {
     setBase: (b) => { base = b; store.set(KEY.server, b); },
     getBase: () => base || store.get(KEY.server),
     setCandidates: (list) => store.set(KEY.candidates, JSON.stringify(list)),
+    isAdmin: () => (store.get('gy.role') || 'user') === 'admin',
     request, login, relogin,
     raceSources, downloadChunked, checkUpdate, downloadUpdate, sha256Hex,
   };

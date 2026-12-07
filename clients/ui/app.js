@@ -336,6 +336,7 @@ function resultRow(t, i) {
     <span class="c">${t.dur || ''}</span>
     ${favBtn(t.id)}
     <button class="row-add" data-addtrack="${t.id}" title="加入歌单">＋</button>
+    ${GY.isAdmin() ? `<button class="row-del" data-deltrack="${t.id}" data-title="${esc(t.title)}" title="删除（含服务器文件）">✕</button>` : ''}
   </div>`;
 }
 
@@ -989,6 +990,24 @@ document.addEventListener('click', (e) => {
   if (tab) {
     mineTab = tab.dataset.mine;
     renderMine();
+    return;
+  }
+  // 删除必须先判断：按钮在 .rank-row 里面，先走 data-play 就直接开始播放了
+  const del = e.target.closest('[data-deltrack]');
+  if (del) {
+    e.stopPropagation();
+    const id = del.dataset.deltrack;
+    const title = del.dataset.title || '这首歌';
+    if (!confirm(`删除《${title}》？\n\n服务器上的音频文件会一起删除，所有设备都听不到了。`)) return;
+    GY.request(`/api/v1/library/tracks/${id}?file=1`, { method: 'DELETE' })
+      .then(() => {
+        setTracks(TRACKS.filter((t) => String(t.id) !== String(id)));
+        Search.items = (Search.items || []).filter((t) => String(t.id) !== String(id));
+        const q = ($('#search-input') || {}).value || '';
+        if (q.trim()) Search.run(q);
+        updateConnLabel(`已连接 · ${TRACKS.length} 首`);
+      })
+      .catch((err) => alert('删除失败：' + err.message));
     return;
   }
   const play = e.target.closest('[data-play]');
@@ -1836,8 +1855,18 @@ async function bootstrap() {
   if (!GY.store.get(GY.KEY.token)) { updateConnLabel('未登录'); return; }
 
   try {
-    const r = await GY.request('/api/v1/library/tracks?limit=200');
-    const items = (r.items || []).map((t) => ({ ...t, id: t.id ?? t.ID }));
+    // 服务端单页最多 500 条，默认 100。老代码只请求一次 200 条，
+    // 曲库超过 200 首时后面的永远看不到，这里翻页拉全。
+    const items = [];
+    let offset = 0;
+    for (;;) {
+      const r = await GY.request(`/api/v1/library/tracks?limit=300&offset=${offset}`);
+      const batch = (r.items || []).map((t) => ({ ...t, id: t.id ?? t.ID }));
+      items.push(...batch);
+      const total = r.total ?? items.length;
+      offset += batch.length;
+      if (!batch.length || batch.length < 300 || items.length >= total) break;
+    }
     setTracks(items);
     await loadLibrary();
     Stats.load();

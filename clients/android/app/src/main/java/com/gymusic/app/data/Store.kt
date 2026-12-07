@@ -39,6 +39,19 @@ object Store {
         get() = sp.getLong("lastCheckAt", 0L)
         set(v) = sp.edit().putLong("lastCheckAt", v).apply()
 
+    // ---------------------------------------------------------------- 缓存策略
+    // 缓存上限，单位 MB。0 = 不缓存，对存储紧张的手机友好。
+    // 默认 2048（2GB），足够存三四十首无损，又不至于把手机塞满。
+
+    var cacheLimitMb: Int
+        get() = sp.getInt("cacheLimitMb", 2048)
+        set(v) = sp.edit().putInt("cacheLimitMb", v).apply()
+
+    /** 边听边存：播放时顺手把整首拉下来，下次秒开、断网可听。 */
+    var cacheAuto: Boolean
+        get() = sp.getBoolean("cacheAuto", true)
+        set(v) = sp.edit().putBoolean("cacheAuto", v).apply()
+
     // ---------------------------------------------------------------- 搜索历史
     // 用 \u0001 分隔：关键词里基本不会出现这个字符，比 JSON 省事。
 

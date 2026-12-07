@@ -853,6 +853,13 @@ body {
 }
 .row-add:hover { color: #c4b5fd; background: rgba(167, 139, 250, .14); }
 
+/* 删除只在管理员可见（模板里按角色渲染），红色提示这是破坏性操作 */
+.row-del {
+  border: 0; background: transparent; color: rgba(242, 101, 122, .55); cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 5px 8px; border-radius: 8px; flex: 0 0 auto;
+}
+.row-del:hover { color: #f2657a; background: rgba(242, 101, 122, .14); }
+
 /* ---------------- 歌单 ---------------- */
 .pl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 4px; }
 .pl-card {

@@ -139,7 +139,7 @@ const App = {
       const r = await this.api('/api/v1/library/tracks?limit=100&q=' + encodeURIComponent(q));
       const rows = document.getElementById('track-rows');
       if (!r.items.length) {
-        rows.innerHTML = '<tr><td colspan="6" class="muted center">暂无曲目，点击"扫描"</td></tr>';
+        rows.innerHTML = '<tr><td colspan="7" class="muted center">暂无曲目，点击"扫描"</td></tr>';
         return;
       }
       const size = (b) => (b / 1048576).toFixed(1) + ' MB';
@@ -151,9 +151,25 @@ const App = {
           <td class="muted">${esc(t.album || '—')}</td>
           <td><span class="badge off">${esc(t.format)}</span></td>
           <td class="muted">${size(t.sizeBytes)}</td>
+          <td><button class="btn text" style="color:#f2657a" onclick="App.delTrack(${t.id}, '${esc(t.title).replace(/'/g, "")}')">删除</button></td>
         </tr>`).join('');
     } catch (err) {
       this.toast(err.message, 'fail');
+    }
+  },
+
+  /**
+   * 删除一首歌：数据库记录 + 磁盘文件一起删。
+   * 后台是管理员入口，不做二次角色判断；服务端仍会校验。
+   */
+  async delTrack(id, title) {
+    if (!confirm(`删除《${title || '这首歌'}》？\n\n服务器上的音频文件会一起删除，所有设备都听不到了。`)) return;
+    try {
+      const r = await this.api('/api/v1/library/tracks/' + id + '?file=1', { method: 'DELETE' });
+      this.toast(r && r.fileDeleted ? '已删除，含磁盘文件' : '记录已删，文件未删（可能已不存在）', 'ok');
+      this.loadTracks();
+    } catch (err) {
+      this.toast('删除失败：' + err.message, 'fail');
     }
   },
 

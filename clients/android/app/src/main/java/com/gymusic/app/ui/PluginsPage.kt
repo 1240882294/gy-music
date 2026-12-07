@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gymusic.app.data.Api
+import com.gymusic.app.data.DiskReport
 import com.gymusic.app.data.DownloadTask
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.PluginInfo
@@ -82,6 +83,9 @@ fun PluginsPage(
     var testing by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var lyricMsg by remember { mutableStateOf("") }
+    // 服务器磁盘统计：挂载进来多少首、入库多少首
+    var disk by remember { mutableStateOf<DiskReport?>(null) }
+    var diskBusy by remember { mutableStateOf(false) }
     var lyricBusy by remember { mutableStateOf(false) }
 
     // 在线搜歌
@@ -133,6 +137,7 @@ fun PluginsPage(
     LaunchedEffect(Unit) {
         reload()
         runCatching { api.lyricIndex() }.onSuccess { lyricMsg = it }
+        runCatching { api.libraryDisk() }.onSuccess { disk = it }
     }
 
     // 在插件页期间每 6 秒看一次下载进度；离开页面协程就取消，不会长期空转
@@ -297,6 +302,97 @@ fun PluginsPage(
         }
 
         // ---------------- 在线搜歌 / 试听 / 下载 ----------------
+        // ---------------- 服务器曲库 ----------------
+        SectionTitle("服务器曲库", disk?.let { "磁盘 ${it.files} 首" } ?: "读取中")
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(GYCard)
+                .padding(16.dp),
+        ) {
+            val d = disk
+            if (d == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = GYPrimary, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    DimText("正在统计挂载目录…", 12)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("磁盘 ${d.files} 首", color = GYText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(3.dp))
+                        DimText("已入库 ${d.inDb} 首 · ${AudioStoreFmt(d.bytes)}", 11)
+                    }
+                    if (d.missing > 0) {
+                        Text(
+                            "差 ${d.missing} 首",
+                            color = Color(0xFFF0A35E),
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFFF0A35E).copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                if (d.missing > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "磁盘上有但没入库的，多半是扫描失败或格式不支持。点「重新扫描」再试。",
+                        color = Color.White.copy(alpha = 0.35f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                if (d.roots.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    d.roots.forEach { r ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (r.path == ".") "根目录" else r.path,
+                                color = GYText.copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Text("${r.files} 首", color = GYDim, fontSize = 11.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (r.inDb == r.files) "已全部入库" else "入库 ${r.inDb}",
+                                color = if (r.inDb == r.files) Color(0xFF4ADE80).copy(alpha = 0.8f) else Color(0xFFF0A35E),
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "重新统计",
+                color = if (diskBusy) GYDim else GYPrimary,
+                fontSize = 12.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = !diskBusy) {
+                        scope.launch {
+                            diskBusy = true
+                            runCatching { api.libraryDisk(force = true) }
+                                .onSuccess { disk = it }
+                                .onFailure { searchMsg = "统计失败：" + it.message }
+                            diskBusy = false
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
+
         SectionTitle("在线音乐", "搜到就能听，也能下")
 
         Column(
@@ -657,4 +753,12 @@ private fun KeyVal(label: String, value: String) {
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/** 字节数转人话，插件页只用来显示磁盘占用。 */
+private fun AudioStoreFmt(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> "%.0f MB".format(bytes / 1024.0 / 1024)
+    bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
 }

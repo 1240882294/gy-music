@@ -151,3 +151,21 @@ data class DownloadTask(
     val message: String,
     val file: String,
 )
+
+/** 服务器磁盘上某个挂载目录的曲目统计。 */
+data class DiskRoot(
+    val path: String,
+    val files: Int,
+    val bytes: Long,
+    val inDb: Int,
+)
+
+/** 整个音乐目录的统计：磁盘上有多少、库里多少、差多少。 */
+data class DiskReport(
+    val root: String,
+    val files: Int,
+    val bytes: Long,
+    val inDb: Int,
+    val missing: Int,
+    val roots: List<DiskRoot>,
+)

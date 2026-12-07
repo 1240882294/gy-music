@@ -396,7 +396,8 @@ fun EmptyHint(text: String) {
 
 /** 按曲目 id 生成稳定的渐变：同一首歌每次进来颜色一致，不会闪。 */
 internal fun gradientOf(seed: Long): Brush {
-    val a = ((seed * 37) % 360).toFloat()
+    // floorMod 兜住负 id（在线歌的 id 是负数），否则 Color.hsl 会抛异常
+    val a = Math.floorMod(seed * 37, 360L).toFloat()
     val b = ((a + 46f) % 360f)
     return Brush.linearGradient(
         listOf(

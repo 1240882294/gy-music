@@ -6,7 +6,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +46,9 @@ import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -94,8 +100,10 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
+import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
+import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.Playlist
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
@@ -124,6 +132,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.BarChart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -193,6 +202,12 @@ private fun Root(controller: MediaController?) {
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchHist by remember { mutableStateOf(Store.searchHistory()) }
+    // 本地没有才去网络找。这里存网络结果与提示语，两者互斥展示。
+    var onlineSongs by remember { mutableStateOf<List<OnlineSong>>(emptyList()) }
+    var searchNote by remember { mutableStateOf("") }
+    // 在线结果的下载状态：key = "source:id"
+    var onlineBusy by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var onlineDone by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // 睡眠定时：sleepUntil 是到点时间戳，sleepTrack 表示「播完当前这首」
     var sleepUntil by remember { mutableStateOf(0L) }
@@ -206,6 +221,12 @@ private fun Root(controller: MediaController?) {
 
     // 断点续播：resumePos 是上次落盘的位置，playedMs 用来判断"是不是真的播完了"
     var resumePos by remember { mutableStateOf(0L) }
+    // 缓存/下载状态变更时自增，让"已下载""已缓存"这些小标记重新算一遍
+    var cacheTick by remember { mutableStateOf(0) }
+    // 长按删除：待确认的曲目
+    var pendingDelete by remember { mutableStateOf<Track?>(null) }
+    // 正在往手机本地下载的曲目 id
+    var downloading by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var playedMs by remember { mutableStateOf(0L) }
 
     // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
@@ -238,6 +259,22 @@ private fun Root(controller: MediaController?) {
         onDispose { controller?.removeListener(listener) }
     }
 
+    /**
+     * 播放地址的取法，三级优先：
+     *   1. 手动下载的文件（downloads）—— 断网也能听
+     *   2. 边听边存的缓存（cache）—— 秒开，不走网络
+     *   3. 服务器流
+     * 在线歌不参与这套，它本来就只有服务端代理流一条路。
+     */
+    fun playUrl(t: Track): String {
+        if (t.online) return api.streamUrl(t)
+        AudioStore.localFile(t)?.let { f ->
+            AudioStore.touch(t)
+            return android.net.Uri.fromFile(f).toString()
+        }
+        return api.streamUrl(t)
+    }
+
     fun play(t: Track, list: List<Track>? = null) {
         current = t
         when {
@@ -248,7 +285,7 @@ private fun Root(controller: MediaController?) {
             queue.none { it.id == t.id } -> queue = tracks
         }
         controller?.apply {
-            setMediaItem(MediaItem.fromUri(api.streamUrl(t)))
+            setMediaItem(MediaItem.fromUri(playUrl(t)))
             prepare()
             play()
         }
@@ -259,6 +296,15 @@ private fun Root(controller: MediaController?) {
         // 历史在起播时就上报，之后切歌、退出都不影响这条记录。
         // 在线歌没有本地 id，上报会 404，直接跳过。
         if (!t.online) scope.launch { runCatching { api.reportPlay(t.id) } }
+
+        // 边听边存：边播边把整首拉进缓存目录，下次点同一首直接本地起播。
+        // 单独开 IO 协程，慢网也不会卡住播放。
+        if (!t.online && Store.cacheAuto) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { AudioStore.cache(api.streamUrl(t.id), t) }
+                cacheTick += 1
+            }
+        }
     }
 
     /** 每日推荐换一批：salt 递增，服务端按不同盐重排。 */
@@ -350,7 +396,7 @@ private fun Root(controller: MediaController?) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
         error = ""
-        runCatching { api.tracks() }
+        runCatching { api.tracksAll() }
             .onSuccess { tracks = it }
             .onFailure { error = it.message ?: "加载失败" }
         runCatching { api.favoriteIds() }.onSuccess { favIds = it }
@@ -381,7 +427,7 @@ private fun Root(controller: MediaController?) {
         queue = listOf(t)
         // 播放服务还活着（从后台切回来）：不要重新 prepare，保留现有进度
         if (c.mediaItemCount > 0) return@LaunchedEffect
-        c.setMediaItem(MediaItem.fromUri(api.streamUrl(t)), pos)
+        c.setMediaItem(MediaItem.fromUri(playUrl(t)), pos)
         c.prepare()
         c.pause()
         playing = false
@@ -436,7 +482,7 @@ private fun Root(controller: MediaController?) {
             val start = Store.loadLast()
                 ?.takeIf { it.first.id == t.id }
                 ?.second ?: resumePos
-            c.setMediaItem(MediaItem.fromUri(api.streamUrl(t)), start)
+            c.setMediaItem(MediaItem.fromUri(playUrl(t)), start)
             c.prepare()
             c.play()
             playing = true
@@ -474,16 +520,39 @@ private fun Root(controller: MediaController?) {
         val q = query.trim()
         if (q.isBlank()) {
             searchResults = emptyList()
+            onlineSongs = emptyList()
+            searchNote = ""
             return@LaunchedEffect
         }
         delay(300)
         searching = true
-        runCatching { api.search(q) }
-            .onSuccess { searchResults = it }
+
+        // 第一步：本地曲库。命中就直接用，不打扰网络音源。
+        val local = runCatching { api.search(q) }
             .onFailure {
                 error = "搜索失败：${it.message}"
                 Logs.add("search", "$q ${it.message}")
             }
+            .getOrDefault(emptyList())
+        searchResults = local
+        onlineSongs = emptyList()
+        searchNote = ""
+
+        // 第二步：本地一首都没有，才联动 SQMusic。
+        // 有了还去搜网络，结果会混着两个来源，用户分不清哪首是自己的。
+        if (local.isEmpty()) {
+            runCatching { api.onlineSearch(q, "") }
+                .onSuccess { (list, note) ->
+                    onlineSongs = list
+                    searchNote = note.ifBlank {
+                        if (list.isEmpty()) "本地曲库和网络音源都没有找到「$q」" else ""
+                    }
+                }
+                .onFailure {
+                    searchNote = "本地没有，网络音源也没连上：${it.message}"
+                    Logs.add("search", "在线兜底失败：${it.message}")
+                }
+        }
         searching = false
     }
 
@@ -565,6 +634,26 @@ private fun Root(controller: MediaController?) {
             onFav = { toggleFav(it) },
             onPlay = { t -> play(t, searchResults) },
             onBack = { showSearch = false },
+            online = onlineSongs,
+            note = searchNote,
+            busyKeys = onlineBusy,
+            doneKeys = onlineDone,
+            onPlayOnline = { song -> play(song.toTrack(), listOf(song.toTrack())) },
+            onDownloadOnline = { song ->
+                val k = song.source + ":" + song.id
+                if (k !in onlineBusy && k !in onlineDone) {
+                    onlineBusy = onlineBusy + k
+                    scope.launch {
+                        runCatching { api.onlineDownload(song) }
+                            .onSuccess {
+                                onlineDone = onlineDone + k
+                                searchNote = "《" + song.title + "》已交给服务器下载，完成后自动进曲库"
+                            }
+                            .onFailure { searchNote = "下载失败：" + it.message }
+                        onlineBusy = onlineBusy - k
+                    }
+                }
+            },
         )
         return
     }
@@ -606,6 +695,22 @@ private fun Root(controller: MediaController?) {
             onRepeat = { repeatOne = !repeatOne },
             onRadio = { radio = !radio },
             onQueuePlay = { t -> play(t, queue) },
+            // 下载到本地：整首拉到 downloads 目录，之后断网也能听
+            downloaded = current!!.let { AudioStore.isDownloaded(it) },
+            downloading = current!!.id in downloading,
+            onDownload = {
+                val t = current ?: return@NowPlayingScreen
+                if (t.online) return@NowPlayingScreen
+                if (t.id !in downloading && !AudioStore.isDownloaded(t)) {
+                    downloading = downloading + t.id
+                    scope.launch {
+                        runCatching { AudioStore.download(api.streamUrl(t.id), t) }
+                            .onFailure { error = "下载失败：" + it.message }
+                        downloading = downloading - t.id
+                        cacheTick += 1
+                    }
+                }
+            },
             sleepUntil = sleepUntil,
             sleepTrack = sleepTrack,
             onSleep = { mode ->
@@ -705,6 +810,7 @@ private fun Root(controller: MediaController?) {
                         else -> "曲库是空的\n先去管理后台扫描一次"
                     },
                     onExtras = if (tab == 3) ({ refreshDaily() }) else null,
+                    onDelete = { pendingDelete = it },
                 )
 
                 2 -> PluginsPage(
@@ -715,7 +821,7 @@ private fun Root(controller: MediaController?) {
                         // 服务端扫描是异步的，等它跑完再把本地列表拉新
                         scope.launch {
                             delay(9000)
-                            runCatching { api.tracks() }.onSuccess { tracks = it }
+                            runCatching { api.tracksAll() }.onSuccess { tracks = it }
                         }
                     },
                 )
@@ -755,6 +861,42 @@ private fun Root(controller: MediaController?) {
         )
     }
 
+    // 长按删除的确认面板。普通用户只有「删本地」这一条路，
+    // 管理员多一条「连服务器一起删」，服务端还会再校验一次角色。
+    pendingDelete?.let { del ->
+        DeleteTrackDialog(
+            track = del,
+            hasLocal = AudioStore.isDownloaded(del),
+            isAdmin = Store.role == "admin",
+            onDismiss = { pendingDelete = null },
+            onDeleteLocal = {
+                AudioStore.deleteDownload(del)
+                pendingDelete = null
+                cacheTick += 1
+                error = "已删除手机本地文件：" + del.title
+            },
+            onDeleteBoth = {
+                pendingDelete = null
+                scope.launch {
+                    runCatching { api.deleteTrack(del.id, true) }
+                        .onSuccess { (fileDeleted, fileErr) ->
+                            AudioStore.deleteDownload(del)
+                            tracks = tracks.filterNot { it.id == del.id }
+                            favorites = favorites.filterNot { it.id == del.id }
+                            favIds = favIds - del.id
+                            error = if (fileDeleted) {
+                                "已删除服务器文件：" + del.title
+                            } else {
+                                "记录已删，文件没删掉：" + fileErr
+                            }
+                        }
+                        .onFailure { error = "删除失败：" + it.message }
+                    cacheTick += 1
+                }
+            },
+        )
+    }
+
     if (showLogs) {
         LogsDialog(api, onClose = { showLogs = false })
     }
@@ -765,6 +907,108 @@ private fun Root(controller: MediaController?) {
 
 /* ---------------------------------------------------------------- 列表项 */
 
+/**
+ * 删歌确认。
+ *
+ * 两种情况必须分开，不然后果不一样：
+ *   只删手机本地 —— 只是腾出空间，别人照常能听
+ *   连服务器一起删 —— 所有人的曲库里都会消失，且文件真的没了
+ * 后者只给管理员，界面上也不藏在二级菜单里，红字写清楚。
+ */
+@Composable
+private fun DeleteTrackDialog(
+    track: Track,
+    hasLocal: Boolean,
+    isAdmin: Boolean,
+    onDismiss: () -> Unit,
+    onDeleteLocal: () -> Unit,
+    onDeleteBoth: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF14141B))
+                .padding(20.dp),
+        ) {
+            Text("删除《${track.title}》", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            DimText(track.artist.ifBlank { "未知歌手" }, 11)
+            Spacer(Modifier.height(14.dp))
+
+            if (hasLocal) {
+                DialogAction(
+                    title = "只删除手机本地",
+                    desc = "手机上的文件删掉，服务器和其他设备不受影响",
+                    color = GYText,
+                    onClick = onDeleteLocal,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (isAdmin) {
+                    DialogAction(
+                        title = "手机和服务器一起删",
+                        desc = "服务器上的音频文件会永久删除，所有设备都听不到了",
+                        color = Color(0xFFF2657A),
+                        onClick = onDeleteBoth,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            } else {
+                Text(
+                    if (isAdmin) {
+                        "这首歌手机上没有下载。是否删除服务器上的文件？删了所有设备都听不到。"
+                    } else {
+                        "这首歌手机上没有下载，没有可删的本地文件。删除服务器文件需要管理员权限。"
+                    },
+                    color = GYDim,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (isAdmin) {
+                    DialogAction(
+                        title = "删除服务器文件",
+                        desc = "永久删除，所有设备都听不到",
+                        color = Color(0xFFF2657A),
+                        onClick = onDeleteBoth,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+
+            Text(
+                "取消",
+                color = GYDim,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable { onDismiss() }
+                    .padding(vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DialogAction(title: String, desc: String, color: Color, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Text(title, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(3.dp))
+        Text(desc, color = Color.White.copy(alpha = 0.35f), fontSize = 10.5.sp, lineHeight = 15.sp)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackRow(
     t: Track,
@@ -773,6 +1017,7 @@ private fun TrackRow(
     fav: Boolean,
     onFav: () -> Unit,
     onClick: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -780,7 +1025,7 @@ private fun TrackRow(
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (active) Color.White.copy(alpha = 0.05f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = { onLongPress?.invoke() })
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -842,6 +1087,7 @@ private fun LibraryPage(
     onSearch: () -> Unit,
     emptyText: String,
     onExtras: (() -> Unit)?,
+    onDelete: ((Track) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize()) {
         PageHeader("曲库", "${shown.size} 首") {
@@ -919,7 +1165,9 @@ private fun LibraryPage(
                     coverUrl = coverOf(t),
                     fav = favIds.contains(t.id),
                     onFav = { onFav(t) },
-                ) { onPlay(t) }
+                    onLongPress = { onDelete?.invoke(t) },
+                    onClick = { onPlay(t) },
+                )
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
@@ -944,6 +1192,12 @@ private fun SearchPage(
     onFav: (Track) -> Unit,
     onPlay: (Track) -> Unit,
     onBack: () -> Unit,
+    online: List<OnlineSong>,
+    note: String,
+    busyKeys: Set<String>,
+    doneKeys: Set<String>,
+    onPlayOnline: (OnlineSong) -> Unit,
+    onDownloadOnline: (OnlineSong) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -989,7 +1243,7 @@ private fun SearchPage(
 
         if (query.isBlank()) {
             if (history.isEmpty()) {
-                EmptyHint("输入歌名或歌手开始搜索\n搜过的词会留在这里")
+                EmptyHint("输入歌名或歌手开始搜索\n先找本地曲库，找不到再联网")
             } else {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
@@ -1035,22 +1289,166 @@ private fun SearchPage(
             return@Column
         }
 
-        if (results.isEmpty() && !searching) {
-            EmptyHint("没有找到「${query.trim()}」\n换个关键词试试")
-            return@Column
-        }
-
-        LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
-            items(results, key = { it.id }) { t ->
-                TrackRow(
-                    t = t,
-                    active = currentId == t.id,
-                    coverUrl = coverOf(t),
-                    fav = favIds.contains(t.id),
-                    onFav = { onFav(t) },
-                ) { onPlay(t) }
+        // 结果区：本地命中就只显示本地，本地没有才展示网络音源
+        when {
+            results.isNotEmpty() -> {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("本地曲库", color = GYText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(6.dp))
+                    Text("${results.size} 首", color = GYDim, fontSize = 11.sp)
+                }
+                LazyColumn(Modifier.weight(1f).padding(top = 2.dp)) {
+                    items(results, key = { it.id }) { t ->
+                        TrackRow(
+                            t = t,
+                            active = currentId == t.id,
+                            coverUrl = coverOf(t),
+                            fav = favIds.contains(t.id),
+                            onFav = { onFav(t) },
+                            onClick = { onPlay(t) },
+                        )
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
             }
-            item { Spacer(Modifier.height(16.dp)) }
+
+            online.isNotEmpty() -> {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("本地没有", color = GYText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(6.dp))
+                    Text("以下来自网络音源，可直接试听或下载", color = GYDim, fontSize = 10.5.sp)
+                }
+                if (note.isNotBlank()) {
+                    Text(
+                        note,
+                        color = Color(0xFFF0A35E),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
+                LazyColumn(Modifier.weight(1f).padding(top = 2.dp)) {
+                    items(online, key = { it.source + ":" + it.id }) { song ->
+                        val k = song.source + ":" + song.id
+                        OnlineSearchRow(
+                            song = song,
+                            busy = k in busyKeys,
+                            done = k in doneKeys,
+                            onPlay = { onPlayOnline(song) },
+                            onDownload = { onDownloadOnline(song) },
+                        )
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+
+            searching -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp)
+            }
+
+            else -> {
+                if (note.isNotBlank()) {
+                    EmptyHint(note)
+                } else {
+                    EmptyHint("没有找到「${query.trim()}」\n本地和网络都试过了")
+                }
+            }
+        }
+    }
+}
+
+/** 搜索页里的一条网络音源结果：点行试听，右侧下载到服务器。 */
+@Composable
+private fun OnlineSearchRow(
+    song: OnlineSong,
+    busy: Boolean,
+    done: Boolean,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.03f))
+            .clickable(onClick = onPlay)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverBox(
+            title = song.title,
+            size = 42,
+            hueSeed = song.id.hashCode(),
+            coverUrl = song.cover.ifBlank { null },
+            radius = 10,
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title,
+                color = GYText,
+                fontSize = 13.5.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DimText(song.artist.ifBlank { "未知歌手" }, 11)
+                if (song.durationLabel.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    DimText("· ${song.durationLabel}", 10)
+                }
+                if (song.qualityLabel.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        song.qualityLabel,
+                        color = Color(0xFFB9A8FF),
+                        fontSize = 9.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(GYPrimary.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(
+                    if (done) Color(0xFF4ADE80).copy(alpha = 0.14f)
+                    else Color.White.copy(alpha = 0.06f),
+                )
+                .clickable(enabled = !busy && !done, onClick = onDownload),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                busy -> CircularProgressIndicator(
+                    Modifier.size(15.dp),
+                    color = GYPrimary,
+                    strokeWidth = 2.dp,
+                )
+                done -> Icon(
+                    Icons.Rounded.Check,
+                    contentDescription = "已加入下载",
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(17.dp),
+                )
+                else -> Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = "下载到服务器",
+                    tint = GYDim,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
         }
     }
 }
@@ -1326,6 +1724,9 @@ private fun NowPlayingScreen(
     onRepeat: () -> Unit,
     onRadio: () -> Unit,
     onQueuePlay: (Track) -> Unit,
+    downloaded: Boolean,
+    downloading: Boolean,
+    onDownload: () -> Unit,
     sleepUntil: Long,
     sleepTrack: Boolean,
     onSleep: (Int) -> Unit,
@@ -1367,7 +1768,8 @@ private fun NowPlayingScreen(
         if (tab == 0 && active >= 0) listState.animateScrollToItem(active)
     }
 
-    val hue = ((track.id * 37) % 360).toFloat()
+    // 在线歌的 id 是负数，直接取模会得到负色相，Color.hsl 会抛异常
+    val hue = Math.floorMod(track.id * 37, 360L).toFloat()
     val bg = Brush.verticalGradient(
         listOf(Color.hsl(hue, 0.42f, 0.17f), GYBackground, GYBackground),
     )
@@ -1665,6 +2067,16 @@ private fun NowPlayingScreen(
             )
             Spacer(Modifier.width(8.dp))
             Pill("加入歌单", on = false, onClick = onAdd)
+            Spacer(Modifier.width(8.dp))
+            Pill(
+                when {
+                    downloading -> "下载中…"
+                    downloaded -> "已下载"
+                    else -> "下载"
+                },
+                on = downloaded || downloading,
+                onClick = onDownload,
+            )
         }
     }
 
