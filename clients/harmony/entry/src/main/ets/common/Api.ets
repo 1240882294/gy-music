@@ -7,8 +7,17 @@ export interface Track {
   title: string;
   artist: string;
   album: string;
+  genre?: string;
+  year?: number;
   format: string;
-  duration: number;
+  durationMs: number;
+  hasCover: boolean;
+  playedAt?: string;
+}
+
+export interface LyricLine {
+  timeMs: number;
+  text: string;
 }
 
 export interface UpdateAsset {
@@ -40,6 +49,16 @@ interface LoginResp {
 
 interface TrackListResp {
   items: Track[];
+  total?: number;
+  date?: string;
+}
+
+interface FavIdsResp {
+  ids: number[];
+}
+
+interface LyricResp {
+  lines: LyricLine[];
 }
 
 interface LoginReq {
@@ -48,7 +67,7 @@ interface LoginReq {
 }
 
 /**
- * 鸿蒙端 API。选路逻辑与 Android / 桌面端完全一致：
+ * 鸿蒙端 API。选路逻辑与 Android / 桌面端一致：
  * 并发探测 /healthz，取最快，缓存，失败再重探。
  */
 export class Api {
@@ -80,6 +99,11 @@ export class Api {
   async saveServer(url: string): Promise<void> {
     this.base = url;
     await this.put('server', url);
+  }
+
+  async logout(): Promise<void> {
+    this.token = '';
+    await this.put('token', '');
   }
 
   private async request(path: string, method: http.RequestMethod, body: string): Promise<string> {
@@ -169,10 +193,67 @@ export class Api {
     await this.put('user', r.user);
   }
 
-  async tracks(limit: number = 100): Promise<Track[]> {
+  async tracks(limit: number = 500): Promise<Track[]> {
     const text = await this.request('/api/v1/library/tracks?limit=' + limit, http.RequestMethod.GET, '');
     const r = JSON.parse(text) as TrackListResp;
     return r.items === undefined ? [] : r.items;
+  }
+
+  async daily(limit: number = 30, refresh: number = 0): Promise<Track[]> {
+    const extra = refresh > 0 ? '&refresh=' + refresh : '';
+    const text = await this.request('/api/v1/recommend/daily?limit=' + limit + extra,
+      http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as TrackListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  async similar(id: number, limit: number = 20): Promise<Track[]> {
+    const text = await this.request('/api/v1/recommend/similar?id=' + id + '&limit=' + limit,
+      http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as TrackListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  async favorites(limit: number = 500): Promise<Track[]> {
+    const text = await this.request('/api/v1/favorites?limit=' + limit, http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as TrackListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  async favoriteIds(): Promise<number[]> {
+    const text = await this.request('/api/v1/favorites/ids', http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as FavIdsResp;
+    return r.ids === undefined ? [] : r.ids;
+  }
+
+  async setFavorite(id: number, on: boolean): Promise<void> {
+    await this.request('/api/v1/favorites/' + id,
+      on ? http.RequestMethod.PUT : http.RequestMethod.DELETE, '');
+  }
+
+  async history(limit: number = 60): Promise<Track[]> {
+    const text = await this.request('/api/v1/history?limit=' + limit, http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as TrackListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  /** 起播时上报一条播放记录，服务端的「最近播放」和推荐都靠它。 */
+  async reportPlay(id: number): Promise<void> {
+    await this.request('/api/v1/history/' + id, http.RequestMethod.POST, '{}');
+  }
+
+  async search(q: string, limit: number = 50): Promise<Track[]> {
+    const text = await this.request(
+      '/api/v1/library/search?limit=' + limit + '&q=' + encodeURIComponent(q),
+      http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as TrackListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  async lyrics(id: number): Promise<LyricLine[]> {
+    const text = await this.request('/api/v1/lyrics/' + id, http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as LyricResp;
+    return r.lines === undefined ? [] : r.lines;
   }
 
   async checkUpdate(): Promise<UpdateInfo> {
@@ -183,5 +264,9 @@ export class Api {
   streamUrl(id: number): string {
     // AVPlayer 不能自定义请求头，走 query token（服务端只对 stream/cover 放开）
     return this.base + '/api/v1/stream/' + id + '?token=' + encodeURIComponent(this.token);
+  }
+
+  coverUrl(id: number): string {
+    return this.base + '/api/v1/cover/' + id + '?token=' + encodeURIComponent(this.token);
   }
 }

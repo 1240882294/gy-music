@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"hash/fnv"
 	"math"
 	"net/http"
@@ -409,6 +410,7 @@ func rankTracks(cands []Track, p preference, seed string, now time.Time, limit i
 
 func (a *App) handleDaily(w http.ResponseWriter, r *http.Request) {
 	limit := clampLimit(atoiOr(r.URL.Query().Get("limit"), 0), 30, 100)
+	refresh := atoiOr(r.URL.Query().Get("refresh"), 0)
 	user := nameOf(r)
 
 	p, err := a.loadPreference(r.Context(), user)
@@ -424,12 +426,31 @@ func (a *App) handleDaily(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	date := now.Format("2006-01-02")
-	items := rankTracks(cands, p, date+"|"+user, now, limit)
+
+	// refresh>0 是「换一批」：换 salt 让抖动重排，并把一天内听过的先剔出去。
+	seed := date + "|" + user
+	if refresh > 0 {
+		seed = fmt.Sprintf("%s|r%d", seed, refresh)
+		fresh := make([]Track, 0, len(cands))
+		for _, t := range cands {
+			if ts, ok := p.recent[t.ID]; ok && now.Sub(ts) < 24*time.Hour {
+				continue
+			}
+			fresh = append(fresh, t)
+		}
+		// 曲库太小时不能因为剔除而变空，退回全量。
+		if len(fresh) >= limit {
+			cands = fresh
+		}
+	}
+
+	items := rankTracks(cands, p, seed, now, limit)
 
 	writeJSON(w, 200, map[string]any{
-		"date":  date,
-		"items": items,
-		"total": len(items),
+		"date":    date,
+		"items":   items,
+		"total":   len(items),
+		"refresh": refresh,
 		"basedOn": map[string]int{
 			"favorites": p.favCount,
 			"history":   p.historyCount,

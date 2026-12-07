@@ -1,13 +1,31 @@
 # GY Music · HarmonyOS 客户端
 
+## 功能
+
+和 Web、Android 三端对齐，用的同一套服务端接口：
+
+- **登录与选路**：可以填多个地址（逗号分隔），并发探测 `/healthz` 取最快
+- **首页**：每日推荐（可换一批）、最近播放、我喜欢的音乐、曲库
+- **搜索**：实时搜索，回车记录历史，历史标签一点即搜
+- **我的**：喜欢 / 最近 / 推荐三个页签，统一列表
+- **全屏播放页**（整页跳转，不是弹窗）
+  - 大封面、标题艺人、实时进度条（可拖动 seek，松手才跳转）
+  - 随机、上一首、播放/暂停、下一首、三态循环（列表 / 单曲 / 关）
+  - 电台续播（队列播完自动补相似歌曲）、倍速（0.75×–2×）
+  - 睡眠定时（15 / 30 / 45 / 60 分钟，或播完当前这首）
+  - 歌词页签：按时间轴高亮并自动居中，支持 ±0.5s 偏移微调
+  - 队列页签：完整队列、当前曲目高亮、点任意一首跳播
+  - 「接下来」提示，放完之前就知道下一首是谁
+- **底部迷你播放条** + 三个入口（首页 / 搜索 / 我的）
+
 ## 直接取未签名 HAP
 
-Releases 里已经放了编译好的 `GY-Music_0.2.0_harmony_unsigned.hap`，不需要装 DevEco：
+Releases 里放了编译好的 `gy-music-0.8.0-harmony-unsigned.hap`，不需要装 DevEco：
 
 | 项 | 值 |
 |---|---|
 | bundleName | `com.gymusic.app` |
-| versionName / versionCode | `0.2.0` / `2` |
+| versionName / versionCode | `0.8.0` / `3` |
 | targetAPIVersion | 12 |
 | deviceTypes | `phone`、`tablet`、`2in1` |
 | 编译 SDK | OpenHarmony 5.0.0.71（API 12），`compileSdkType: OpenHarmony` |
@@ -104,9 +122,10 @@ harmony/
 ├─ entry/                       主模块
 │  └─ src/main/
 │     ├─ ets/entryability/      Ability 生命周期
-│     ├─ ets/pages/Index.ets    主界面
+│     ├─ ets/pages/Index.ets    主界面与全屏播放页
 │     ├─ ets/common/Api.ets     服务端接口
-│     ├─ ets/common/Player.ets  AVPlayer 播放内核
+│     ├─ ets/common/Player.ets  AVPlayer 播放内核（进度、seek、倍速）
+│     ├─ ets/common/Store.ets   本地偏好（搜索历史、歌词偏移）
 │     ├─ resources/             字符串、颜色、图标
 │     └─ module.json5           模块声明与权限
 ├─ hvigor/hvigor-config.json5   构建工具版本
@@ -116,4 +135,4 @@ harmony/
 
 ## 版本
 
-`0.2.0`，`bundleName` 为 `com.gymusic.app`。改 bundleName 后需要重新在 AGC 申请 profile。
+`0.8.0`，`bundleName` 为 `com.gymusic.app`。改 bundleName 后需要重新在 AGC 申请 profile。

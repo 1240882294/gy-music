@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -70,6 +71,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -165,6 +169,13 @@ private fun Root(controller: MediaController?) {
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var searchHist by remember { mutableStateOf(Store.searchHistory()) }
+
+    // 睡眠定时：sleepUntil 是到点时间戳，sleepTrack 表示「播完当前这首」
+    var sleepUntil by remember { mutableStateOf(0L) }
+    var sleepTrack by remember { mutableStateOf(false) }
+    // 推荐换一批：每次 +1，传给服务端当 salt
+    var dailySeq by remember { mutableStateOf(0) }
 
     // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
     var tab by remember { mutableStateOf(0) }
@@ -330,11 +341,31 @@ private fun Root(controller: MediaController?) {
     LaunchedEffect(ended) {
         if (ended) {
             ended = false
-            if (!repeatOne) next(true)
+            if (sleepTrack) {
+                // 「播完这首就停」：停在这里，不再自动接歌
+                controller?.pause()
+                sleepTrack = false
+                sleepUntil = 0L
+            } else if (!repeatOne) {
+                next(true)
+            }
         }
     }
     LaunchedEffect(repeatOne) {
         controller?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    // 睡眠定时倒计时：到点暂停并把状态清掉，不留一个永远走不完的定时
+    LaunchedEffect(sleepUntil) {
+        if (sleepUntil <= 0L) return@LaunchedEffect
+        while (true) {
+            if (System.currentTimeMillis() >= sleepUntil) {
+                controller?.pause()
+                sleepUntil = 0L
+                break
+            }
+            delay(500)
+        }
     }
 
     if (!loggedIn) {
@@ -375,6 +406,18 @@ private fun Root(controller: MediaController?) {
             onRepeat = { repeatOne = !repeatOne },
             onRadio = { radio = !radio },
             onQueuePlay = { t -> play(t, queue) },
+            sleepUntil = sleepUntil,
+            sleepTrack = sleepTrack,
+            onSleep = { mode ->
+                when {
+                    mode == 0 -> { sleepTrack = false; sleepUntil = 0L }
+                    mode < 0 -> { sleepUntil = 0L; sleepTrack = true }
+                    else -> {
+                        sleepTrack = false
+                        sleepUntil = System.currentTimeMillis() + mode * 60_000L
+                    }
+                }
+            },
         )
         if (showPlaylists) {
             PlaylistsDialog(api, current, onClose = { showPlaylists = false })
@@ -414,7 +457,10 @@ private fun Root(controller: MediaController?) {
         }
 
         // 四个入口：曲库 / 喜欢 / 最近 / 推荐
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             listOf(
                 "曲库" to tracks.size,
                 "喜欢" to favorites.size,
@@ -429,6 +475,23 @@ private fun Root(controller: MediaController?) {
                         fontWeight = if (tab == i) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
+            }
+            Spacer(Modifier.weight(1f))
+            if (tab == 3) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            dailySeq += 1
+                            runCatching { api.daily(refresh = dailySeq) }
+                                .onSuccess { daily = it }
+                                .onFailure {
+                                    error = "换一批失败：${it.message}"
+                                    Logs.add("daily", it.message ?: "")
+                                }
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("换一批", color = GYPrimary, fontSize = 12.sp) }
             }
         }
 
@@ -448,8 +511,44 @@ private fun Root(controller: MediaController?) {
                 }
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                // 回车才记历史：边打边搜会把每个前缀都存进去，反倒难用
+                if (query.isNotBlank()) searchHist = Store.addSearchHistory(query)
+            }),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
         )
+
+        // 搜索历史：只在没输入时出现，点一下就回填
+        if (query.isBlank() && searchHist.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    items(searchHist) { h ->
+                        Text(
+                            h,
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 11.5.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .clickable { query = h; searchHist = Store.addSearchHistory(h) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                Text(
+                    "清空",
+                    color = GYDim,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clickable { Store.clearSearchHistory(); searchHist = emptyList() }
+                        .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                )
+            }
+        }
 
         if (loading) {
             Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
@@ -846,6 +945,9 @@ private fun NowPlayingScreen(
     onRepeat: () -> Unit,
     onRadio: () -> Unit,
     onQueuePlay: (Track) -> Unit,
+    sleepUntil: Long,
+    sleepTrack: Boolean,
+    onSleep: (Int) -> Unit,
 ) {
     var posMs by remember(track.id) { mutableStateOf(0L) }
     var dragging by remember { mutableStateOf(false) }
@@ -853,6 +955,9 @@ private fun NowPlayingScreen(
     var tab by remember { mutableStateOf(0) } // 0 歌词 / 1 队列
     var lines by remember(track.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
     var loading by remember(track.id) { mutableStateOf(true) }
+    // 歌词偏移与睡眠面板：偏移存本地，换歌不丢
+    var offset by remember { mutableStateOf(Store.lyricOffset) }
+    var showSleep by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // 300ms 足够跟手，也不会每帧读一次 controller
@@ -874,9 +979,17 @@ private fun NowPlayingScreen(
 
     val durMs = (controller?.duration ?: 0L).takeIf { it > 0 } ?: track.durationMs.toLong()
     val showMs = if (dragging) dragMs else posMs
-    val active = lines.indices.lastOrNull { lines[it].timeMs in 0..posMs } ?: -1
+    // 偏移为正 = 歌词延后，比对时用播放时间减去偏移
+    val lyrMs = (posMs - (offset * 1000f).toLong()).coerceAtLeast(0L)
+    val active = lines.indices.lastOrNull { lines[it].timeMs in 0..lyrMs } ?: -1
     LaunchedEffect(active, tab) {
         if (tab == 0 && active >= 0) listState.animateScrollToItem(active)
+    }
+
+    // 接下来播放谁：队列里当前曲目的下一位；到头了就说"会续播"
+    val nextTrack: Track? = run {
+        val i = queue.indexOfFirst { it.id == track.id }
+        if (i in 0 until queue.lastIndex) queue[i + 1] else null
     }
 
     val hue = ((track.id * 37) % 360).toFloat()
@@ -1029,16 +1142,83 @@ private fun NowPlayingScreen(
         ) {
             Pill("电台续播", on = radio, onClick = onRadio)
             Spacer(Modifier.width(8.dp))
+            Pill(
+                when {
+                    sleepTrack -> "本曲后停"
+                    sleepUntil > 0 -> {
+                        val left = ((sleepUntil - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+                        "睡眠 ${left / 60}:${(left % 60).toString().padStart(2, '0')}"
+                    }
+                    else -> "定时"
+                },
+                on = sleepTrack || sleepUntil > 0,
+                onClick = { showSleep = true },
+            )
+            Spacer(Modifier.width(8.dp))
             Pill("加入歌单", on = false, onClick = onAdd)
         }
 
+        // 接下来播放什么：让人心里有数，而不是放完才知道
+        Text(
+            when {
+                nextTrack != null -> "接下来 · ${nextTrack.title}"
+                radio -> "队列已到末尾，将自动续播相似歌曲"
+                else -> "队列已到末尾"
+            },
+            color = Color.White.copy(alpha = 0.34f),
+            fontSize = 10.sp,
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+        )
+
         // 歌词 / 队列
-        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 4.dp)) {
             TabLabel("歌词", tab == 0) { tab = 0 }
             Spacer(Modifier.width(20.dp))
             TabLabel("播放队列 ${queue.size}", tab == 1) { tab = 1 }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+
+        if (tab == 0) {
+            // 歌词对不齐时手动挪半秒，存档到本地
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "−0.5s",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            offset = (offset - 0.5f).coerceIn(-5f, 5f)
+                            Store.lyricOffset = offset
+                        }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+                Text(
+                    if (offset == 0f) "偏移 0.0s" else "偏移 ${if (offset > 0) "+" else ""}${"%.1f".format(offset)}s",
+                    color = if (offset == 0f) Color.White.copy(alpha = 0.28f) else GYPrimary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                Text(
+                    "+0.5s",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            offset = (offset + 0.5f).coerceIn(-5f, 5f)
+                            Store.lyricOffset = offset
+                        }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
+            }
+        }
 
         if (tab == 0) {
             when {
@@ -1113,6 +1293,60 @@ private fun NowPlayingScreen(
                         DimText(t.durationLabel, 10)
                     }
                 }
+            }
+        }
+    }
+
+    if (showSleep) {
+        Dialog(onDismissRequest = { showSleep = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF14141B))
+                    .padding(22.dp),
+            ) {
+                Text("睡眠定时", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                DimText("到点自动暂停，不丢播放位置，也不清空队列。", 11)
+                Spacer(Modifier.height(16.dp))
+                listOf(15, 30, 45, 60).forEach { m ->
+                    Text(
+                        "$m 分钟后暂停",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 13.5.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .clickable { onSleep(m); showSleep = false }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text(
+                    "播完当前这首就停",
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 13.5.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .clickable { onSleep(-1); showSleep = false }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "关闭定时",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .clickable { onSleep(0); showSleep = false }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                )
             }
         }
     }

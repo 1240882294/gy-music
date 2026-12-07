@@ -88,6 +88,7 @@
                 <h2>每日推荐 <span id="daily-count">30</span> 首</h2>
                 <p id="daily-sub">根据你的收藏与最近播放生成。</p>
               </div>
+              <button class="daily-refresh" id="daily-refresh" title="换一批推荐">换一批</button>
               <button class="play-fab" onclick="Player.playDaily()"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>
             </div>
             <div class="daily-list" id="daily-list"></div>
@@ -144,6 +145,8 @@
           <input id="search-input" placeholder="曲目、歌手、专辑、流派" autocomplete="off" spellcheck="false">
           <button class="search-x hidden" id="search-clear" title="清空">×</button>
         </div>
+
+        <div class="search-history" id="search-history"></div>
 
         <div id="search-body">
           <p class="search-hint" id="search-hint">输入关键词，标题、歌手、专辑、流派都能搜。</p>
@@ -270,11 +273,17 @@
           <div class="now-tools">
             <button class="ntool on" id="btn-radio"><i class="ndot"></i>电台续播</button>
             <button class="ntool" id="btn-speed">1.0×</button>
+            <button class="ntool" id="btn-sleep" title="睡眠定时">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span id="sleep-label">定时</span>
+            </button>
             <button class="ntool" id="btn-vol" title="静音">
               <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l4 6M21 9l-4 6"/></svg>
             </button>
-            <button class="ntool" id="btn-add-now">＋ 加入歌单</button>
+            <button class="ntool" id="btn-add-now">＋ 歌单</button>
           </div>
+
+          <p class="now-upnext" id="now-upnext"></p>
 
           <div class="now-tabs">
             <button class="on" data-nowtab="lyric">歌词</button>
@@ -282,6 +291,11 @@
           </div>
 
           <div class="now-panel" id="now-panel-lyric">
+            <div class="lyric-tools">
+              <button class="lt-btn" id="lyr-minus" title="歌词提前 0.5 秒">−0.5s</button>
+              <span id="lyr-offset">偏移 0.0s</span>
+              <button class="lt-btn" id="lyr-plus" title="歌词延后 0.5 秒">+0.5s</button>
+            </div>
             <div class="lyric-scroll" id="lyric-scroll"><div class="lyric-line dim">选一首歌开始</div></div>
           </div>
           <div class="now-panel hidden" id="now-panel-queue">
@@ -445,6 +459,25 @@
     <div id="tp-list" class="pick-list"></div>
     <div class="modal-foot">
       <button class="ghost-btn" onclick="Playlists.closeTrackPicker()">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 睡眠定时 -->
+<div id="sleep-modal" class="modal hidden">
+  <div class="modal-card" style="max-width:340px">
+    <h3>睡眠定时</h3>
+    <p class="dim small" id="sleep-note">到点自动暂停，不影响播放进度记录。</p>
+    <div class="sleep-grid" id="sleep-grid">
+      <button data-sleep="15">15 分钟</button>
+      <button data-sleep="30">30 分钟</button>
+      <button data-sleep="45">45 分钟</button>
+      <button data-sleep="60">60 分钟</button>
+      <button data-sleep="track" class="wide">播完当前这首</button>
+      <button data-sleep="off" class="wide danger">关闭定时</button>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost-btn" onclick="SleepTimer.close()">取消</button>
     </div>
   </div>
 </div>

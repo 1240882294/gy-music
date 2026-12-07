@@ -1,5 +1,11 @@
 /* Lyra 客户端 UI 原型 —— 纯前端，无依赖 */
 
+// 歌词偏移必须早于 Player.init() 声明：初始化时会读一次并刷到界面上，
+// 声明在文件末尾会触发 TDZ（Cannot access before initialization）。
+let lyricOffset = 0;
+try { lyricOffset = Number(localStorage.getItem('gy.lyrOffset') || 0) || 0; } catch (e) { /* 忽略 */ }
+lyricOffset = Math.max(-5, Math.min(5, lyricOffset));
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -216,18 +222,56 @@ function renderMine() {
 
 /* ---------------- 搜索 ---------------- */
 
+const SEARCH_HIST_KEY = 'gy.searchHist';
+
 const Search = {
   items: [],
   seq: 0,
 
-  async run(q) {
+  hist() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEARCH_HIST_KEY) || '[]');
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x).slice(0, 8) : [];
+    } catch (e) {
+      return [];
+    }
+  },
+
+  remember(q) {
+    q = String(q || '').trim();
+    if (!q) return;
+    const list = this.hist().filter((x) => x.toLowerCase() !== q.toLowerCase());
+    list.unshift(q);
+    try { localStorage.setItem(SEARCH_HIST_KEY, JSON.stringify(list.slice(0, 8))); } catch (e) { /* 隐私模式忽略 */ }
+    this.paintHistory();
+  },
+
+  paintHistory() {
+    const box = $('#search-history');
+    if (!box) return;
+    const list = this.hist();
+    if (!list.length) {
+      box.innerHTML = '';
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = `<div class="sh-head"><span class="dim small">最近搜索</span>
+        <button class="sh-clear" id="sh-clear">清空</button></div>
+      <div class="sh-chips">${list.map((q) =>
+        `<button class="chip sh-chip" data-hist="${esc(q)}">${esc(q)}</button>`).join('')}</div>`;
+  },
+
+  async run(q, remember = false) {
     q = String(q || '').trim();
     const body = $('#search-body');
+    this.paintHistory();
     if (!q) {
       this.items = [];
       body.innerHTML = '<p class="search-hint">输入关键词，标题、歌手、专辑、流派都能搜。</p>';
       return;
     }
+    if (remember) this.remember(q);
     const seq = ++this.seq;
     body.innerHTML = '<p class="search-hint">搜索中…</p>';
     try {
@@ -888,6 +932,19 @@ document.addEventListener('click', (e) => {
     toggleFav(fav.dataset.fav);
     return;
   }
+  const hist = e.target.closest('[data-hist]');
+  if (hist) {
+    const q = hist.dataset.hist;
+    const input = $('#search-input');
+    if (input) input.value = q;
+    Search.run(q, true);
+    return;
+  }
+  if (e.target.closest('#sh-clear')) {
+    try { localStorage.removeItem(SEARCH_HIST_KEY); } catch (err) { /* 忽略 */ }
+    Search.paintHistory();
+    return;
+  }
   const qplay = e.target.closest('[data-qplay]');
   if (qplay) {
     Player.playAt(Number(qplay.dataset.qplay));
@@ -1224,12 +1281,44 @@ const Player = {
   },
 
   onEnded() {
+    // 「播完当前这首」的睡眠定时：停在曲末，不自动接下一首
+    if (SleepTimer.mode === 'track') {
+      SleepTimer.finish('播完当前曲目，已暂停');
+      return;
+    }
     if (this.repeat === 'one') {
       this.audio.currentTime = 0;
       this.audio.play().catch(() => {});
       return;
     }
     this.next(true);
+  },
+
+  /** 播放页底部那句「接下来」，让人知道后面还有没有歌。 */
+  paintUpNext() {
+    const el = $('#now-upnext');
+    if (!el) return;
+    if (!this.current) {
+      el.textContent = '';
+      return;
+    }
+    const q = this.queue || [];
+    if (q.length < 2) {
+      el.textContent = this.radio ? '播完这首歌会接着推荐相似歌曲' : '';
+      return;
+    }
+    let idx = q.findIndex((x) => String(x.id) === String(this.current));
+    let next = null;
+    if (this.shuffle) {
+      next = q[Math.floor(Math.random() * q.length)];
+    } else if (idx >= 0 && idx + 1 < q.length) {
+      next = q[idx + 1];
+    }
+    if (!next) {
+      el.textContent = this.radio ? '队列已到末尾，将自动续播相似歌曲' : '队列已到末尾';
+      return;
+    }
+    el.innerHTML = `<span class="un-k">接下来</span> ${esc(next.title)} <span class="un-a">${esc(next.artist || '')}</span>`;
   },
 
   randomIndex() {
@@ -1345,6 +1434,7 @@ const Player = {
 
     this.paintPlayState();
     this.paintMode();
+    this.paintUpNext();
   },
 
   paintPlayState() {
@@ -1479,6 +1569,153 @@ const Player = {
     return true;
   },
 };
+
+/* ---------------- 睡眠定时 ---------------- */
+
+/**
+ * 到点自动暂停。两种模式：
+ *   minutes —— 固定分钟数，适合"听着睡着"；
+ *   track   —— 播完当前这首就停，适合"听完这首就睡"。
+ * 只影响播放，不影响收藏与播放记录，也不清空队列。
+ */
+const SleepTimer = {
+  mode: null,
+  endAt: 0,
+  timer: null,
+
+  init() {
+    const btn = $('#btn-sleep');
+    if (btn) btn.addEventListener('click', () => this.open());
+    const grid = $('#sleep-grid');
+    if (grid) {
+      grid.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-sleep]');
+        if (b) this.pick(b.dataset.sleep);
+      });
+    }
+    const modal = $('#sleep-modal');
+    if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) this.close(); });
+    if (this.mode === 'minutes') this.armTick();
+    this.paint();
+  },
+
+  open() {
+    const modal = $('#sleep-modal');
+    if (modal) modal.classList.remove('hidden');
+    this.paintNote();
+  },
+
+  close() {
+    const modal = $('#sleep-modal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  pick(v) {
+    if (v === 'off') {
+      this.clear();
+      updateConnLabel('睡眠定时已关闭');
+      this.close();
+      return;
+    }
+    if (v === 'track') {
+      this.clear();
+      this.mode = 'track';
+      this.paint();
+      updateConnLabel('睡眠定时：播完当前这首暂停');
+      this.close();
+      return;
+    }
+    const mins = Number(v) || 0;
+    if (mins <= 0) return;
+    this.clear();
+    this.mode = 'minutes';
+    this.endAt = Date.now() + mins * 60000;
+    this.armTick();
+    this.paint();
+    updateConnLabel(`睡眠定时：${mins} 分钟后暂停`);
+    this.close();
+  },
+
+  armTick() {
+    this.timer = setInterval(() => this.tick(), 1000);
+  },
+
+  tick() {
+    if (this.mode !== 'minutes') return;
+    if (this.endAt - Date.now() <= 0) {
+      this.finish('睡眠定时到点，已暂停');
+      return;
+    }
+    this.paint();
+  },
+
+  finish(msg) {
+    if (Player.audio) Player.audio.pause();
+    this.clear();
+    updateConnLabel(msg);
+  },
+
+  clear() {
+    this.mode = null;
+    this.endAt = 0;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.paint();
+  },
+
+  paint() {
+    const btn = $('#btn-sleep');
+    const lbl = $('#sleep-label');
+    if (!btn || !lbl) return;
+    if (this.mode === 'minutes') {
+      const s = Math.max(0, Math.ceil((this.endAt - Date.now()) / 1000));
+      lbl.textContent = s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s}s`;
+      btn.classList.add('on');
+    } else if (this.mode === 'track') {
+      lbl.textContent = '本曲';
+      btn.classList.add('on');
+    } else {
+      lbl.textContent = '定时';
+      btn.classList.remove('on');
+    }
+  },
+
+  paintNote() {
+    const note = $('#sleep-note');
+    if (!note) return;
+    if (this.mode === 'minutes') {
+      note.textContent = `还有约 ${Math.ceil(Math.max(0, this.endAt - Date.now()) / 60000)} 分钟暂停。再选一次可以改时长。`;
+    } else if (this.mode === 'track') {
+      note.textContent = '当前这首播完就会暂停，不会再自动接歌。';
+    } else {
+      note.textContent = '到点自动暂停，不清空队列，也不丢播放位置。';
+    }
+  },
+};
+
+/* ---------------- 每日推荐：换一批 ---------------- */
+
+let dailyRefreshSeq = 0;
+
+async function refreshDaily() {
+  const btn = $('#daily-refresh');
+  if (!btn || btn.classList.contains('busy')) return;
+  btn.classList.add('busy');
+  btn.textContent = '换…';
+  try {
+    const r = await GY.request(`/api/v1/recommend/daily?limit=30&refresh=${++dailyRefreshSeq}`);
+    Library.daily = (r.items || []).map(normTrack);
+    Library.dailyDate = r.date || Library.dailyDate;
+    Library.basedOn = r.basedOn || Library.basedOn;
+    renderHome();
+    updateConnLabel(`已换一批：${Library.daily.length} 首`);
+  } catch (e) {
+    updateConnLabel('换一批失败：' + e.message);
+  } finally {
+    btn.classList.remove('busy');
+    btn.textContent = '换一批';
+  }
+}
 
 /** 在曲库、推荐、历史、收藏、搜索、歌单、队列里找这首歌——列表来源不止一处。 */
 function findTrack(id) {
@@ -1670,6 +1907,17 @@ async function toggleFav(id) {
 }
 
 Player.init();
+SleepTimer.init();
+setLyricOffset(lyricOffset);
+{
+  const r = $('#daily-refresh');
+  if (r) r.addEventListener('click', refreshDaily);
+  const minus = $('#lyr-minus');
+  const plus = $('#lyr-plus');
+  if (minus) minus.addEventListener('click', () => setLyricOffset(lyricOffset - 0.5));
+  if (plus) plus.addEventListener('click', () => setLyricOffset(lyricOffset + 0.5));
+  Search.paintHistory();
+}
 document.getElementById('c-pass').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') GYConnect.submit();
 });
@@ -1683,7 +1931,7 @@ if (searchInput) {
     document.getElementById('search-clear').classList.toggle('hidden', !q);
     clearTimeout(timer);
     if (!q.trim()) { Search.run(''); return; }
-    timer = setTimeout(() => Search.run(q), immediate ? 0 : 300);
+    timer = setTimeout(() => Search.run(q, immediate), immediate ? 0 : 300);
   };
   searchInput.addEventListener('input', () => kick(false));
   searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') kick(true); });
@@ -1764,15 +2012,30 @@ async function loadLyrics(id) {
   renderLyrics();
 }
 
-function syncLyric(sec) {
+/**
+ * 歌词偏移：有些 .lrc 整体早/晚半秒，按碟调不了就用这个手动对一下。
+ * 正值 = 歌词延后出现（拿播放时间减去偏移再比对）。
+ */
+function setLyricOffset(v) {
+  lyricOffset = Math.max(-5, Math.min(5, Math.round(v * 10) / 10));
+  try { localStorage.setItem('gy.lyrOffset', String(lyricOffset)); } catch (e) { /* 忽略 */ }
+  const lbl = $('#lyr-offset');
+  if (lbl) {
+    lbl.textContent = `偏移 ${lyricOffset > 0 ? '+' : ''}${lyricOffset.toFixed(1)}s`;
+    lbl.classList.toggle('on', lyricOffset !== 0);
+  }
+  if (Player.audio) syncLyric(Player.audio.currentTime || 0, true);
+}
+
+function syncLyric(sec, force = false) {
   if (!LYRICS.some((l) => l.timeMs >= 0)) return;
-  const ms = sec * 1000;
+  const ms = (sec - lyricOffset) * 1000;
   let idx = 0;
   for (let i = 0; i < LYRICS.length; i++) {
     if (LYRICS[i].timeMs <= ms) idx = i;
     else break;
   }
-  if (idx !== lyricIdx) setActiveLyric(idx);
+  if (force || idx !== lyricIdx) setActiveLyric(idx);
 }
 
 /* ---------------- 运行日志 ---------------- */

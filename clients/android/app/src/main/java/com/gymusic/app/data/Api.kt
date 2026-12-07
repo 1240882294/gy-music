@@ -163,8 +163,9 @@ class Api {
         parseTracks(request("/api/v1/history?limit=$limit"))
     }
 
-    suspend fun daily(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
-        parseTracks(request("/api/v1/recommend/daily?limit=$limit"))
+    suspend fun daily(limit: Int = 30, refresh: Int = 0): List<Track> = withContext(Dispatchers.IO) {
+        val extra = if (refresh > 0) "&refresh=$refresh" else ""
+        parseTracks(request("/api/v1/recommend/daily?limit=$limit$extra"))
     }
 
     /** 队列播完时补充的歌：同歌手/专辑/流派，排除近 2 小时听过的。 */

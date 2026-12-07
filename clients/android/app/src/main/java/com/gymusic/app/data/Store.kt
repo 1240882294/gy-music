@@ -38,4 +38,33 @@ object Store {
     var lastCheckAt: Long
         get() = sp.getLong("lastCheckAt", 0L)
         set(v) = sp.edit().putLong("lastCheckAt", v).apply()
+
+    // ---------------------------------------------------------------- 搜索历史
+    // 用 \u0001 分隔：关键词里基本不会出现这个字符，比 JSON 省事。
+
+    fun searchHistory(): List<String> =
+        (sp.getString("searchHist", "") ?: "")
+            .split("\u0001")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(8)
+
+    fun addSearchHistory(q: String): List<String> {
+        val key = q.trim()
+        if (key.isEmpty()) return searchHistory()
+        val list = searchHistory().filter { !it.equals(key, ignoreCase = true) }
+        val next = (listOf(key) + list).take(8)
+        sp.edit().putString("searchHist", next.joinToString("\u0001")).apply()
+        return next
+    }
+
+    fun clearSearchHistory() {
+        sp.edit().remove("searchHist").apply()
+    }
+
+    // ---------------------------------------------------------------- 歌词偏移
+
+    var lyricOffset: Float
+        get() = sp.getFloat("lyricOffset", 0f)
+        set(v) = sp.edit().putFloat("lyricOffset", v).apply()
 }
