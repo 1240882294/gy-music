@@ -613,6 +613,7 @@ function setActiveLyric(i) {
 const Stats = {
   data: null,
   loading: false,
+  tracks: [],
 
   async load() {
     if (this.loading) return;
@@ -655,11 +656,20 @@ const Stats = {
     $('#heatmap').innerHTML = this.heatmap(d.heatmap || []);
 
     const top = d.topTracks || [];
+    // 榜单里的歌可能不在当前曲库前 200 首里，单独留一份，点击才能正常播放
+    this.tracks = top.map((t) => ({
+      id: t.trackId,
+      title: t.name,
+      artist: t.sub || '',
+      album: '',
+      hue: (String(t.name).charCodeAt(0) * 37) % 360,
+      dur: '',
+    }));
     $('#rank-list').innerHTML = top.length
       ? top.map((t, i) => `
         <div class="rank-row" data-play="${t.trackId}">
           <span class="n">${i + 1}</span>
-          ${cover({ title: t.name, hue: (String(t.name).charCodeAt(0) * 37) % 360 })}
+          ${cover(this.tracks[i])}
           <div class="m"><b>${esc(t.name)}</b><span>${esc(t.sub || '')}</span></div>
           <span class="c">${t.count} 次</span>
         </div>`).join('')
@@ -972,15 +982,15 @@ const Player = {
 function findTrack(id) {
   const all = [
     ...TRACKS, ...Library.daily, ...Library.favorites, ...Library.history,
-    ...Search.items, ...Collection.items, ...Playlists.curItems,
+    ...Search.items, ...Collection.items, ...Playlists.curItems, ...Stats.tracks,
   ];
   return all.find((t) => String(t.id) === String(id));
 }
 
 /** 当前这首歌属于哪个列表：下一首要按用户眼前的顺序走，而不是全库顺序。 */
 function poolOf(t) {
-  const pools = [Playlists.curItems, Collection.items, Search.items, Library.daily,
-    Library.favorites, Library.history, TRACKS];
+  const pools = [Playlists.curItems, Collection.items, Search.items, Stats.tracks,
+    Library.daily, Library.favorites, Library.history, TRACKS];
   for (const p of pools) {
     if (p && p.some((x) => String(x.id) === String(t.id))) return p;
   }
