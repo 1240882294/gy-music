@@ -3,6 +3,7 @@ package com.gymusic.app.player
 import android.content.ComponentName
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -39,7 +40,16 @@ class PlaybackService : MediaSessionService() {
                 )
             }
             .build()
-        val dataSource = OkHttpDataSource.Factory(client)
+        // 关键：必须用 DefaultDataSource 包一层，它会按 scheme 分派。
+        //
+        // 以前这里直接把 OkHttpDataSource 交给 DefaultMediaSourceFactory，等于让所有
+        // 媒体地址都走 OkHttp。OkHttp 只认 http/https，碰到 file:// 会直接抛
+        // IllegalArgumentException("Expected URL scheme 'http' or 'https'")，
+        // 于是「已下载到本地」的歌点了没反应、进度停在 0:00，而没下载的歌拉流却正常。
+        // 包上 DefaultDataSource 后：http(s) 仍走 OkHttp（鉴权头照旧生效），
+        // file/content/asset 交给本地 FileDataSource。
+        val upstream = OkHttpDataSource.Factory(client)
+        val dataSource = DefaultDataSource.Factory(this, upstream)
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))

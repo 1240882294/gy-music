@@ -242,6 +242,22 @@ private fun Root(controller: MediaController?) {
     DisposableEffect(controller) {
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
+                val t = current
+                val scheme = controller?.currentMediaItem?.localConfiguration?.uri?.scheme
+                // 本地文件放不出来（损坏、被系统清理、编码不支持）时自动回流，
+                // 不能把用户卡在一首点了没声的歌上。
+                if (t != null && !t.online && scheme == "file") {
+                    runCatching { AudioStore.localFile(t)?.delete() }
+                    val pos = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                    controller?.apply {
+                        setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)), pos)
+                        prepare()
+                        play()
+                    }
+                    Logs.add("player", "本地文件不可用，已回落在线的《${t.title}》：${e.errorCodeName}")
+                    error = "本地文件放不出来，已改走在线播放"
+                    return
+                }
                 error = "播放失败：${e.errorCodeName}（${e.message ?: "无详情"}）"
                 Logs.add("player", "${e.errorCodeName} ${e.message ?: ""}".trim())
                 playing = false
@@ -269,8 +285,14 @@ private fun Root(controller: MediaController?) {
     fun playUrl(t: Track): String {
         if (t.online) return api.streamUrl(t)
         AudioStore.localFile(t)?.let { f ->
-            AudioStore.touch(t)
-            return android.net.Uri.fromFile(f).toString()
+            if (AudioStore.isPlayable(f)) {
+                AudioStore.touch(t)
+                return android.net.Uri.fromFile(f).toString()
+            }
+            // 文件在、长度也够，但头不是音频（下载被打断，或网关把响应拦成了网页）。
+            // 留着它只会让这首永远点不动，清掉改走流。
+            runCatching { f.delete() }
+            Logs.add("player", "本地文件不可用，改走在线播放：${t.title}")
         }
         return api.streamUrl(t)
     }

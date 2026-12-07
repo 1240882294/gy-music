@@ -63,6 +63,39 @@ object AudioStore {
     /** 播放用的本地文件：主动下载优先，其次缓存。都没有返回 null。 */
     fun localFile(t: Track): File? = downloadedFile(t) ?: cachedFile(t)
 
+    /**
+     * 文件头像不像音频。
+     *
+     * 只判 length > 0 是不够的：下载被网关拦成 HTML、或者服务端返回一段错误 JSON，
+     * 文件同样非空，会被当成「已下载」，点播放却一声不响。
+     * 这里读前 12 字节认魔数，认不出就当坏文件，交给调用方回落到在线播放。
+     */
+    fun isPlayable(f: File): Boolean {
+        if (!f.isFile || f.length() < 512) return false
+        return runCatching {
+            val head = ByteArray(12)
+            f.inputStream().use { it.read(head) }
+            fun at(i: Int) = head[i].toInt() and 0xFF
+            when {
+                // ID3（带标签的 mp3）
+                at(0) == 0x49 && at(1) == 0x44 && at(2) == 0x33 -> true
+                // fLaC
+                at(0) == 0x66 && at(1) == 0x4C && at(2) == 0x61 && at(3) == 0x43 -> true
+                // OggS
+                at(0) == 0x4F && at(1) == 0x67 && at(2) == 0x67 && at(3) == 0x53 -> true
+                // m4a / mp4：前 4 字节是长度，紧跟 ftyp
+                at(4) == 0x66 && at(5) == 0x74 && at(6) == 0x79 && at(7) == 0x70 -> true
+                // RIFF（wav）
+                at(0) == 0x52 && at(1) == 0x49 && at(2) == 0x46 && at(3) == 0x46 -> true
+                // MAC （ape）
+                at(0) == 0x4D && at(1) == 0x41 && at(2) == 0x43 && at(3) == 0x20 -> true
+                // 裸 mp3 帧同步
+                at(0) == 0xFF && (at(1) and 0xE0) == 0xE0 -> true
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
     fun isDownloaded(t: Track): Boolean = downloadedFile(t) != null
     fun isCached(t: Track): Boolean = cachedFile(t) != null
 
@@ -136,6 +169,11 @@ object AudioStore {
         val out = mutableListOf<LocalSong>()
         downloadsDir.listFiles()?.forEach { f ->
             if (!isAudio(f)) return@forEach
+            // 坏文件不进列表，顺手清掉：留着只会让人以为已经下好了
+            if (!isPlayable(f)) {
+                f.delete()
+                return@forEach
+            }
             val id = f.name.substringBefore('.').toLongOrNull() ?: return@forEach
             val meta = idx[id.toString()]
             val track = Track(
