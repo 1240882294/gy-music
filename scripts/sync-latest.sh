@@ -88,6 +88,13 @@ for name, note in items:
     h = hashlib.sha256(open(p, "rb").read()).hexdigest()
     L.append(f"{name:<42}{os.path.getsize(p):>12}  {h}")
     L.append(f"  └ {note}")
+
+# 离线镜像包不是每次都有，有就列进清单，没有不占位
+import glob
+for p in sorted(glob.glob(os.path.join(out, "gy-images-*.tar.gz"))):
+    h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    L.append(f"{os.path.basename(p):<42}{os.path.getsize(p):>12}  {h}")
+    L.append("  └ 服务端 + 前端离线镜像（docker load 导入，amd64）")
 L += ["", "升级顺序：先升级服务端（docker compose pull && docker compose up -d），再装客户端。"]
 open(os.path.join(out, "MANIFEST.txt"), "w").write("\n".join(L) + "\n")
 print("\n".join(L))
