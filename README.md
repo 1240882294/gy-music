@@ -155,6 +155,10 @@ volumes:
 
 内嵌封面按内容哈希去重后存进 Postgres（`covers` 表），同一张专辑的多首歌只占一份空间。不额外挂载可写目录，NAS 上少一个要配的路径，封面也会跟着 `pgdata` 一起备份。没有内嵌封面时，`/api/v1/cover/{id}` 会退回去找同目录的 `cover.jpg` / `folder.jpg`。
 
+**歌词**同样离线：优先找与音频同名的 `.lrc`（自动识别 UTF-8 / GBK，支持 `[offset:]` 与一行多时间标签），没有就退回音频文件里内嵌的歌词。不联网搜词——匹配错了比没有更糟。
+
+**运行日志**是内存环形缓冲，服务端保留最近 600 条，重启即清空（长期留存交给 `docker logs`）。管理后台、网页端和安卓都能直接看，出错时一键复制。日志里含内网地址和文件路径，所以接口只对管理员开放。
+
 如果扫出来是 0 首，九成是 `MUSIC_DIR` 写错或者容器内无权读取。先确认：
 
 ```bash
@@ -373,6 +377,7 @@ Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 | GET | `/api/v1/library/tracks` | 曲目列表 |
 | GET | `/api/v1/stream/{id}` | 流式播放，支持 Range |
 | GET | `/api/v1/cover/{id}` | 专辑封面：内嵌图优先，回退同目录图片，带 ETag |
+| GET | `/api/v1/lyrics/{id}` | 歌词：同名 .lrc 优先，其次内嵌歌词，返回带时间轴的行 |
 | POST | `/api/v1/library/scan` | 重新扫描曲库 |
 | GET/PUT | `/api/v1/plugins/sqmusic` | 下载插件配置 |
 | POST | `/api/v1/plugins/sqmusic/test` | 连接测试 / 单音源测试 |
@@ -382,6 +387,7 @@ Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 | GET | `/api/v1/system/update/check` | 版本检查（含加速源列表） |
 | POST | `/api/v1/system/update/apply` | 触发更新（管理员） |
 | GET | `/api/v1/system/update/download` | 代下载安装包 + 校验 |
+| GET | `/api/v1/system/logs` | 最近运行日志（管理员），供三端「日志」页读取 |
 
 流式播放用 `http.ServeContent`，Range 请求返回 `206`。**这是拖进度条的前提**，手写 `io.Copy` 会直接导致播放器 seek 失效。
 
@@ -447,7 +453,9 @@ box-shadow:
 - [x] 元数据解析（ID3 / FLAC / MP4 标签、内嵌封面、精确时长）
 - [ ] 每日推荐（音频 embedding + 行为序列）
 - [ ] QQ 歌单同步与缺口补齐
-- [ ] 歌词接口与逐行滚动
+- [x] 歌词接口与逐行滚动（.lrc / 内嵌歌词）
+- [x] 三端运行日志（服务端环形缓冲 + 客户端本地日志）
+- [x] 下载任务看板（SQMusic 任务解析成成败与原因）
 
 ## 许可
 

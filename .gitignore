@@ -20,3 +20,7 @@ deploy-out/
 
 # NAS compose 在附加目录留空时用的占位挂载点
 .empty/
+
+# Go 本地编译产物
+core-api
+services/server/core-api

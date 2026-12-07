@@ -405,19 +405,34 @@ func (a *App) handleCreateDownload(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleListDownloads(w http.ResponseWriter, r *http.Request) {
 	raw, code, err := a.sqDo(r.Context(), http.MethodPost, "/api/task/list", map[string]any{
-		"pageSize": 20, "pageIndex": 1,
+		"pageSize": 50, "pageIndex": 1,
 	})
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"items": []any{}, "note": err.Error()})
+		writeJSON(w, 200, map[string]any{
+			"items": []DownloadTask{}, "summary": DownloadSummary{}, "note": err.Error(),
+		})
 		return
 	}
 	if code >= 400 {
-		writeJSON(w, 200, map[string]any{"items": []any{}, "note": "SQMusic 返回 " + strconv.Itoa(code)})
+		writeJSON(w, 200, map[string]any{
+			"items": []DownloadTask{}, "summary": DownloadSummary{},
+			"note": "SQMusic 返回 " + strconv.Itoa(code),
+		})
 		return
 	}
-	var v any
-	_ = json.Unmarshal(raw, &v)
-	writeJSON(w, 200, map[string]any{"raw": v})
+
+	// 上游那套 download_info 实体字段太多，前端只关心歌名/音质/成败，
+	// 这里直接映射好再返回，别让界面去解析它的内部结构。
+	items, sum, note := parseSQTasks(raw)
+	resp := map[string]any{"items": items, "summary": sum}
+	if note != "" {
+		resp["note"] = note
+	}
+	// 排查契约变化时才需要原文，加 ?raw=1 才带，平时不占带宽
+	if r.URL.Query().Get("raw") == "1" {
+		resp["raw"] = json.RawMessage(raw)
+	}
+	writeJSON(w, 200, resp)
 }
 
 // ---------------------------------------------------------------- misc

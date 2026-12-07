@@ -96,9 +96,11 @@ function renderLyrics() {
   const side = $('#side-lyric');
   box.innerHTML = LYRICS.map((l, i) =>
     `<div class="lyric-line ${l.cls}" data-i="${i}">${l.t}</div>`).join('');
-  side.innerHTML = LYRICS.slice(4, 12).map((l, i) =>
-    `<div class="${i === 1 ? 'cur' : ''}">${l.t}</div>`).join('');
-  setActiveLyric(3);
+  const start = LYRICS.findIndex((l) => l.timeMs >= 0);
+  const from = start > 0 ? Math.max(0, start - 2) : 0;
+  side.innerHTML = LYRICS.slice(from, from + 8).map((l, i) =>
+    `<div class="${i === 0 ? 'cur' : ''}">${l.t}</div>`).join('');
+  setActiveLyric(start >= 0 ? start : 0);
 }
 
 let lyricIdx = 3;
@@ -210,9 +212,11 @@ document.addEventListener('click', (e) => {
   if (dev) setDevice(dev.dataset.device);
 });
 
-// 歌词逐行滚动，模拟播放
+// 没有时间轴的歌词（纯文本）才自动轮播；有时间轴就跟播放进度走
 setInterval(() => {
   if (!$('#s-lyrics').classList.contains('active')) return;
+  if (LYRICS.length < 2) return;
+  if (LYRICS.some((l) => l.timeMs >= 0)) return;
   setActiveLyric((lyricIdx + 1) % LYRICS.length);
 }, 4200);
 
@@ -299,6 +303,9 @@ const Player = {
     const artist = document.querySelector('.mini-artist');
     if (title) title.textContent = t.title;
     if (artist) artist.textContent = t.artist;
+    document.querySelectorAll('.lyric-title b').forEach((el) => { el.textContent = t.title; });
+    document.querySelectorAll('.lyric-title span').forEach((el) => { el.textContent = t.artist; });
+    loadLyrics(t.id);
     go('lyrics');
   },
 
@@ -307,6 +314,7 @@ const Player = {
     if (el && this.audio.duration) {
       el.style.width = (this.audio.currentTime / this.audio.duration) * 100 + '%';
     }
+    syncLyric(this.audio.currentTime || 0);
   },
 
   next() {
@@ -383,3 +391,99 @@ document.getElementById('c-pass').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') GYConnect.submit();
 });
 bootstrap();
+
+
+/* ---------------- 歌词 ---------------- */
+
+/**
+ * 歌词来自服务端 /api/v1/lyrics/{id}：优先同目录 .lrc，其次内嵌歌词。
+ * 拿不到就明确写一句，而不是留着上一首的歌词误导人。
+ */
+async function loadLyrics(id) {
+  const base = GY.getBase();
+  const token = GY.store.get(GY.KEY.token);
+  LYRICS.length = 0;
+
+  if (base && token) {
+    try {
+      const res = await fetch(`${base}/api/v1/lyrics/${id}`, {
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      if (res.ok) {
+        const d = await res.json();
+        (d.lines || []).forEach((l) => LYRICS.push({ t: l.text, cls: '', timeMs: l.timeMs }));
+      }
+    } catch (e) {
+      console.warn('歌词加载失败', e);
+    }
+  }
+
+  if (!LYRICS.length) {
+    LYRICS.push({ t: '这首歌还没有歌词', cls: 'dim', timeMs: -1 });
+  }
+  renderLyrics();
+}
+
+function syncLyric(sec) {
+  if (!LYRICS.some((l) => l.timeMs >= 0)) return;
+  const ms = sec * 1000;
+  let idx = 0;
+  for (let i = 0; i < LYRICS.length; i++) {
+    if (LYRICS[i].timeMs <= ms) idx = i;
+    else break;
+  }
+  if (idx !== lyricIdx) setActiveLyric(idx);
+}
+
+/* ---------------- 运行日志 ---------------- */
+
+const GYLogs = {
+  items: [],
+
+  async open() {
+    document.getElementById('log-modal').classList.remove('hidden');
+    await this.load();
+  },
+
+  close() {
+    document.getElementById('log-modal').classList.add('hidden');
+  },
+
+  async load() {
+    const box = document.getElementById('log-box');
+    box.textContent = '加载中…';
+    const base = GY.getBase();
+    const token = GY.store.get(GY.KEY.token);
+    if (!base || !token) {
+      box.textContent = '还没有连接服务器';
+      return;
+    }
+    try {
+      const res = await fetch(`${base}/api/v1/system/logs?limit=400`, {
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      this.items = d.items || [];
+      box.innerHTML = this.items.length
+        ? this.items.slice().reverse().map((e) => {
+          const color = e.level === 'error' ? '#f2657a' : e.level === 'warn' ? '#f0a35e' : '#8b93a7';
+          return `<div style="display:flex;gap:8px;border-bottom:1px solid rgba(255,255,255,.05);padding:3px 0">
+            <span style="color:#6d7488;flex:none">${esc((e.time || '').slice(11))}</span>
+            <span style="color:${color};flex:none;width:38px">${esc(e.level)}</span>
+            <span style="color:#e8eaf0;word-break:break-all">${esc(e.msg)}</span>
+          </div>`;
+        }).join('')
+        : '<div style="color:#8b93a7;padding:20px;text-align:center">暂时没有日志</div>';
+    } catch (err) {
+      box.textContent = '加载失败：' + err.message;
+    }
+  },
+
+  copy() {
+    const text = this.items.map((e) => `${e.time} [${e.level}] ${e.msg}`).join('\n');
+    navigator.clipboard.writeText(text)
+      .then(() => updateConnLabel('已复制 ' + this.items.length + ' 条日志'))
+      .catch(() => updateConnLabel('复制失败'));
+  },
+};

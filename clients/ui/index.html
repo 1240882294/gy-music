@@ -212,6 +212,7 @@
           <div class="list-row"><span>用户名</span><b>admin</b></div>
           <div class="list-row"><span>角色</span><b>管理员</b></div>
           <div class="list-row"><span>修改密码</span><span class="dim">›</span></div>
+          <div class="list-row" onclick="GYLogs.open()"><span>运行日志</span><span class="dim">›</span></div>
           <div class="list-row"><span>退出登录</span><span class="dim">›</span></div>
         </div>
 
@@ -246,7 +247,20 @@
   </div>
 </div>
 
-<script src="app.js"></script>
+<!-- 运行日志 -->
+<div id="log-modal" class="modal hidden">
+  <div class="modal-card" style="max-width:640px">
+    <h3>运行日志</h3>
+    <p class="dim small">来自服务端最近 400 条，容器重启后清空。</p>
+    <div id="log-box" style="max-height:52vh;overflow:auto;font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace"></div>
+    <div class="modal-foot">
+      <button class="ghost-btn" onclick="GYLogs.close()">关闭</button>
+      <button class="ghost-btn" onclick="GYLogs.copy()">复制</button>
+      <button class="ghost-btn" onclick="GYLogs.load()" style="background:#8b7cf6;color:#fff">刷新</button>
+    </div>
+  </div>
+</div>
+
 <!-- 播放器内核 -->
 <audio id="audio" preload="metadata"></audio>
 

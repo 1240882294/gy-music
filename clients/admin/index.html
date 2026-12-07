@@ -31,6 +31,7 @@
       <a class="nav-item" data-page="plugins">插件与音源</a>
       <a class="nav-item" data-page="users">用户</a>
       <a class="nav-item" data-page="downloads">下载任务</a>
+      <a class="nav-item" data-page="logs">日志</a>
       <a class="nav-item" data-page="settings">设置</a>
       <a class="nav-item" data-page="update">版本与更新</a>
     </nav>
@@ -91,10 +92,51 @@
     <!-- 下载 -->
     <section class="page hidden" id="page-downloads">
       <header class="page-head">
-        <div><h2>下载任务</h2><p class="muted">数据来自 SQMusic 的 task/list</p></div>
-        <button class="btn ghost" onclick="App.loadDownloads()">刷新</button>
+        <div><h2>下载任务</h2><p class="muted">来自 SQMusic，只看成败与原因</p></div>
+        <div class="row-gap">
+          <span id="dl-summary" class="muted small"></span>
+          <button class="btn ghost" onclick="App.loadDownloads()">刷新</button>
+        </div>
       </header>
-      <div class="card"><pre id="dl-raw" class="raw muted">点击刷新加载</pre></div>
+
+      <div id="dl-note" class="card tip hidden">
+        <p class="muted" id="dl-note-text"></p>
+      </div>
+
+      <div class="card">
+        <table class="tbl">
+          <thead><tr><th>歌曲</th><th>歌手</th><th>音质</th><th>状态</th><th>更新时间</th><th>说明</th></tr></thead>
+          <tbody id="dl-rows"><tr><td colspan="6" class="muted center">点击刷新加载</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <details id="dl-details" ontoggle="App.onRawToggle()">
+          <summary class="muted small">原始返回（只在排查接口变化时需要）</summary>
+          <pre id="dl-raw" class="raw muted">展开后加载</pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- 日志 -->
+    <section class="page hidden" id="page-logs">
+      <header class="page-head">
+        <div><h2>日志</h2><p class="muted">服务端最近的运行日志，重启后清空</p></div>
+        <div class="row-gap">
+          <select id="log-level" class="input" style="width:120px" onchange="App.loadLogs()">
+            <option value="all">全部级别</option>
+            <option value="error">仅错误</option>
+            <option value="warn">仅警告</option>
+            <option value="info">仅信息</option>
+          </select>
+          <label class="muted small log-auto"><input type="checkbox" id="log-auto" onchange="App.toggleLogAuto()"> 自动刷新</label>
+          <button class="btn ghost" onclick="App.loadLogs()">刷新</button>
+          <button class="btn text" onclick="App.copyLogs()">复制</button>
+        </div>
+      </header>
+      <div class="card">
+        <div id="log-list" class="log-list muted small">加载中…</div>
+      </div>
     </section>
 
     <!-- 用户 -->

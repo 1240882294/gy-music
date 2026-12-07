@@ -38,8 +38,8 @@ func (a *App) putSetting(ctx context.Context, key string, v any) error {
 // ---------------------------------------------------------------- plugins
 
 type Source struct {
-	ID      string `json:"id"`      // sqmusic 的 plugName
-	Label   string `json:"label"`   // 中文名
+	ID      string `json:"id"`    // sqmusic 的 plugName
+	Label   string `json:"label"` // 中文名
 	Enabled bool   `json:"enabled"`
 }
 

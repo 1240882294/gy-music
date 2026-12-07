@@ -57,6 +57,7 @@ const App = {
 
   logout() {
     localStorage.removeItem('ms_token');
+    clearInterval(this._logTimer);
     this.token = '';
     document.getElementById('app').classList.add('hidden');
     document.getElementById('login').classList.remove('hidden');
@@ -81,6 +82,7 @@ const App = {
     if (page === 'plugins') this.loadPlugins();
     if (page === 'users') this.loadUsers();
     if (page === 'downloads') this.loadDownloads();
+    if (page === 'logs') this.loadLogs();
     if (page === 'settings') { this.loadSystemInfo(); this.loadNetwork(); }
     if (page === 'update') this.checkUpdate();
   },
@@ -498,16 +500,112 @@ const App = {
       <button class="btn text" onclick="navigator.clipboard.writeText('${esc(cmd)}')">复制</button></div>`;
   },
 
-  // ---------------- 下载 / 设置 ----------------
+  // ---------------- 下载 ----------------
+  /**
+   * 下载任务只展示「哪首歌、什么音质、成功还是失败」。
+   * 上游 SQMusic 的 download_info 实体字段很多，界面不该照搬它的内部结构。
+   */
   async loadDownloads() {
+    const rows = document.getElementById('dl-rows');
+    const note = document.getElementById('dl-note');
+    rows.innerHTML = '<tr><td colspan="6" class="muted center">加载中…</td></tr>';
+    note.classList.add('hidden');
+    try {
+      const r = await this.api('/api/v1/downloads');
+      this.downloads = r;
+      document.getElementById('dl-summary').textContent = r.summary
+        ? `共 ${r.summary.total} · 成功 ${r.summary.success} · 失败 ${r.summary.failed} · 进行中 ${r.summary.running + r.summary.waiting}`
+        : '';
+
+      if (r.note) {
+        note.classList.remove('hidden');
+        document.getElementById('dl-note-text').textContent = r.note;
+      }
+      if (!r.items || !r.items.length) {
+        rows.innerHTML = '<tr><td colspan="6" class="muted center">还没有下载任务</td></tr>';
+        return;
+      }
+
+      const badgeMap = {
+        success: ['ok', '成功'],
+        error: ['err', '失败'],
+        loading: ['warn', '下载中'],
+        supplement: ['warn', '补充下载'],
+        retry: ['warn', '等待重试'],
+        waiting: ['off', '排队中'],
+        unknown: ['off', '未知'],
+      };
+      rows.innerHTML = r.items.map((t) => {
+        const [cls, text] = badgeMap[t.status] || ['off', t.statusText || t.status];
+        const label = t.statusText && t.statusText !== text ? `${text} · ${esc(t.statusText)}` : text;
+        const name = esc(t.title) + (t.album ? `<div class="muted small">${esc(t.album)}</div>` : '');
+        return `<tr>
+          <td>${name}</td>
+          <td class="muted">${esc(t.artist || '—')}</td>
+          <td>${t.quality ? `<span class="badge off">${esc(t.quality)}</span>` : '<span class="muted">—</span>'}</td>
+          <td><span class="badge ${cls}">${label}</span></td>
+          <td class="muted small">${esc((t.updatedAt || '').slice(5, 16) || '—')}</td>
+          <td class="muted small">${t.message ? esc(t.message) : '—'}</td>
+        </tr>`;
+      }).join('');
+    } catch (err) {
+      rows.innerHTML = `<tr><td colspan="6" class="muted center">加载失败：${esc(err.message)}</td></tr>`;
+    }
+  },
+
+  // 原始返回默认不加载：正常用不到，还会把几十 KB 的实体字段拖下来
+  onRawToggle() {
+    const d = document.getElementById('dl-details');
+    if (!d.open || this._rawLoaded) return;
+    this._rawLoaded = true;
+    this.loadDownloadsRaw();
+  },
+
+  async loadDownloadsRaw() {
     const el = document.getElementById('dl-raw');
     el.textContent = '加载中…';
     try {
-      const r = await this.api('/api/v1/downloads');
-      el.textContent = r.note ? '提示：' + r.note : JSON.stringify(r.raw, null, 2);
+      const r = await this.api('/api/v1/downloads?raw=1');
+      el.textContent = r.raw ? JSON.stringify(r.raw, null, 2) : '上游没有返回内容';
     } catch (err) {
       el.textContent = '加载失败：' + err.message;
     }
+  },
+
+  // ---------------- 日志 ----------------
+  async loadLogs() {
+    const el = document.getElementById('log-list');
+    const level = (document.getElementById('log-level') || {}).value || 'all';
+    try {
+      const r = await this.api('/api/v1/system/logs?limit=400&level=' + encodeURIComponent(level));
+      this.logs = r.items || [];
+      if (!this.logs.length) {
+        el.innerHTML = '<div class="empty-note">这个级别下没有日志</div>';
+        return;
+      }
+      // 最新的在上面，省得每次都滚到底部
+      el.innerHTML = this.logs.slice().reverse().map((e) => `
+        <div class="log-row">
+          <span class="t">${esc((e.time || '').slice(11))}</span>
+          <span class="lv ${esc(e.level)}">${esc(e.level)}</span>
+          <span class="m">${esc(e.msg)}</span>
+        </div>`).join('');
+    } catch (err) {
+      el.innerHTML = `<div class="empty-note">加载失败：${esc(err.message)}</div>`;
+    }
+  },
+
+  toggleLogAuto() {
+    const on = document.getElementById('log-auto').checked;
+    clearInterval(this._logTimer);
+    if (on) this._logTimer = setInterval(() => this.loadLogs(), 5000);
+  },
+
+  copyLogs() {
+    const text = (this.logs || []).map((e) => `${e.time} [${e.level}] ${e.msg}`).join('\n');
+    navigator.clipboard.writeText(text)
+      .then(() => this.toast('已复制 ' + (this.logs || []).length + ' 条日志'))
+      .catch(() => this.toast('复制失败，浏览器不允许访问剪贴板', 'fail'));
   },
 
   async loadSystemInfo() {

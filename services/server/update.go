@@ -187,12 +187,12 @@ func (a *App) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 
 	if token == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       false,
-			"started":  false,
-			"message":  "未启用自动更新。执行下面的命令即可完成更新。",
-			"target":   info.Latest,
-			"command":  "docker compose pull && docker compose up -d",
-			"manual":   true,
+			"ok":      false,
+			"started": false,
+			"message": "未启用自动更新。执行下面的命令即可完成更新。",
+			"target":  info.Latest,
+			"command": "docker compose pull && docker compose up -d",
+			"manual":  true,
 		})
 		return
 	}

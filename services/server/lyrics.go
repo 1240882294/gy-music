@@ -1,0 +1,205 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/dhowden/tag"
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+// 歌词：优先同名 .lrc，其次同目录唯一的 .lrc，最后退回音频文件里的内嵌歌词。
+//
+// 不做在线搜词。那需要打第三方接口，还得为每首歌做模糊匹配，
+// 匹配错了比没有歌词更糟；本地文件命中率高且完全离线。
+
+type LyricLine struct {
+	TimeMS int    `json:"timeMs"` // -1 表示无时间轴（纯文本歌词）
+	Text   string `json:"text"`
+}
+
+type Lyrics struct {
+	Source string      `json:"source"` // lrc | embedded | none
+	File   string      `json:"file,omitempty"`
+	Lines  []LyricLine `json:"lines"`
+}
+
+var (
+	// [mm:ss] / [mm:ss.xx] / [mm:ss.xxx] / [mm:ss:xx]
+	lrcTimeRe   = regexp.MustCompile(`\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]`)
+	lrcOffsetRe = regexp.MustCompile(`\[offset:\s*([+-]?\d+)\s*\]`)
+)
+
+func (a *App) handleLyrics(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(params(r)["id"], 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad_request", "invalid id")
+		return
+	}
+	rel, _, err := a.trackPath(r.Context(), id)
+	if err != nil || rel == "" {
+		writeErr(w, 404, "not_found", "track not found")
+		return
+	}
+	full := filepath.Join(a.cfg.MusicDir, filepath.FromSlash(rel))
+
+	if p, ok := findLRC(full); ok {
+		if b, err := os.ReadFile(p); err == nil {
+			if lines := parseLRC(decodeLyricText(b)); len(lines) > 0 {
+				writeJSON(w, 200, Lyrics{Source: "lrc", File: filepath.Base(p), Lines: lines})
+				return
+			}
+		}
+	}
+
+	if raw := readEmbeddedLyrics(full); strings.TrimSpace(raw) != "" {
+		if lines := parseLRC(raw); len(lines) > 0 {
+			writeJSON(w, 200, Lyrics{Source: "embedded", Lines: lines})
+			return
+		}
+	}
+
+	writeJSON(w, 200, Lyrics{Source: "none", Lines: []LyricLine{}})
+}
+
+// findLRC 返回与音频同名的 .lrc；没有同名时，仅在同目录只有一首歌的情况下
+// 才认那唯一的 .lrc —— 一张专辑一个目录时，随便拿一个 .lrc 张冠李戴更糟。
+func findLRC(audioPath string) (string, bool) {
+	base := strings.TrimSuffix(audioPath, filepath.Ext(audioPath))
+
+	for _, ext := range []string{".lrc", ".LRC"} {
+		if st, err := os.Stat(base + ext); err == nil && !st.IsDir() {
+			return base + ext, true
+		}
+	}
+
+	dir := filepath.Dir(audioPath)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+
+	want := strings.ToLower(filepath.Base(base))
+	var anyLRC string
+	audios := 0
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".lrc" {
+			p := filepath.Join(dir, e.Name())
+			if strings.ToLower(strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))) == want {
+				return p, true
+			}
+			if anyLRC == "" {
+				anyLRC = p
+			}
+			continue
+		}
+		if audioExt[ext] {
+			audios++
+		}
+	}
+	if anyLRC != "" && audios <= 1 {
+		return anyLRC, true
+	}
+	return "", false
+}
+
+func readEmbeddedLyrics(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	md, err := tag.ReadFrom(f)
+	if err != nil {
+		return ""
+	}
+	return md.Lyrics()
+}
+
+// decodeLyricText 处理两种现实里最常见的情况：带 BOM 的 UTF-8，和 GBK/GB18030。
+// 国内很多歌词站下载下来就是 GBK，直接当 UTF-8 读会整篇乱码。
+func decodeLyricText(b []byte) string {
+	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	if out, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b); err == nil {
+		return string(out)
+	}
+	return string(b)
+}
+
+// parseLRC 同时兼容「带时间轴」和「纯文本」两种歌词。
+// 一行多个时间标签（副歌复用）会展开成多行，这是 LRC 的标准写法。
+func parseLRC(text string) []LyricLine {
+	text = strings.TrimPrefix(text, "\ufeff")
+
+	offset := 0
+	if m := lrcOffsetRe.FindStringSubmatch(text); len(m) == 2 {
+		offset, _ = strconv.Atoi(m[1])
+	}
+
+	out := make([]LyricLine, 0, 64)
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if line == "" {
+			continue
+		}
+
+		times := lrcTimeRe.FindAllStringSubmatch(line, -1)
+		if len(times) == 0 {
+			// [ar:xxx] [ti:xxx] 这类元信息跳过，其余当纯文本歌词
+			if strings.HasPrefix(line, "[") && strings.Contains(line, ":") {
+				continue
+			}
+			out = append(out, LyricLine{TimeMS: -1, Text: line})
+			continue
+		}
+
+		body := strings.TrimSpace(lrcTimeRe.ReplaceAllString(line, ""))
+		for _, m := range times {
+			min, _ := strconv.Atoi(m[1])
+			sec, _ := strconv.Atoi(m[2])
+			ms := 0
+			switch len(m[3]) {
+			case 1:
+				ms, _ = strconv.Atoi(m[3])
+				ms *= 100
+			case 2:
+				ms, _ = strconv.Atoi(m[3])
+				ms *= 10
+			case 3:
+				ms, _ = strconv.Atoi(m[3])
+			}
+			t := min*60000 + sec*1000 + ms - offset
+			if t < 0 {
+				t = 0
+			}
+			out = append(out, LyricLine{TimeMS: t, Text: body})
+		}
+	}
+
+	// 有时间轴才排序；纯文本保持原顺序
+	timed := false
+	for _, l := range out {
+		if l.TimeMS >= 0 {
+			timed = true
+			break
+		}
+	}
+	if timed {
+		sort.SliceStable(out, func(i, j int) bool { return out[i].TimeMS < out[j].TimeMS })
+	}
+	return out
+}

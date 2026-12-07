@@ -259,3 +259,18 @@ select.input { appearance: none; cursor: pointer; }
   flex: 1; min-width: 220px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px;
   color: #d6d3f5; background: rgba(0, 0, 0, .35); padding: 7px 10px; border-radius: 8px;
 }
+
+/* 日志看板 */
+.log-auto { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.log-list { max-height: 62vh; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.log-row { display: flex; gap: 10px; padding: 5px 2px; border-bottom: 1px solid var(--line); }
+.log-row:last-child { border-bottom: 0; }
+.log-row .t { color: var(--muted); white-space: nowrap; font-size: 11.5px; }
+.log-row .lv { flex: none; width: 44px; font-size: 11px; text-transform: uppercase; }
+.log-row .lv.info { color: var(--muted); }
+.log-row .lv.warn { color: var(--warn); }
+.log-row .lv.error { color: var(--err); }
+.log-row .m { color: var(--text); white-space: pre-wrap; word-break: break-all; }
+.empty-note { padding: 22px; text-align: center; color: var(--muted); }
+
+.badge.err { background: rgba(242, 101, 122, .14); color: var(--err); }

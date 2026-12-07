@@ -80,13 +80,23 @@ class Api {
             "GET" -> r.get()
             else -> r.method(method, (body?.toString() ?: "{}").toRequestBody("application/json".toMediaType()))
         }
-        http.newCall(r.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val msg = runCatching { JSONObject(text).optString("message") }.getOrDefault("HTTP ${resp.code}")
-                throw RuntimeException(msg.ifBlank { "HTTP ${resp.code}" })
+        try {
+            http.newCall(r.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(text).optString("message") }
+                        .getOrDefault("HTTP ${resp.code}")
+                    Logs.add("http", "$method $path → ${resp.code} ${msg.take(120)}")
+                    throw RuntimeException(msg.ifBlank { "HTTP ${resp.code}" })
+                }
+                return text
             }
-            return text
+        } catch (e: RuntimeException) {
+            throw e
+        } catch (e: Exception) {
+            // 网络层异常（超时、DNS、连接被拒）最容易在日志里看出原因
+            Logs.add("http", "$method $path 失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim())
+            throw e
         }
     }
 
@@ -99,12 +109,14 @@ class Api {
         Store.user = o.optString("user")
         Store.displayName = o.optString("displayName")
         Store.role = o.optString("role", "user")
+        Logs.add("auth", "登录成功：${Store.user} @ $base")
         o
     }
 
     suspend fun tracks(limit: Int = 100): List<Track> = withContext(Dispatchers.IO) {
         val text = request("/api/v1/library/tracks?limit=$limit")
         val arr = JSONObject(text).optJSONArray("items") ?: return@withContext emptyList()
+        Logs.add("library", "曲库返回 ${arr.length()} 首")
         buildList {
             for (i in 0 until arr.length()) {
                 val t = arr.getJSONObject(i)
@@ -122,6 +134,29 @@ class Api {
                         hasCover = t.optBoolean("hasCover", false),
                     ),
                 )
+            }
+        }
+    }
+
+    suspend fun lyrics(id: Long): List<LyricLine> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/lyrics/$id")
+        val arr = JSONObject(text).optJSONArray("lines") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(LyricLine(o.optInt("timeMs", -1), o.optString("text")))
+            }
+        }
+    }
+
+    /** 服务端最近日志，仅管理员可读；普通账号会拿到 403，界面按失败处理。 */
+    suspend fun serverLogs(limit: Int = 300): List<ServerLog> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/system/logs?limit=$limit")
+        val arr = JSONObject(text).optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(ServerLog(o.optString("time"), o.optString("level"), o.optString("msg")))
             }
         }
     }

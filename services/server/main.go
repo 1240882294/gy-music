@@ -98,6 +98,9 @@ func (r *Router) match(method, path string) (*route, map[string]string) {
 // ---------------------------------------------------------------- main
 
 func main() {
+	// 先接管日志，再打任何一条 —— 否则启动阶段的错误进不了日志看板
+	captureLogs()
+
 	cfg := Config{
 		Port:        env("PORT", "8080"),
 		DatabaseURL: env("DATABASE_URL", "postgres://music:music@localhost:5432/music?sslmode=disable"),
@@ -253,6 +256,9 @@ func (a *App) logRequest(r *http.Request, d time.Duration) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/stream/") {
 		return // 流式请求不刷日志
 	}
+	if r.URL.Path == "/api/v1/system/logs" {
+		return // 看日志这个动作本身别刷屏
+	}
 	log.Printf("%s %s %s", r.Method, r.URL.Path, d.Round(time.Millisecond))
 }
 
@@ -282,6 +288,7 @@ func (a *App) routes() *Router {
 	// 网络（内外网识别辅助）
 	r.Handle("GET", "/api/v1/system/network", true, a.handleNetworkInfo)
 	r.Handle("PUT", "/api/v1/system/network", true, a.handleSetNetworkInfo)
+	r.Handle("GET", "/api/v1/system/logs", true, a.handleLogs)
 
 	// 曲库
 	r.Handle("POST", "/api/v1/library/scan", true, a.handleScan)
@@ -289,6 +296,7 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/library/tracks", true, a.handleTracks)
 	r.Handle("GET", "/api/v1/stream/{id}", true, a.handleStream)
 	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
+	r.Handle("GET", "/api/v1/lyrics/{id}", true, a.handleLyrics)
 
 	// 搜索 / 下载
 	r.Handle("GET", "/api/v1/search", true, a.handleSearch)

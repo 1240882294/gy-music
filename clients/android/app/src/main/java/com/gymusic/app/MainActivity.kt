@@ -1,5 +1,7 @@
 package com.gymusic.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,16 +15,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -50,6 +57,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
+import com.gymusic.app.data.Logs
+import com.gymusic.app.data.LyricLine
+import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.Track
 import com.gymusic.app.player.PlaybackService
@@ -63,6 +73,7 @@ import com.gymusic.app.ui.GYText
 import com.gymusic.app.ui.GYTheme
 import com.gymusic.app.ui.ProgressLine
 import com.gymusic.app.update.Updater
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -109,6 +120,8 @@ private fun Root(controller: MediaController?) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var showUpdate by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var showLyric by remember { mutableStateOf(false) }
 
     // 把播放器的真实状态和错误接到界面上。
     // 之前没有任何监听，遇到 401/404 时用户只看到"没声音、进度不动"，无从判断。
@@ -116,6 +129,7 @@ private fun Root(controller: MediaController?) {
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
                 error = "播放失败：${e.errorCodeName}（${e.message ?: "无详情"}）"
+                Logs.add("player", "${e.errorCodeName} ${e.message ?: ""}".trim())
                 playing = false
             }
 
@@ -154,6 +168,7 @@ private fun Root(controller: MediaController?) {
                 Text("GY Music", color = GYText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 DimText("${tracks.size} 首 · ${Store.server.removePrefix("http://").removePrefix("https://")}")
             }
+            TextButton(onClick = { showLogs = true }) { Text("日志", color = GYDim) }
             TextButton(onClick = { showUpdate = true }) { Text("更新", color = GYPrimary) }
             TextButton(onClick = {
                 Store.token = ""
@@ -194,6 +209,7 @@ private fun Root(controller: MediaController?) {
                 api = api,
                 track = current!!,
                 playing = playing,
+                onLyric = { showLyric = true },
                 onToggle = {
                     controller?.let { if (it.isPlaying) it.pause() else it.play() }
                     playing = !playing
@@ -217,6 +233,12 @@ private fun Root(controller: MediaController?) {
 
     if (showUpdate) {
         UpdateDialog(api, onClose = { showUpdate = false })
+    }
+    if (showLogs) {
+        LogsDialog(api, onClose = { showLogs = false })
+    }
+    if (showLyric && current != null) {
+        LyricsDialog(api, controller, current!!, onClose = { showLyric = false })
     }
 }
 
@@ -270,12 +292,14 @@ private fun MiniPlayer(
     api: Api,
     track: Track,
     playing: Boolean,
+    onLyric: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
+            .clickable(onClick = onLyric)
             .padding(10.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(Brush.verticalGradient(listOf(Color(0xFF1B1B25), GYCard)))
@@ -463,4 +487,197 @@ private fun UpdateDialog(api: Api, onClose: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onClose) { Text("关闭", color = GYDim) } },
     )
+}
+
+
+/* ---------------------------------------------------------------- 歌词弹窗 */
+
+/**
+ * 歌词面板。
+ *
+ * 高亮不用定时器猜，而是直接读播放器的 currentPosition —— 拖动进度、暂停、
+ * 换歌之后都能对上。没有时间轴（纯文本歌词）时只显示，不做高亮。
+ */
+@Composable
+private fun LyricsDialog(
+    api: Api,
+    controller: MediaController?,
+    track: Track,
+    onClose: () -> Unit,
+) {
+    var lines by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var posMs by remember { mutableStateOf(0) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(track.id) {
+        loading = true
+        lines = runCatching { api.lyrics(track.id) }.getOrElse {
+            Logs.add("lyrics", "加载失败：${it.message}")
+            emptyList()
+        }
+        loading = false
+        Logs.add("lyrics", "${track.title} · ${lines.size} 行")
+    }
+
+    // 400ms 足够跟手，又不会因为每帧读一次 controller 而掉帧
+    LaunchedEffect(controller) {
+        while (true) {
+            posMs = controller?.currentPosition?.toInt() ?: 0
+            delay(400)
+        }
+    }
+
+    val active = lines.indices.lastOrNull { lines[it].timeMs in 0..posMs } ?: -1
+    LaunchedEffect(active) {
+        if (active >= 0) listState.animateScrollToItem(active)
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text(track.title, color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Spacer(Modifier.height(3.dp))
+                DimText(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "), 12)
+                Spacer(Modifier.height(16.dp))
+
+                when {
+                    loading -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = GYPrimary)
+                    }
+
+                    lines.isEmpty() -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "这首歌还没有歌词\n把同名 .lrc 放到歌曲目录即可",
+                            color = GYDim,
+                            fontSize = 13.sp,
+                        )
+                    }
+
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    ) {
+                        itemsIndexed(lines) { i, line ->
+                            Text(
+                                line.text.ifBlank { "·" },
+                                color = if (i == active) GYPrimary else GYDim,
+                                fontSize = if (i == active) 16.sp else 14.sp,
+                                fontWeight = if (i == active) FontWeight.Medium else FontWeight.Normal,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) { Text("关闭", color = GYDim) }
+                }
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 日志弹窗 */
+
+/**
+ * 本地日志与服务端日志放在同一个面板里：
+ * 用户遇到问题时，先看本地（选路/播放失败），再看服务端（扫描/鉴权）。
+ */
+@Composable
+private fun LogsDialog(api: Api, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    var tab by remember { mutableStateOf(0) } // 0 = 本机，1 = 服务端
+    var local by remember { mutableStateOf(Logs.snapshot()) }
+    var server by remember { mutableStateOf<List<ServerLog>>(emptyList()) }
+    var err by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tab) {
+        err = ""
+        if (tab == 1) {
+            loading = true
+            runCatching { api.serverLogs() }
+                .onSuccess { server = it }
+                .onFailure { err = it.message ?: "加载失败" }
+            loading = false
+        } else {
+            local = Logs.snapshot()
+        }
+    }
+
+    fun copyAll() {
+        val text = if (tab == 0) {
+            Logs.text()
+        } else {
+            server.joinToString("\n") { "${it.time} [${it.level}] ${it.msg}" }
+        }
+        val cm = ctx.getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText("gy-music-logs", text))
+        Logs.add("logs", "已复制 ${if (tab == 0) "本地" else "服务端"}日志")
+        local = Logs.snapshot()
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("运行日志", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                DimText("出问题时把这里的内容复制出来，比描述现象有用", 12)
+                Spacer(Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { tab = 0 }) {
+                        Text("本机 (${local.size})", color = if (tab == 0) GYPrimary else GYDim, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { tab = 1 }) {
+                        Text("服务端", color = if (tab == 1) GYPrimary else GYDim, fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+
+                when {
+                    loading -> Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = GYPrimary)
+                    }
+
+                    err.isNotBlank() -> Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Text("读取失败：$err", color = Color(0xFFF2657A), fontSize = 13.sp)
+                    }
+
+                    tab == 0 && local.isEmpty() -> Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Text("还没有日志", color = GYDim, fontSize = 13.sp)
+                    }
+
+                    tab == 1 && server.isEmpty() -> Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Text("服务端没有返回日志（普通账号无权查看）", color = GYDim, fontSize = 13.sp)
+                    }
+
+                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                        if (tab == 0) {
+                            items(local.asReversed()) { line ->
+                                Text(line, color = GYDim, fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))
+                            }
+                        } else {
+                            items(server.asReversed()) { e ->
+                                val c = when (e.level) {
+                                    "error" -> Color(0xFFF2657A)
+                                    "warn" -> Color(0xFFF0A35E)
+                                    else -> GYText
+                                }
+                                Text("${e.time.takeLast(8)} [${e.level}] ${e.msg}", color = c, fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { copyAll() }) { Text("复制", color = GYPrimary) }
+                    TextButton(onClick = onClose) { Text("关闭", color = GYDim) }
+                }
+            }
+        }
+    }
 }

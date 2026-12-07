@@ -40,3 +40,10 @@ data class UpdateInfo(
     val sources: List<String>,
     val error: String,
 )
+
+
+/** 一行歌词。timeMs 为 -1 表示没有时间轴（纯文本歌词）。 */
+data class LyricLine(val timeMs: Int, val text: String)
+
+/** 服务端日志条目。 */
+data class ServerLog(val time: String, val level: String, val msg: String)
