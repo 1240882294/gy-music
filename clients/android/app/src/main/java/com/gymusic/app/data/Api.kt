@@ -179,6 +179,49 @@ class Api {
         JSONObject(text).optBoolean("recorded", false)
     }
 
+    /** 曲库内搜索：标题、歌手、专辑、流派。 */
+    suspend fun search(q: String, limit: Int = 50): List<Track> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/library/search?limit=$limit&q=${java.net.URLEncoder.encode(q, "UTF-8")}")
+        parseTracks(text)
+    }
+
+    // ---------------------------------------------------------------- 歌单
+
+    suspend fun playlists(): List<Playlist> = withContext(Dispatchers.IO) {
+        val arr = JSONObject(request("/api/v1/playlists")).optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONObject(i)
+                add(
+                    Playlist(
+                        id = p.optLong("id"),
+                        name = p.optString("name"),
+                        trackCount = p.optInt("trackCount"),
+                        durationMs = p.optLong("durationMs"),
+                        coverTrackId = p.optLong("coverTrackId"),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun createPlaylist(name: String): Playlist = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("name", name)
+        val o = JSONObject(request("/api/v1/playlists", "POST", body))
+        Playlist(
+            id = o.optLong("id"),
+            name = o.optString("name"),
+            trackCount = 0,
+            durationMs = 0,
+        )
+    }
+
+    suspend fun addToPlaylist(playlistId: Long, trackId: Long): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("trackId", trackId)
+        request("/api/v1/playlists/$playlistId/items", "POST", body)
+        true
+    }
+
     suspend fun lyrics(id: Long): List<LyricLine> = withContext(Dispatchers.IO) {
         val text = request("/api/v1/lyrics/$id")
         val arr = JSONObject(text).optJSONArray("lines") ?: return@withContext emptyList()

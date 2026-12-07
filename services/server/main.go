@@ -298,6 +298,24 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/cover/{id}", true, a.handleCover)
 	r.Handle("GET", "/api/v1/lyrics/{id}", true, a.handleLyrics)
 
+	// 搜索 / 歌手 / 专辑 / 聆听报告
+	r.Handle("GET", "/api/v1/library/search", true, a.handleLibrarySearch)
+	r.Handle("GET", "/api/v1/library/albums", true, a.handleAlbums)
+	r.Handle("GET", "/api/v1/library/albums/tracks", true, a.handleAlbumTracks)
+	r.Handle("GET", "/api/v1/library/artists", true, a.handleArtists)
+	r.Handle("GET", "/api/v1/library/artists/tracks", true, a.handleArtistTracks)
+	r.Handle("GET", "/api/v1/stats/listening", true, a.handleListeningStats)
+
+	// 歌单
+	r.Handle("GET", "/api/v1/playlists", true, a.handlePlaylists)
+	r.Handle("POST", "/api/v1/playlists", true, a.handleCreatePlaylist)
+	r.Handle("GET", "/api/v1/playlists/{id}", true, a.handlePlaylistDetail)
+	r.Handle("PATCH", "/api/v1/playlists/{id}", true, a.handleUpdatePlaylist)
+	r.Handle("DELETE", "/api/v1/playlists/{id}", true, a.handleDeletePlaylist)
+	r.Handle("POST", "/api/v1/playlists/{id}/items", true, a.handlePlaylistAdd)
+	r.Handle("DELETE", "/api/v1/playlists/{id}/items/{trackId}", true, a.handlePlaylistRemove)
+	r.Handle("PUT", "/api/v1/playlists/{id}/order", true, a.handlePlaylistOrder)
+
 	// 收藏 / 播放历史 / 每日推荐
 	r.Handle("GET", "/api/v1/favorites", true, a.handleFavorites)
 	r.Handle("GET", "/api/v1/favorites/ids", true, a.handleFavoriteIDs)

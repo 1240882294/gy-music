@@ -60,6 +60,7 @@ import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
 import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
+import com.gymusic.app.data.Playlist
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.Track
@@ -124,6 +125,12 @@ private fun Root(controller: MediaController?) {
     var showUpdate by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var showLyric by remember { mutableStateOf(false) }
+    var showPlaylists by remember { mutableStateOf(false) }
+
+    // 搜索：输入停顿 300ms 再请求，避免每敲一个字打一次后端
+    var query by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
 
     // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
     var tab by remember { mutableStateOf(0) }
@@ -211,6 +218,23 @@ private fun Root(controller: MediaController?) {
         tabLoading = false
     }
 
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isBlank()) {
+            searchResults = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300)
+        searching = true
+        runCatching { api.search(q) }
+            .onSuccess { searchResults = it }
+            .onFailure {
+                error = "搜索失败：${it.message}"
+                Logs.add("search", "$q ${it.message}")
+            }
+        searching = false
+    }
+
     if (!loggedIn) {
         ConnectScreen(api) {
             loggedIn = true
@@ -218,12 +242,13 @@ private fun Root(controller: MediaController?) {
         return
     }
 
-    val shown = when (tab) {
+    val baseList = when (tab) {
         1 -> favorites
         2 -> history
         3 -> daily
         else -> tracks
     }
+    val shown = if (query.isNotBlank()) searchResults else baseList
     val queue = if (shown.any { it.id == current?.id }) shown else tracks
 
     Column(Modifier.fillMaxSize()) {
@@ -236,12 +261,25 @@ private fun Root(controller: MediaController?) {
                 Text("GY Music", color = GYText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 DimText("${tracks.size} 首 · ${Store.server.removePrefix("http://").removePrefix("https://")}")
             }
-            TextButton(onClick = { showLogs = true }) { Text("日志", color = GYDim) }
-            TextButton(onClick = { showUpdate = true }) { Text("更新", color = GYPrimary) }
-            TextButton(onClick = {
-                Store.token = ""
-                loggedIn = false
-            }) { Text("退出", color = GYDim) }
+            TextButton(
+                onClick = { showPlaylists = true },
+                contentPadding = PaddingValues(horizontal = 7.dp),
+            ) { Text("歌单", color = GYDim) }
+            TextButton(
+                onClick = { showLogs = true },
+                contentPadding = PaddingValues(horizontal = 7.dp),
+            ) { Text("日志", color = GYDim) }
+            TextButton(
+                onClick = { showUpdate = true },
+                contentPadding = PaddingValues(horizontal = 7.dp),
+            ) { Text("更新", color = GYPrimary) }
+            TextButton(
+                onClick = {
+                    Store.token = ""
+                    loggedIn = false
+                },
+                contentPadding = PaddingValues(horizontal = 7.dp),
+            ) { Text("退出", color = GYDim) }
         }
 
         // 四个入口：曲库 / 喜欢 / 最近 / 推荐
@@ -263,6 +301,25 @@ private fun Root(controller: MediaController?) {
             }
         }
 
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("搜索曲目、歌手、专辑", color = GYDim, fontSize = 13.sp) },
+            leadingIcon = { Text("⌕", color = GYDim, fontSize = 17.sp) },
+            trailingIcon = {
+                if (searching) {
+                    CircularProgressIndicator(Modifier.height(16.dp).width(16.dp), color = GYPrimary, strokeWidth = 2.dp)
+                } else if (query.isNotBlank()) {
+                    TextButton(
+                        onClick = { query = "" },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) { Text("×", color = GYDim, fontSize = 16.sp) }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        )
+
         if (loading) {
             Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = GYPrimary)
@@ -277,10 +334,11 @@ private fun Root(controller: MediaController?) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            when (tab) {
-                                1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
-                                2 -> "还没有播放记录\n随便放一首就有了"
-                                3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
+                            when {
+                                query.isNotBlank() -> "没有找到「${query.trim()}」\n换个关键词试试"
+                                tab == 1 -> "还没有喜欢的歌\n点右侧心形收藏，换设备也能看到"
+                                tab == 2 -> "还没有播放记录\n随便放一首就有了"
+                                tab == 3 -> "推荐需要先有曲库\n扫描完成后这里会自动出现"
                                 else -> "曲库是空的\n先去管理后台扫描一次"
                             },
                             color = GYDim,
@@ -328,6 +386,9 @@ private fun Root(controller: MediaController?) {
     }
     if (showLyric && current != null) {
         LyricsDialog(api, controller, current!!, onClose = { showLyric = false })
+    }
+    if (showPlaylists) {
+        PlaylistsDialog(api, current, onClose = { showPlaylists = false })
     }
 }
 
@@ -673,6 +734,123 @@ private fun LyricsDialog(
                                 fontWeight = if (i == active) FontWeight.Medium else FontWeight.Normal,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
                             )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) { Text("关闭", color = GYDim) }
+                }
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 歌单弹窗 */
+
+/**
+ * 歌单放在弹窗里，而不是再加一个底部 tab：
+ * 手机上第五个 tab 会把文字挤到换行，而"把当前这首收进歌单"本来就是低频动作。
+ */
+@Composable
+private fun PlaylistsDialog(api: Api, current: Track?, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var name by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+
+    fun reload() {
+        scope.launch {
+            loading = true
+            runCatching { api.playlists() }
+                .onSuccess { list = it }
+                .onFailure { msg = it.message ?: "加载失败" }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("歌单", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(3.dp))
+                DimText(
+                    if (current != null) "当前歌曲：${current.title}" else "先播放一首歌，再把它收进歌单",
+                    12,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        placeholder = { Text("新歌单名", color = GYDim, fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        enabled = !busy && name.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                runCatching { api.createPlaylist(name.trim()) }
+                                    .onSuccess {
+                                        msg = "已新建「${it.name}」"
+                                        name = ""
+                                        reload()
+                                    }
+                                    .onFailure { msg = it.message ?: "新建失败" }
+                                busy = false
+                            }
+                        },
+                    ) { Text("新建", color = GYPrimary) }
+                }
+
+                if (msg.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    DimText(msg, 11)
+                }
+                Spacer(Modifier.height(8.dp))
+
+                when {
+                    loading -> Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = GYPrimary)
+                    }
+
+                    list.isEmpty() -> Box(Modifier.fillMaxWidth().height(130.dp), contentAlignment = Alignment.Center) {
+                        Text("还没有歌单\n在上面输入名字就能建一个", color = GYDim, fontSize = 13.sp)
+                    }
+
+                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        items(list, key = { it.id }) { p ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, color = GYText, fontSize = 14.sp, maxLines = 1)
+                                    DimText("${p.trackCount} 首", 11)
+                                }
+                                if (current != null) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                runCatching { api.addToPlaylist(p.id, current.id) }
+                                                    .onSuccess {
+                                                        msg = "已加入「${p.name}」"
+                                                        reload()
+                                                    }
+                                                    .onFailure { msg = it.message ?: "加入失败" }
+                                            }
+                                        },
+                                    ) { Text("加入", color = GYPrimary, fontSize = 13.sp) }
+                                }
+                            }
                         }
                     }
                 }

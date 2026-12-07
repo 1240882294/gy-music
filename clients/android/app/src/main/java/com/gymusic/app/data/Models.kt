@@ -47,3 +47,12 @@ data class LyricLine(val timeMs: Int, val text: String)
 
 /** 服务端日志条目。 */
 data class ServerLog(val time: String, val level: String, val msg: String)
+
+/** 歌单。服务端只回聚合计数，曲目列表按需再取。 */
+data class Playlist(
+    val id: Long,
+    val name: String,
+    val trackCount: Int,
+    val durationMs: Long,
+    val coverTrackId: Long = 0,
+)

@@ -59,6 +59,7 @@ const I = {
   user: '<circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0114 0"/>',
   play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
   heart: '<path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
 };
 
 const svg = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${d}</svg>`;
@@ -181,6 +182,7 @@ function renderMine() {
         <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
         <span class="c">${mineTab === 'history' ? relTime(t.playedAt) : (t.dur || '')}</span>
         ${favBtn(t.id)}
+        <button class="row-add" data-addtrack="${t.id}" title="加入歌单">＋</button>
       </div>`).join('')
     : `<div class="mine-empty">${empty}</div>`;
 
@@ -188,6 +190,403 @@ function renderMine() {
     ? `${Library.dailyDate} · 同一天刷新顺序不变，第二天换一批`
     : '';
 }
+
+
+/* ---------------- 搜索 ---------------- */
+
+const Search = {
+  items: [],
+  seq: 0,
+
+  async run(q) {
+    q = String(q || '').trim();
+    const body = $('#search-body');
+    if (!q) {
+      this.items = [];
+      body.innerHTML = '<p class="search-hint">输入关键词，标题、歌手、专辑、流派都能搜。</p>';
+      return;
+    }
+    const seq = ++this.seq;
+    body.innerHTML = '<p class="search-hint">搜索中…</p>';
+    try {
+      const r = await GY.request('/api/v1/library/search?limit=50&q=' + encodeURIComponent(q));
+      if (seq !== this.seq) return;
+      this.items = (r.items || []).map(normTrack);
+      this.render(q, r);
+    } catch (e) {
+      if (seq !== this.seq) return;
+      body.innerHTML = `<p class="search-hint">搜索失败：${esc(e.message)}</p>`;
+    }
+  },
+
+  render(q, r) {
+    const parts = [];
+    const artists = r.artists || [];
+    const albums = r.albums || [];
+
+    if (artists.length) {
+      parts.push(`<div class="search-sec">
+        <div class="block-head"><h2>歌手</h2></div>
+        ${artists.map((a, i) => `
+          <div class="facet-row" data-artist="${esc(a.name)}">
+            <div class="fcover round" style="${coverStyle((a.name.charCodeAt(0) * 37 + i * 19) % 360, 2)}">${esc(a.name.slice(0, 1))}</div>
+            <div class="m"><b>${esc(a.name)}</b><span>${a.count} 首</span></div>
+            <span class="c">查看 ›</span>
+          </div>`).join('')}
+      </div>`);
+    }
+
+    if (albums.length) {
+      parts.push(`<div class="search-sec">
+        <div class="block-head"><h2>专辑</h2></div>
+        ${albums.map((a, i) => `
+          <div class="facet-row" data-album="${esc(a.name)}" data-albumartist="${esc(a.artist || '')}">
+            <div class="fcover" style="${coverStyle((a.name.charCodeAt(0) * 37 + i * 23) % 360, 1)}">${esc(a.name.slice(0, 1))}</div>
+            <div class="m"><b>${esc(a.name)}</b><span>${esc(a.artist || '')}${a.year ? ' · ' + a.year : ''}</span></div>
+            <span class="c">${a.count} 首 ›</span>
+          </div>`).join('')}
+      </div>`);
+    }
+
+    if (this.items.length) {
+      parts.push(`<div class="search-sec">
+        <div class="block-head"><h2>歌曲</h2><span class="dim small">共 ${r.total || this.items.length} 首</span></div>
+        <div class="rank-list">${this.items.map(resultRow).join('')}</div>
+      </div>`);
+    }
+
+    if (!parts.length) {
+      parts.push(`<p class="search-hint">没有找到「${esc(q)}」。<br>换个关键词，或者先把音乐放进曲库。</p>`);
+    }
+    $('#search-body').innerHTML = parts.join('');
+  },
+};
+
+function resultRow(t, i) {
+  return `<div class="rank-row" data-play="${t.id}">
+    <span class="n">${i + 1}</span>
+    ${cover(t)}
+    <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
+    <span class="c">${t.dur || ''}</span>
+    ${favBtn(t.id)}
+    <button class="row-add" data-addtrack="${t.id}" title="加入歌单">＋</button>
+  </div>`;
+}
+
+/* ---------------- 专辑 / 歌手 详情 ---------------- */
+
+const Collection = {
+  kind: '专辑',
+  title: '',
+  sub: '',
+  items: [],
+  from: 'search',
+
+  async openAlbum(name, artist, from = 'search') {
+    this.from = from;
+    this.kind = '专辑';
+    this.title = name;
+    this.sub = artist || '';
+    this.items = [];
+    this.paint('加载中…');
+    go('collection');
+    try {
+      const q = `album=${encodeURIComponent(name)}${artist ? '&artist=' + encodeURIComponent(artist) : ''}`;
+      const r = await GY.request('/api/v1/library/albums/tracks?' + q);
+      this.items = (r.items || []).map(normTrack);
+      this.paint();
+    } catch (e) {
+      this.paint('加载失败：' + e.message);
+    }
+  },
+
+  async openArtist(name, from = 'search') {
+    this.from = from;
+    this.kind = '歌手';
+    this.title = name;
+    this.sub = '';
+    this.items = [];
+    this.paint('加载中…');
+    go('collection');
+    try {
+      const r = await GY.request('/api/v1/library/artists/tracks?artist=' + encodeURIComponent(name));
+      this.items = (r.items || []).map(normTrack);
+      this.paint();
+    } catch (e) {
+      this.paint('加载失败：' + e.message);
+    }
+  },
+
+  paint(placeholder) {
+    $('#col-kind').textContent = this.kind;
+    $('#col-title').textContent = this.title || '—';
+    $('#col-sub').textContent = this.sub || '';
+    const box = $('#col-list');
+    if (placeholder) {
+      box.innerHTML = `<div class="mine-empty">${esc(placeholder)}</div>`;
+      return;
+    }
+    box.innerHTML = this.items.length
+      ? this.items.map(resultRow).join('')
+      : '<div class="mine-empty">这里还没有曲目。</div>';
+  },
+
+  playAll() {
+    if (this.items[0]) {
+      Player.queue = this.items;
+      Player.play(this.items[0]);
+    }
+  },
+
+  back() {
+    if (this.from === 'home') go('home');
+    else if (this.from === 'playlists') go('playlists');
+    else go('search');
+  },
+};
+
+/* ---------------- 歌单 ---------------- */
+
+const Playlists = {
+  list: [],
+  cur: null,
+  curItems: [],
+  pickTrack: null,
+  editorMode: 'create',
+  editorId: null,
+  pendingTrack: null,
+
+  async load() {
+    const r = await GY.request('/api/v1/playlists');
+    this.list = r.items || [];
+    return this.list;
+  },
+
+  async renderIndex() {
+    const box = $('#playlist-list');
+    box.innerHTML = '<div class="pl-empty">加载中…</div>';
+    try {
+      await this.load();
+    } catch (e) {
+      box.innerHTML = `<div class="pl-empty">加载失败：${esc(e.message)}</div>`;
+      return;
+    }
+    box.innerHTML = this.list.length
+      ? this.list.map((p) => {
+        const hue = (String(p.name).charCodeAt(0) * 37) % 360;
+        return `<div class="pl-card" data-plopen="${p.id}">
+          <div class="cover" style="${coverStyle(hue, String(p.name).length)}"><span class="glyph">${esc(p.name.slice(0, 1))}</span></div>
+          <b>${esc(p.name)}</b>
+          <span>${p.trackCount} 首${p.durationMs ? ' · ' + fmtDur(p.durationMs / 1000) : ''}</span>
+        </div>`;
+      }).join('')
+      : `<div class="pl-empty">还没有歌单。<br>点右上角「新建歌单」，把常听的歌收在一起。</div>`;
+    // 详情已打开时不要被列表刷新抢回首页（新建/加歌后会走这条路径）
+    if ($('#pl-detail').classList.contains('hidden')) this.showIndex();
+  },
+
+  showIndex() {
+    $('#pl-index').classList.remove('hidden');
+    $('#pl-detail').classList.add('hidden');
+  },
+
+  async open(id) {
+    $('#pl-index').classList.add('hidden');
+    $('#pl-detail').classList.remove('hidden');
+    $('#pl-title').textContent = '加载中…';
+    $('#pl-sub').textContent = '歌单';
+    $('#pl-meta').textContent = '';
+    $('#pl-tracks').innerHTML = '';
+    try {
+      const r = await GY.request('/api/v1/playlists/' + id);
+      this.cur = r.playlist;
+      this.curItems = (r.items || []).map(normTrack);
+      this.renderDetail();
+    } catch (e) {
+      $('#pl-title').textContent = '加载失败';
+      $('#pl-tracks').innerHTML = `<div class="mine-empty">${esc(e.message)}</div>`;
+    }
+  },
+
+  renderDetail() {
+    const p = this.cur;
+    if (!p) return;
+    $('#pl-title').textContent = p.name;
+    $('#pl-sub').textContent = p.description || '歌单';
+    $('#pl-meta').textContent = `${p.trackCount} 首 · ${fmtDur((p.durationMs || 0) / 1000)}`;
+    $('#pl-tracks').innerHTML = this.curItems.length
+      ? this.curItems.map((t, i) => `
+        <div class="rank-row pl-row" data-play="${t.id}">
+          <span class="n">${i + 1}</span>
+          ${cover(t)}
+          <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
+          <span class="c">${t.dur || ''}</span>
+          ${favBtn(t.id)}
+          <button class="pl-x" data-plremove="${t.id}" title="从歌单移除">×</button>
+        </div>`).join('')
+      : '<div class="mine-empty">歌单里还没有歌。<br>点「添加歌曲」从曲库里挑。</div>';
+  },
+
+  back() {
+    this.showIndex();
+    this.renderIndex();
+  },
+
+  playAll() {
+    if (this.curItems[0]) {
+      Player.queue = this.curItems;
+      Player.play(this.curItems[0]);
+    }
+  },
+
+  openCreate(pendingTrackId) {
+    this.editorMode = 'create';
+    this.editorId = null;
+    this.pendingTrack = pendingTrackId || null;
+    $('#pl-modal-title').textContent = '新建歌单';
+    $('#pl-modal-note').textContent = this.pendingTrack
+      ? '建好后这首歌会直接放进去。'
+      : '给歌单起个一眼能认出来的名字。';
+    $('#pl-name').value = '';
+    $('#pl-desc').value = '';
+    $('#pl-msg').textContent = '';
+    $('#pl-modal').classList.remove('hidden');
+    setTimeout(() => $('#pl-name').focus(), 60);
+  },
+
+  openRename() {
+    if (!this.cur) return;
+    this.editorMode = 'rename';
+    this.editorId = this.cur.id;
+    this.pendingTrack = null;
+    $('#pl-modal-title').textContent = '重命名歌单';
+    $('#pl-modal-note').textContent = '改个名字，里面的歌不会动。';
+    $('#pl-name').value = this.cur.name;
+    $('#pl-desc').value = this.cur.description || '';
+    $('#pl-msg').textContent = '';
+    $('#pl-modal').classList.remove('hidden');
+    setTimeout(() => $('#pl-name').focus(), 60);
+  },
+
+  closeEditor() {
+    $('#pl-modal').classList.add('hidden');
+  },
+
+  async submitEditor() {
+    const name = $('#pl-name').value.trim();
+    const desc = $('#pl-desc').value.trim();
+    if (!name) { $('#pl-msg').textContent = '名字不能为空'; return; }
+    const msg = $('#pl-msg');
+    msg.textContent = '保存中…';
+    try {
+      if (this.editorMode === 'create') {
+        const p = await GY.request('/api/v1/playlists', {
+          method: 'POST',
+          body: JSON.stringify({ name, description: desc }),
+        });
+        this.closeEditor();
+        if (this.pendingTrack) await this.add(p.id, this.pendingTrack);
+        updateConnLabel(`已新建歌单「${p.name}」`);
+        this.pendingTrack = null;
+        await this.renderIndex();
+        await this.open(p.id);
+      } else {
+        const p = await GY.request('/api/v1/playlists/' + this.editorId, {
+          method: 'PATCH',
+          body: JSON.stringify({ name, description: desc }),
+        });
+        this.cur = { ...this.cur, ...p };
+        this.renderDetail();
+        this.closeEditor();
+        updateConnLabel('歌单已改名');
+        await this.load();
+      }
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  },
+
+  async remove() {
+    if (!this.cur) return;
+    if (!confirm(`删除歌单「${this.cur.name}」？歌单里的歌不会被删掉。`)) return;
+    try {
+      await GY.request('/api/v1/playlists/' + this.cur.id, { method: 'DELETE' });
+    } catch (e) {
+      updateConnLabel('删除失败：' + e.message);
+      return;
+    }
+    this.cur = null;
+    this.curItems = [];
+    updateConnLabel('歌单已删除');
+    this.showIndex();
+    await this.renderIndex();
+  },
+
+  async openPicker(trackId) {
+    this.pickTrack = trackId ? Number(trackId) : null;
+    $('#pick-sub').textContent = this.pickTrack
+      ? '选一个歌单，把这首歌放进去。'
+      : '先选一个歌单，再往里加歌。';
+    $('#pick-modal').classList.remove('hidden');
+    $('#pick-list').innerHTML = '<p class="dim small">加载中…</p>';
+    try {
+      await this.load();
+    } catch (e) {
+      $('#pick-list').innerHTML = `<p class="dim small">加载失败：${esc(e.message)}</p>`;
+      return;
+    }
+    $('#pick-list').innerHTML = this.list.length
+      ? this.list.map((p) => `
+        <button class="pick-item" data-addpl="${p.id}">
+          <b>${esc(p.name)}</b><span>${p.trackCount} 首</span>
+        </button>`).join('')
+      : '<p class="dim small" style="padding:10px 4px">还没有歌单，点下面「新建并加入」。</p>';
+  },
+
+  closePicker() {
+    $('#pick-modal').classList.add('hidden');
+  },
+
+  createFromPicker() {
+    const tid = this.pickTrack;
+    this.closePicker();
+    this.openCreate(tid);
+  },
+
+  async add(playlistId, trackId) {
+    return GY.request(`/api/v1/playlists/${playlistId}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ trackId: Number(trackId) }),
+    });
+  },
+
+  async pick(playlistId) {
+    if (!this.pickTrack) return;
+    try {
+      await this.add(playlistId, this.pickTrack);
+    } catch (e) {
+      updateConnLabel('加入失败：' + e.message);
+      return;
+    }
+    const name = (this.list.find((p) => p.id === Number(playlistId)) || {}).name || '歌单';
+    updateConnLabel(`已加入「${name}」`);
+    this.closePicker();
+    await this.load();
+    if (this.cur && this.cur.id === Number(playlistId)) await this.open(playlistId);
+  },
+
+  async removeTrack(trackId) {
+    if (!this.cur) return;
+    try {
+      await GY.request(`/api/v1/playlists/${this.cur.id}/items/${trackId}`, { method: 'DELETE' });
+    } catch (e) {
+      updateConnLabel('移除失败：' + e.message);
+      return;
+    }
+    await this.open(this.cur.id);
+    this.load();
+  },
+};
 
 function renderLyrics() {
   const box = $('#lyric-scroll');
@@ -209,29 +608,99 @@ function setActiveLyric(i) {
   if (cur) cur.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
-function renderStats() {
-  // 热力图：26 周 × 7 天（按周分列，保证格子方正）
-  const alpha = [0.05, 0.16, 0.32, 0.52, 0.78];
-  const weeks = [];
-  for (let w = 0; w < 26; w++) {
-    const cells = [];
-    for (let d = 0; d < 7; d++) {
-      const r = Math.random();
-      const lvl = r > 0.86 ? 4 : r > 0.7 ? 3 : r > 0.5 ? 2 : r > 0.28 ? 1 : 0;
-      cells.push(`<i style="background:rgba(167,139,250,${alpha[lvl]})"></i>`);
-    }
-    weeks.push(`<div class="week">${cells.join('')}</div>`);
-  }
-  $('#heatmap').innerHTML = weeks.join('');
+/* 聆听报告：真实数据来自 /api/v1/stats/listening。
+ * 没有播放记录时显示空态，不再用随机热力图充数。 */
+const Stats = {
+  data: null,
+  loading: false,
 
-  $('#rank-list').innerHTML = TRACKS.slice(0, 5).map((t, i) => `
-    <div class="rank-row">
-      <span class="n">${i + 1}</span>
-      ${cover(t)}
-      <div class="m"><b>${t.title}</b><span>${t.artist}</span></div>
-      <span class="c">${[37, 20, 18, 15, 12][i]} 次播放</span>
-    </div>`).join('');
-}
+  async load() {
+    if (this.loading) return;
+    const base = GY.getBase();
+    const token = GY.store.get(GY.KEY.token);
+    if (!base || !token) { this.render(); return; }
+    this.loading = true;
+    try {
+      this.data = await GY.request('/api/v1/stats/listening');
+    } catch (e) {
+      console.warn('统计加载失败', e);
+    }
+    this.loading = false;
+    this.render();
+  },
+
+  render() {
+    const d = this.data || {};
+    const total = d.totalMs || 0;
+
+    const h = Math.floor(total / 3600000);
+    const m = Math.floor((total % 3600000) / 60000);
+    const sec = Math.floor((total % 60000) / 1000);
+    const el = $('#st-total');
+    if (el) el.textContent = total ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : '0:00:00';
+
+    const set = (id, v) => { const n = $(id); if (n) n.textContent = v; };
+    set('#st-plays', d.plays || 0);
+    set('#st-days', d.days || 0);
+    set('#st-tracks', d.tracks || 0);
+    set('#st-albums', d.albums || 0);
+
+    const note = $('#stats-note');
+    if (note) {
+      note.textContent = d.plays
+        ? `按曲目完整时长估算 · 收藏 ${d.favorites || 0} 首 · 数据来自服务端播放历史`
+        : '还没有播放记录。用任意一端放一首歌，这里就会开始统计。';
+    }
+
+    $('#heatmap').innerHTML = this.heatmap(d.heatmap || []);
+
+    const top = d.topTracks || [];
+    $('#rank-list').innerHTML = top.length
+      ? top.map((t, i) => `
+        <div class="rank-row" data-play="${t.trackId}">
+          <span class="n">${i + 1}</span>
+          ${cover({ title: t.name, hue: (String(t.name).charCodeAt(0) * 37) % 360 })}
+          <div class="m"><b>${esc(t.name)}</b><span>${esc(t.sub || '')}</span></div>
+          <span class="c">${t.count} 次</span>
+        </div>`).join('')
+      : `<div class="mine-empty">${d.plays ? '再听几首，榜单就出来了。' : '播放记录还是空的。'}</div>`;
+  },
+
+  /** 26 周 × 7 天，按日期对齐；只画到本周为止。 */
+  heatmap(days) {
+    const map = {};
+    days.forEach((d) => { map[d.date] = d.count; });
+    const max = Math.max(1, ...days.map((d) => d.count));
+    const alpha = [0.05, 0.18, 0.34, 0.56, 0.82];
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const start = new Date(today);
+    start.setDate(start.getDate() - 181);
+    // 周一作为一列的第一天
+    const lead = (start.getDay() + 6) % 7;
+    const gridStart = new Date(start);
+    gridStart.setDate(gridStart.getDate() - lead);
+
+    const weeks = [];
+    for (let w = 0; w < 27; w++) {
+      const cells = [];
+      for (let d = 0; d < 7; d++) {
+        const cur = new Date(gridStart);
+        cur.setDate(gridStart.getDate() + w * 7 + d);
+        if (cur > today) { cells.push('<i style="background:transparent"></i>'); continue; }
+        const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+        const n = map[key] || 0;
+        const lvl = n === 0 ? 0 : Math.min(4, 1 + Math.floor((n / max) * 3.999));
+        cells.push(`<i title="${key} · ${n} 次" style="background:rgba(167,139,250,${alpha[lvl]})"></i>`);
+      }
+      weeks.push(`<div class="week">${cells.join('')}</div>`);
+    }
+    return weeks.join('');
+  },
+};
+
+function renderStats() { Stats.render(); }
 
 function renderPlugins() {
   $('#plugin-list').innerHTML = PLUGINS.map((p) => `
@@ -254,15 +723,17 @@ function renderProbes() {
 /* ---------------- 导航 ---------------- */
 const NAV_DEF = [
   { id: 'home', label: '曲库', ico: 'library' },
-  { id: 'mine', label: '喜欢', ico: 'heart' },
+  { id: 'search', label: '搜索', ico: 'search' },
   { id: 'mine', label: '每日', ico: 'spark', center: true, tab: 'daily' },
-  { id: 'stats', label: '报告', ico: 'chart' },
-  { id: 'plugins', label: '插件', ico: 'grid' },
+  { id: 'playlists', label: '歌单', ico: 'list' },
+  { id: 'mine', label: '我的', ico: 'heart', tab: 'fav' },
 ];
 
 const RAIL_DEF = [
   { id: 'home', label: '首页', ico: 'library' },
+  { id: 'search', label: '搜索', ico: 'search' },
   { id: 'mine', label: '我的音乐', ico: 'heart' },
+  { id: 'playlists', label: '歌单', ico: 'list' },
   { id: 'lyrics', label: '正在播放', ico: 'play' },
   { id: 'stats', label: '聆听报告', ico: 'chart' },
   { id: 'plugins', label: '插件', ico: 'grid' },
@@ -287,6 +758,14 @@ function go(id, tab) {
   $$('#dock .dock-item').forEach((b) => b.classList.toggle('on', b.dataset.nav === id));
   $$('#rail-nav .rail-item').forEach((b) => b.classList.toggle('on', b.dataset.nav === id));
   if (id === 'mine') renderMine();
+  if (id === 'playlists') Playlists.renderIndex();
+  if (id === 'stats') Stats.load();
+  if (id === 'search') {
+    setTimeout(() => {
+      const el = $('#search-input');
+      if (el) el.focus();
+    }, 80);
+  }
 }
 
 /* ---------------- 设备切换 ---------------- */
@@ -299,10 +778,40 @@ function setDevice(kind) {
 
 /* ---------------- 事件 ---------------- */
 document.addEventListener('click', (e) => {
-  // 心形按钮在卡片内部，必须先于播放处理，否则点收藏会顺带开始播放
+  // 卡片里的按钮必须先于播放处理，否则点收藏 / 加歌单会顺带开始播放
   const fav = e.target.closest('[data-fav]');
   if (fav) {
     toggleFav(fav.dataset.fav);
+    return;
+  }
+  const add = e.target.closest('[data-addtrack]');
+  if (add) {
+    Playlists.openPicker(add.dataset.addtrack);
+    return;
+  }
+  const plRemove = e.target.closest('[data-plremove]');
+  if (plRemove) {
+    Playlists.removeTrack(plRemove.dataset.plremove);
+    return;
+  }
+  const plOpen = e.target.closest('[data-plopen]');
+  if (plOpen) {
+    Playlists.open(plOpen.dataset.plopen);
+    return;
+  }
+  const addPl = e.target.closest('[data-addpl]');
+  if (addPl) {
+    Playlists.pick(addPl.dataset.addpl);
+    return;
+  }
+  const artist = e.target.closest('[data-artist]');
+  if (artist) {
+    Collection.openArtist(artist.dataset.artist, 'search');
+    return;
+  }
+  const album = e.target.closest('[data-album]');
+  if (album) {
+    Collection.openAlbum(album.dataset.album, album.dataset.albumartist || '', 'search');
     return;
   }
   const tab = e.target.closest('[data-mine]');
@@ -315,6 +824,7 @@ document.addEventListener('click', (e) => {
   if (play) {
     const id = play.dataset.play;
     if (id) Player.toggle(id);
+    return;
   }
   const nav = e.target.closest('[data-nav]');
   if (nav) {
@@ -366,7 +876,7 @@ function setTracks(list) {
     artist: t.artist || '未知歌手',
     album: t.album || '',
     hue: (String(t.title || '').charCodeAt(0) * 37 + i * 29) % 360,
-    dur: fmtDur(t.duration || t.durationSec || 0),
+    dur: fmtDur(t.duration || t.durationSec || (t.durationMs || 0) / 1000),
   }));
   renderHome();
   renderStats();
@@ -384,6 +894,7 @@ function fmtDur(sec) {
 const Player = {
   audio: null,
   current: null,
+  queue: [],
 
   init() {
     this.audio = document.getElementById('audio');
@@ -409,6 +920,7 @@ const Player = {
       return;
     }
     this.current = t.id;
+    this.queue = poolOf(t);
     this.audio.src = `${base}/api/v1/stream/${t.id}?token=${encodeURIComponent(token)}`;
     try { await this.audio.play(); } catch (e) { console.warn('播放失败', e); }
 
@@ -449,15 +961,30 @@ const Player = {
   },
 
   next() {
-    const i = TRACKS.findIndex((t) => t.id === this.current);
-    if (i >= 0 && i + 1 < TRACKS.length) this.play(TRACKS[i + 1]);
+    const q = this.queue.length ? this.queue : TRACKS;
+    const i = q.findIndex((t) => t.id === this.current);
+    const next = q[i + 1];
+    if (next) this.play(next);
   },
 };
 
-/** 在曲库、推荐、历史、收藏里找这首歌——列表来源不止一处。 */
+/** 在曲库、推荐、历史、收藏、搜索、歌单里找这首歌——列表来源不止一处。 */
 function findTrack(id) {
-  const all = [...TRACKS, ...Library.daily, ...Library.favorites, ...Library.history];
+  const all = [
+    ...TRACKS, ...Library.daily, ...Library.favorites, ...Library.history,
+    ...Search.items, ...Collection.items, ...Playlists.curItems,
+  ];
   return all.find((t) => String(t.id) === String(id));
+}
+
+/** 当前这首歌属于哪个列表：下一首要按用户眼前的顺序走，而不是全库顺序。 */
+function poolOf(t) {
+  const pools = [Playlists.curItems, Collection.items, Search.items, Library.daily,
+    Library.favorites, Library.history, TRACKS];
+  for (const p of pools) {
+    if (p && p.some((x) => String(x.id) === String(t.id))) return p;
+  }
+  return TRACKS;
 }
 
 /* ---------------- 连接 ---------------- */
@@ -517,6 +1044,7 @@ async function bootstrap() {
     const items = (r.items || []).map((t) => ({ ...t, id: t.id ?? t.ID }));
     setTracks(items);
     await loadLibrary();
+    Stats.load();
     updateConnLabel(`已连接 · ${items.length} 首`);
   } catch (e) {
     updateConnLabel('连接失败');
@@ -585,6 +1113,27 @@ document.getElementById('c-pass').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') GYConnect.submit();
 });
 
+/* 搜索：输入即搜，300ms 防抖；回车立即搜。 */
+const searchInput = document.getElementById('search-input');
+if (searchInput) {
+  let timer = null;
+  const kick = (immediate) => {
+    const q = searchInput.value;
+    document.getElementById('search-clear').classList.toggle('hidden', !q);
+    clearTimeout(timer);
+    if (!q.trim()) { Search.run(''); return; }
+    timer = setTimeout(() => Search.run(q), immediate ? 0 : 300);
+  };
+  searchInput.addEventListener('input', () => kick(false));
+  searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') kick(true); });
+  document.getElementById('search-clear').addEventListener('click', () => {
+    searchInput.value = '';
+    kick(true);
+    searchInput.focus();
+  });
+}
+document.getElementById('col-back').addEventListener('click', () => Collection.back());
+
 /**
  * 地址栏带 ?base=&user=&pass= 时自动连接。
  * 换设备/开无痕窗口时不用再手填一遍；不带参数就还是手动连接。
@@ -607,8 +1156,15 @@ async function maybeAutoConnect() {
 (async () => {
   await maybeAutoConnect();
   await bootstrap();
-  const nav = new URLSearchParams(location.search).get('nav');
-  if (nav) go(nav, new URLSearchParams(location.search).get('tab') || '');
+  const params = new URLSearchParams(location.search);
+  const nav = params.get('nav');
+  if (nav) go(nav, params.get('tab') || '');
+  // 支持 ?nav=search&q=关键词：分享一条搜索结果，也方便排障
+  if (nav === 'search' && params.get('q')) {
+    const el = document.getElementById('search-input');
+    if (el) { el.value = params.get('q'); Search.run(params.get('q')); }
+  }
+  if (nav === 'playlists' && params.get('pl')) Playlists.open(params.get('pl'));
 })();
 
 
