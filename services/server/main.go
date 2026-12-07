@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.10.2"
+	version   = "0.10.3"
 	buildTime = "dev"
 )
 
@@ -129,6 +129,8 @@ func main() {
 	app.sq = NewSQMusic()
 	// 榜单每周维护：启动补空 + 后台定时刷新（只在这里起一次，routes() 每个请求都会跑）
 	go app.rankScheduler(context.Background())
+	// 「猜你想听」同样每周一份：后台预热，首页打开就是现成的
+	go app.guessScheduler(context.Background())
 	app.scan = NewScanner(db, cfg.MusicDir)
 	app.lyr = NewLyricIndex()
 
@@ -360,8 +362,12 @@ func (a *App) routes() *Router {
 		a.handleFavoriteSet(w, r, false)
 	})
 	r.Handle("GET", "/api/v1/history", true, a.handleHistory)
+	// 必须排在 /history/{id} 前面：两段路径长度一样，
+	// 否则 "online" 会被当成 track id，解析失败直接 400。
+	r.Handle("POST", "/api/v1/history/online", true, a.handleReportOnlinePlay)
 	r.Handle("POST", "/api/v1/history/{id}", true, a.handleReportPlay)
 	r.Handle("GET", "/api/v1/recommend/daily", true, a.handleDaily)
+	r.Handle("GET", "/api/v1/recommend/guess", true, a.handleGuess)
 	r.Handle("GET", "/api/v1/recommend/similar", true, a.handleSimilar)
 
 	// 搜索 / 下载

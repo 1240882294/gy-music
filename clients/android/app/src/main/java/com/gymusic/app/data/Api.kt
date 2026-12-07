@@ -421,9 +421,83 @@ class Api {
         )
     }
 
+    /**
+     * 「猜你想听」：服务端按本地曲库收听/收藏 + 在线收听/收藏算出的混合推荐。
+     *
+     * 服务端一周才重算一次；refresh=true 对应首页那颗「换一批」，
+     * 会忽略缓存立刻重算（要现搜 SQMusic，慢一些）。
+     */
+    suspend fun guess(limit: Int = 40, refresh: Boolean = false): GuessData = withContext(Dispatchers.IO) {
+        val q = "/api/v1/recommend/guess?limit=$limit" + if (refresh) "&refresh=1" else ""
+        val o = JSONObject(request(q))
+        val items = mutableListOf<GuessSong>()
+        o.optJSONArray("items")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                items.add(
+                    GuessSong(
+                        kind = x.optString("kind", "local"),
+                        title = x.optString("title"),
+                        artist = x.optString("artist"),
+                        album = x.optString("album"),
+                        reason = x.optString("reason"),
+                        seed = x.optString("seed"),
+                        durationMs = x.optInt("durationMs"),
+                        localId = x.optLong("localId"),
+                        format = x.optString("format"),
+                        hasCover = x.optBoolean("hasCover"),
+                        source = x.optString("source"),
+                        songId = x.optString("songId"),
+                        quality = x.optString("quality"),
+                        cover = x.optString("cover"),
+                    ),
+                )
+            }
+        }
+        val artists = mutableListOf<GuessArtist>()
+        o.optJSONArray("artists")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                artists.add(GuessArtist(x.optString("name"), x.optDouble("weight", 0.0)))
+            }
+        }
+        val based = o.optJSONObject("basedOn")
+        GuessData(
+            items = items,
+            artists = artists,
+            updatedAt = o.optString("updatedAt"),
+            nextAt = o.optString("nextAt"),
+            refreshed = o.optBoolean("refreshed"),
+            stale = o.optBoolean("stale"),
+            warning = o.optString("warning"),
+            note = o.optString("note"),
+            localPlays = based?.optInt("localPlays") ?: 0,
+            onlinePlays = based?.optInt("onlinePlays") ?: 0,
+            favorites = based?.optInt("favorites") ?: 0,
+        )
+    }
+
+    /**
+     * 上报一次在线起播。
+     *
+     * 在线歌没有曲库 id，/history/{id} 收不了；但「猜你想听」要靠它知道
+     * 用户在外面听了什么，否则永远只按本地曲库推。
+     */
+    suspend fun reportOnlinePlay(t: Track): Boolean = withContext(Dispatchers.IO) {
+        if (t.onlineId.isBlank()) return@withContext false
+        val body = JSONObject()
+            .put("source", t.onlineSource)
+            .put("songId", t.onlineId)
+            .put("title", t.title)
+            .put("artist", t.artist)
+            .put("album", t.album)
+            .put("cover", t.coverUrl)
+            .put("durationMs", t.durationMs)
+        JSONObject(request("/api/v1/history/online", "POST", body)).optBoolean("recorded", false)
+    }
+
     /** 歌曲详情：文件类型、平均码率、采样率、真实路径。 */
-    suspend fun trackDetail(id: Long): TrackDetail? = withContext(Dispatchers.IO) {
-        val text = runCatching { request("/api/v1/library/tracks/$id") }.getOrNull()
+    suspend fun trackDetail(id: Long): TrackDetail? = withContext(Dispatchers.IO) {        val text = runCatching { request("/api/v1/library/tracks/$id") }.getOrNull()
             ?: return@withContext null
         val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
         if (o.has("error")) return@withContext null

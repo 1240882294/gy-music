@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gymusic.app.data.AudioStore
+import com.gymusic.app.data.GuessData
+import com.gymusic.app.data.GuessSong
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.RankBoard
 import com.gymusic.app.data.RankData
@@ -79,6 +81,12 @@ fun HomeFeed(
     onRankBang: (String) -> Unit,
     onRankRefresh: () -> Unit,
     onPlayRank: (OnlineSong, List<OnlineSong>) -> Unit,
+    // 猜你想听：本地曲库 + 在线收听记录一起算，同样是每周一份
+    guess: GuessData?,
+    guessLoading: Boolean,
+    guessRefreshing: Boolean,
+    onGuessRefresh: () -> Unit,
+    onPlayGuess: (GuessSong, List<GuessSong>) -> Unit,
     onOpenMenu: () -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -129,6 +137,18 @@ fun HomeFeed(
             Spacer(Modifier.width(9.dp))
             Text("搜索曲目、歌手、专辑", color = GYDim, fontSize = 13.sp)
         }
+
+        // ---------------- 猜你想听 ----------------
+        // 放第一块：这是按「你」算的，也是打开 App 最想知道的东西；
+        // 每日推荐和热曲榜排在后面，前者偏本地、后者偏大盘。
+        GuessSection(
+            guess = guess,
+            loading = guessLoading,
+            refreshing = guessRefreshing,
+            coverOf = { t -> coverOf(t) },
+            onRefresh = onGuessRefresh,
+            onPlay = onPlayGuess,
+        )
 
         // ---------------- 每日推荐 ----------------
         Row(
@@ -436,6 +456,167 @@ fun EmptyHint(text: String) {
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = GYDim, fontSize = 12.5.sp, lineHeight = 20.sp)
+    }
+}
+
+
+/* ---------------------------------------------------------------- 猜你想听 */
+
+/**
+ * 「猜你想听」。
+ *
+ * 和热曲榜的区别：榜单是「大家在听什么」，这里是「根据你在听什么」——
+ * 数据来自服务端汇总的本地播放历史 + 在线收听记录，所以每张卡片都能说清
+ * 「为什么推它」。卡片混排本地与在线：本地能秒播，在线用来发现新歌。
+ */
+@Composable
+private fun GuessSection(
+    guess: GuessData?,
+    loading: Boolean,
+    refreshing: Boolean,
+    coverOf: (Track) -> String?,
+    onRefresh: () -> Unit,
+    onPlay: (GuessSong, List<GuessSong>) -> Unit,
+) {
+    val items = guess?.items.orEmpty()
+    // 首次加载还没回来、也没有旧数据时整块不占位：首页已有每日推荐和榜单，
+    // 没必要先摆一个空壳让屏幕抖一下。
+    if (guess == null && !loading) return
+
+    val seeds = guess?.artists.orEmpty().take(3).joinToString("、") { it.name }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 14.dp, top = 24.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("猜你想听", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (seeds.isNotBlank()) "常听 $seeds" else "本地曲库和在线收听一起算",
+                color = GYDim,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(GYPrimary.copy(alpha = if (refreshing) 0.08f else 0.14f))
+                .clickable(enabled = !refreshing) { onRefresh() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (refreshing) {
+                CircularProgressIndicator(Modifier.size(12.dp), color = GYPrimary, strokeWidth = 2.dp)
+                Spacer(Modifier.width(5.dp))
+                Text("正在重算", color = GYPrimary, fontSize = 11.sp)
+            } else {
+                Icon(Icons.Rounded.Refresh, null, tint = GYPrimary, modifier = Modifier.size(13.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("换一批", color = GYPrimary, fontSize = 11.sp)
+            }
+        }
+    }
+
+    when {
+        items.isEmpty() && loading -> Box(
+            Modifier.fillMaxWidth().padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("正在按你的口味挑歌…", color = GYDim, fontSize = 12.sp)
+        }
+
+        items.isEmpty() -> Text(
+            guess?.note?.ifBlank { null } ?: "多听几首，这里就会按你的口味推荐",
+            color = GYDim,
+            fontSize = 12.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        )
+
+        else -> {
+            LazyRow(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(items, key = { "${it.kind}:${it.localId}:${it.source}:${it.songId}" }) { song ->
+                    GuessCard(song, coverOf, Modifier) { onPlay(song, items) }
+                }
+            }
+            // 重算失败但拿到旧结果时说明一句，别让用户以为「换了没变化」是 bug
+            if (guess?.warning?.isNotBlank() == true) {
+                Text(
+                    guess.warning,
+                    color = Color(0xFFF0A35E),
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuessCard(
+    song: GuessSong,
+    coverOf: (Track) -> String?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val track = song.toTrack()
+    Column(
+        modifier
+            .width(128.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Box {
+            CoverBox(song.title, 128, song.title.hashCode(), coverOf(track), radius = 18)
+            // 来源只标「在线」：本地歌本来就在曲库里，标出来反而是噪音
+            if (!song.local) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text("在线", color = Color.White, fontSize = 9.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            song.title,
+            color = GYText,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            song.artist.ifBlank { "未知歌手" },
+            color = GYDim,
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        // 理由单独一行、用主色弱化显示：它是「为什么推这个」，
+        // 比歌手名更能让人信服，但抢了主标题就本末倒置了。
+        if (song.reason.isNotBlank()) {
+            Text(
+                song.reason,
+                color = GYPrimary.copy(alpha = 0.78f),
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -151,6 +151,79 @@ data class OnlineSong(
         }
 }
 
+/**
+ * 「猜你想听」的一条。
+ *
+ * 服务端把本地曲库和在线搜索的结果收敛成同一套字段：localId > 0 是曲库里的歌，
+ * 否则用 source + songId 走在线播放。reason 是展示给用户看的依据
+ * （「因为你常听 周杰伦」），没有理由的推荐看起来就像随机塞的。
+ */
+data class GuessSong(
+    val kind: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val reason: String,
+    val seed: String,
+    val durationMs: Int,
+    val localId: Long,
+    val format: String,
+    val hasCover: Boolean,
+    val source: String,
+    val songId: String,
+    val quality: String,
+    val cover: String,
+) {
+    val local: Boolean get() = localId > 0L
+
+    /** 包成播放器能吃的 Track。在线 id 的算法必须与 OnlineSong 一致，否则队列去重会失效。 */
+    fun toTrack(): Track = if (local) {
+        Track(
+            id = localId,
+            title = title,
+            artist = artist,
+            album = album,
+            format = format.ifBlank { "本地" },
+            durationMs = durationMs,
+            hasCover = hasCover,
+        )
+    } else {
+        Track(
+            id = -(kotlin.math.abs("$source:$songId".hashCode().toLong()) % 1_000_000_000L) - 1L,
+            title = title,
+            artist = artist,
+            album = album,
+            format = "在线",
+            durationMs = durationMs,
+            hasCover = cover.isNotBlank(),
+            onlineSource = source,
+            onlineId = songId,
+            onlineQuality = quality,
+            coverUrl = cover,
+        )
+    }
+}
+
+/** 画像里权重最高的一批歌手，界面上用来解释「为什么推这些」。 */
+data class GuessArtist(val name: String, val weight: Double)
+
+/** 一次「猜你想听」的结果。 */
+data class GuessData(
+    val items: List<GuessSong>,
+    val artists: List<GuessArtist>,
+    val updatedAt: String,
+    val nextAt: String,
+    val refreshed: Boolean,
+    val stale: Boolean,
+    val warning: String,
+    val note: String,
+    val localPlays: Int,
+    val onlinePlays: Int,
+    val favorites: Int,
+) {
+    val total: Int get() = items.size
+}
+
 /** SQMusic 的下载任务，服务端已经收敛过字段。 */
 data class DownloadTask(
     val id: Int,

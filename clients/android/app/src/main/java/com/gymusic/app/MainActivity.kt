@@ -103,6 +103,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
 import com.gymusic.app.data.AudioStore
+import com.gymusic.app.data.GuessData
+import com.gymusic.app.data.GuessSong
 import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
 import com.gymusic.app.data.OnlineSong
@@ -211,6 +213,12 @@ private fun Root(controller: MediaController?) {
     var rankRefreshing by remember { mutableStateOf(false) }
     // 默认停在酷我热歌；上次看的是哪个榜就还停在哪个
     var rankBang by remember { mutableStateOf(Store.rankBang) }
+
+    // 猜你想听：服务端按本地曲库 + 在线收听记录算出的混合推荐，
+    // 同样一周一份，refresh 才重算（重算要现搜在线音源，慢一些）
+    var guess by remember { mutableStateOf<GuessData?>(null) }
+    var guessLoading by remember { mutableStateOf(false) }
+    var guessRefreshing by remember { mutableStateOf(false) }
 
     // 播放队列与播放模式：点某一首时把"眼前的列表"整份带进来，
     // 这样上一首/下一首才是用户看到的顺序。
@@ -339,13 +347,19 @@ private fun Root(controller: MediaController?) {
         playedMs = 0L
         Store.saveLast(t, 0L)
         // 历史在起播时就上报，之后切歌、退出都不影响这条记录。
-        // 在线歌没有本地 id，上报会 404，直接跳过。
-        if (!t.online) scope.launch { runCatching { api.reportPlay(t.id) } }
+        // 本地歌走 /history/{id}；在线歌没有曲库 id，走 /history/online，
+        // 「猜你想听」正是靠这张表知道用户在外面听了什么。
+        if (t.online) {
+            scope.launch { runCatching { api.reportOnlinePlay(t) } }
+        } else {
+            scope.launch { runCatching { api.reportPlay(t.id) } }
+        }
 
         // 边听边存：边播边把整首拉进缓存目录，下次点同一首直接本地起播。
         // 在线歌也存一份（走服务端代理流），断网时榜单里听过的还能放。
+        // 已经在本地/缓存里的不必再拉一遍——推荐里本地歌占一半，重复下载纯浪费流量。
         // 单独开 IO 协程，慢网也不会卡住播放。
-        if (Store.cacheAuto) {
+        if (Store.cacheAuto && AudioStore.localFile(t) == null) {
             scope.launch(Dispatchers.IO) {
                 runCatching { AudioStore.cache(api.streamUrl(t), t) }
                 cacheTick += 1
@@ -494,6 +508,22 @@ private fun Root(controller: MediaController?) {
         }
     }
 
+    /** 换一批：服务端会按新的收听记录重算（要现搜音源，慢几秒）。 */
+    fun loadGuess(refresh: Boolean = false) {
+        if (refresh) guessRefreshing = true else guessLoading = true
+        scope.launch {
+            runCatching { api.guess(40, refresh) }
+                .onSuccess { guess = it }
+                .onFailure {
+                    // 0.10.2 及更早的服务端没有这个接口，失败不该影响首页其他内容
+                    Logs.add("guess", it.message ?: "")
+                    if (refresh) error = "重算推荐失败：${it.message}"
+                }
+            guessLoading = false
+            guessRefreshing = false
+        }
+    }
+
     LaunchedEffect(loggedIn) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
@@ -508,6 +538,7 @@ private fun Root(controller: MediaController?) {
         // 否则打开 App 第一屏是空的。
         runCatching { api.daily() }.onSuccess { daily = it }
         runCatching { api.history() }.onSuccess { history = it }
+        loadGuess()
     }
 
     // 榜单跟着当前选中的榜走；服务端一周只回源一次，这里几乎不产生外部请求
@@ -1054,6 +1085,20 @@ private fun Root(controller: MediaController?) {
                                 val queueOf = list.map { it.toTrack() }
                                 play(picked, queueOf)
                             }
+                        },
+                        guess = guess,
+                        guessLoading = guessLoading,
+                        guessRefreshing = guessRefreshing,
+                        onGuessRefresh = { loadGuess(refresh = true) },
+                        onPlayGuess = { song, list ->
+                            // 本地条目用曲库里那份（标题、格式、封面都是全的），
+                            // 在线条目直接包成 Track 走代理播放
+                            val picked = if (song.local) {
+                                tracks.firstOrNull { it.id == song.localId } ?: song.toTrack()
+                            } else {
+                                song.toTrack()
+                            }
+                            play(picked, list.map { it.toTrack() })
                         },
                         onOpenMenu = { showMenu = true },
                     )
