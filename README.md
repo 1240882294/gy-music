@@ -19,6 +19,13 @@
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
 | 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.4.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
 
+不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
+
+```bash
+./scripts/pull-apk.sh                 # 最新版 → dist/android/
+./scripts/pull-apk.sh v0.4.0 ./tmp    # 指定版本 → ./tmp
+```
+
 镜像地址（公开，无需登录）：
 
 ```
