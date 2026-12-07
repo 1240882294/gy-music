@@ -1,10 +1,27 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
-import { Api, Track, LyricLine } from '../common/Api';
+import { Api, Track, LyricLine, ChangelogEntry, UpdateInfo } from '../common/Api';
 import { Player } from '../common/Player';
 import { Store } from '../common/Store';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
+
+const APP_VERSION: string = '0.9.0';
+
+// 服务端拿不到更新历史时用这份兜底：至少让用户知道这一版改了什么
+const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.9.0',
+    date: '2026-12-07',
+    title: '设置中心与应用内更新',
+    notes: [
+      '新增设置页：版本号、服务器、更新内容一屏可见',
+      '应用内检查更新，发现新版本直接给出下载入口',
+      '网页 / 桌面 / 手机三端共用同一份更新历史',
+      '修复手机端当前版本误显示为服务端版本的问题'
+    ]
+  }
+];
 
 /**
  * GY Music · 鸿蒙端
@@ -64,6 +81,14 @@ struct Index {
   @State searching: boolean = false;
   @State searchHist: string[] = [];
   @State mineTab: number = 0;          // 0 喜欢 1 最近 2 推荐
+
+  // ---------------- 设置与更新 ----------------
+  @State showSettings: boolean = false;
+  @State clHistory: ChangelogEntry[] = LOCAL_CHANGELOG;
+  @State checkingUpdate: boolean = false;
+  @State updateHas: boolean = false;
+  @State updateTip: string = '尚未检查';
+  @State updateNotes: string = '';
 
   private api: Api = new Api();
   private player: Player = new Player();
@@ -148,6 +173,8 @@ struct Index {
       this.connected = true;
       this.msg = '';
       await this.loadAll();
+      this.loadChangelog();
+      this.checkUpdateNow();
     } catch (e) {
       this.msg = (e as Error).message;
     } finally {
@@ -965,6 +992,222 @@ struct Index {
     .height('100%')
   }
 
+
+  // ================================================================ 设置与更新
+
+  async loadChangelog(): Promise<void> {
+    try {
+      const list = await this.api.changelog();
+      if (list.length > 0) {
+        this.clHistory = list;
+      }
+    } catch (e) {
+      // 断网就保留本地兜底，不打断页面
+    }
+  }
+
+  async checkUpdateNow(): Promise<void> {
+    if (this.checkingUpdate) {
+      return;
+    }
+    this.checkingUpdate = true;
+    this.updateTip = '检查中…';
+    try {
+      const u: UpdateInfo = await this.api.checkUpdate(APP_VERSION);
+      if (u.error !== undefined && u.error.length > 0) {
+        this.updateHas = false;
+        this.updateTip = '无法获取版本信息，稍后再试';
+      } else if (u.hasUpdate) {
+        this.updateHas = true;
+        this.updateTip = '发现新版本 ' + u.latest + '，可到下载页获取';
+        this.updateNotes = u.notes;
+      } else {
+        this.updateHas = false;
+        this.updateTip = '已是最新版本';
+      }
+    } catch (e) {
+      this.updateHas = false;
+      this.updateTip = '检查失败，稍后再试';
+    }
+    this.checkingUpdate = false;
+  }
+
+  @Builder
+  SettingRow(label: string, value: string) {
+    Row() {
+      Text(label).fontSize(12.5).fontColor('#ECECF1')
+      Text(value)
+        .fontSize(12)
+        .fontColor('#8B8B98')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .textAlign(TextAlign.End)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+  }
+
+  @Builder
+  SettingsPage() {
+    Column() {
+      Row() {
+        Text('‹')
+          .fontSize(26)
+          .fontColor('#ECECF1')
+          .padding({ left: 12, right: 14, top: 2, bottom: 2 })
+          .onClick(() => {
+            this.showSettings = false;
+          })
+        Text('设置').fontSize(17).fontWeight(FontWeight.Medium).fontColor('#ECECF1')
+        Blank()
+        Text('GY Music').fontSize(11).fontColor('#8B8B98')
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 8, right: 16 })
+
+      Scroll() {
+        Column({ space: 12 }) {
+          // 应用信息
+          Row() {
+            Stack() {
+              Text('GY').fontSize(17).fontColor('#FFFFFF').fontWeight(FontWeight.Bold)
+            }
+            .width(52)
+            .height(52)
+            .borderRadius(15)
+            .linearGradient({
+              angle: 135,
+              colors: [['#6D5EF0', 0.0], ['#A78BFA', 1.0]]
+            })
+
+            Column({ space: 3 }) {
+              Text('GY Music').fontSize(16).fontColor('#ECECF1').fontWeight(FontWeight.Medium)
+              Text('版本 ' + APP_VERSION).fontSize(11.5).fontColor('#8B8B98')
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            .margin({ left: 12 })
+
+            if (this.updateHas) {
+              Text('有新版本')
+                .fontSize(10.5)
+                .fontColor('#C4B5FD')
+                .backgroundColor('#2A2350')
+                .borderRadius(20)
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            }
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor('#131319')
+          .borderRadius(16)
+
+          // 检查更新
+          Column({ space: 8 }) {
+            Row() {
+              Text('版本更新').fontSize(13).fontColor('#ECECF1').fontWeight(FontWeight.Medium)
+              Blank()
+              Text(this.checkingUpdate ? '检查中…' : '检查更新')
+                .fontSize(11.5)
+                .fontColor('#A78BFA')
+                .onClick(() => {
+                  this.checkUpdateNow();
+                })
+            }
+            .width('100%')
+
+            Text(this.updateTip).fontSize(11.5).fontColor('#8B8B98').width('100%')
+
+            if (this.updateNotes.length > 0) {
+              Text(this.updateNotes).fontSize(11).fontColor('#6B6B78').width('100%')
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(14)
+          .backgroundColor('#131319')
+          .borderRadius(16)
+
+          // 更新内容
+          Text('更新内容')
+            .fontSize(14)
+            .fontColor('#ECECF1')
+            .fontWeight(FontWeight.Medium)
+            .width('100%')
+            .margin({ top: 4 })
+
+          ForEach(this.clHistory, (h: ChangelogEntry) => {
+            Column({ space: 6 }) {
+              Row({ space: 8 }) {
+                Text('v' + h.version)
+                  .fontSize(11)
+                  .fontColor('#C4B5FD')
+                  .backgroundColor('#241E3C')
+                  .borderRadius(7)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                Text(h.title).fontSize(12.5).fontColor('#ECECF1').layoutWeight(1)
+              }
+              .width('100%')
+
+              ForEach(h.notes, (n: string) => {
+                Text('· ' + n).fontSize(11.5).fontColor('#8B8B98').width('100%')
+              }, (n: string, i: number) => h.version + '-' + i)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding(13)
+            .backgroundColor('#131319')
+            .borderRadius(14)
+          }, (h: ChangelogEntry) => h.version)
+
+          // 连接信息
+          Text('连接')
+            .fontSize(14)
+            .fontColor('#ECECF1')
+            .fontWeight(FontWeight.Medium)
+            .width('100%')
+            .margin({ top: 4 })
+
+          Column() {
+            this.SettingRow('服务器',
+              this.api.base.replace('http://', '').replace('https://', ''))
+            Divider().color('#FFFFFF12')
+            this.SettingRow('账号', this.api.user.length > 0 ? this.api.user : '未登录')
+          }
+          .width('100%')
+          .backgroundColor('#131319')
+          .borderRadius(14)
+
+          Row() {
+            Text('退出登录').fontSize(13).fontColor('#F2657A')
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding(14)
+          .backgroundColor('#131319')
+          .borderRadius(14)
+          .onClick(() => {
+            this.showSettings = false;
+            this.logout();
+          })
+
+          Text('GY Music · 自托管音乐库')
+            .fontSize(10.5)
+            .fontColor('#4A4A55')
+            .margin({ top: 4, bottom: 18 })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14 })
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#07070A')
+  }
+
   // ================================================================ 我的
 
   @Builder
@@ -982,6 +1225,14 @@ struct Index {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+
+        Text('设置')
+          .fontSize(11)
+          .fontColor('#C4B5FD')
+          .padding(8)
+          .onClick(() => {
+            this.showSettings = true;
+          })
 
         Text('退出')
           .fontSize(11)
@@ -1594,6 +1845,10 @@ struct Index {
 
         if (this.showNow) {
           this.NowPage()
+        }
+
+        if (this.showSettings) {
+          this.SettingsPage()
         }
       }
 

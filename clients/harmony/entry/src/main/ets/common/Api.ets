@@ -29,6 +29,13 @@ export interface UpdateAsset {
   sha256: string;
 }
 
+export interface ChangelogEntry {
+  version: string;
+  date: string;
+  title: string;
+  notes: string[];
+}
+
 export interface UpdateInfo {
   current: string;
   latest: string;
@@ -55,6 +62,11 @@ interface TrackListResp {
 
 interface FavIdsResp {
   ids: number[];
+}
+
+interface ChangelogResp {
+  current: string;
+  history: ChangelogEntry[];
 }
 
 interface LyricResp {
@@ -256,9 +268,18 @@ export class Api {
     return r.lines === undefined ? [] : r.lines;
   }
 
-  async checkUpdate(): Promise<UpdateInfo> {
-    const text = await this.request('/api/v1/system/update/check', http.RequestMethod.GET, '');
+  /** current 传客户端自身版本，服务端据此判断是否有更新。 */
+  async checkUpdate(current: string): Promise<UpdateInfo> {
+    const text = await this.request(
+      '/api/v1/system/update/check?current=' + encodeURIComponent(current) + '&platform=harmony',
+      http.RequestMethod.GET, '');
     return JSON.parse(text) as UpdateInfo;
+  }
+
+  async changelog(): Promise<ChangelogEntry[]> {
+    const text = await this.request('/api/v1/system/changelog', http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as ChangelogResp;
+    return r.history === undefined ? [] : r.history;
   }
 
   streamUrl(id: number): string {
