@@ -63,7 +63,7 @@
           </div>
           <div class="head-actions">
             <button class="round" title="主题"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4a7 7 0 1010.5 10.5z"/></svg></button>
-            <button class="round" title="设置" data-nav="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg></button>
+            <button class="round" title="设置" id="btn-settings" data-nav="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg></button>
           </div>
         </header>
 
@@ -362,10 +362,29 @@
           <button class="btn-line">重新探测</button>
         </div>
 
+        <h2 class="sec-title">关于与更新</h2>
+        <div class="list-group">
+          <div class="list-row"><span>应用版本</span><b id="about-version">—</b></div>
+          <div class="list-row"><span>服务端</span><b class="dim" id="about-server">—</b></div>
+          <div class="list-row" id="row-check-update" onclick="GYUpdate.check(true)">
+            <span>检查更新</span><span class="dim" id="update-hint">›</span>
+          </div>
+        </div>
+
+        <div class="update-card hidden" id="update-card">
+          <div class="update-head">
+            <b id="update-title">发现新版本</b>
+            <span class="chip" id="update-size"></span>
+          </div>
+          <p class="dim small" id="update-notes"></p>
+          <button class="btn-line" id="btn-update-download" onclick="GYUpdate.download()">下载安装包</button>
+        </div>
+
+        <h2 class="sec-title">更新内容 <span class="dim small" id="changelog-count"></span></h2>
+        <div class="changelog" id="changelog"></div>
         <h2 class="sec-title">账号</h2>
         <div class="list-group">
-          <div class="list-row"><span>用户名</span><b>admin</b></div>
-          <div class="list-row"><span>角色</span><b>管理员</b></div>
+          <div class="list-row"><span>用户名</span><b id="acc-user">—</b></div>
           <div class="list-row"><span>修改密码</span><span class="dim">›</span></div>
           <div class="list-row" onclick="GYLogs.open()"><span>运行日志</span><span class="dim">›</span></div>
           <div class="list-row"><span>退出登录</span><span class="dim">›</span></div>
@@ -377,6 +396,7 @@
           <div class="list-row"><span>弱网自动降码率</span><span class="dim">开</span></div>
           <div class="list-row"><span>离线缓存上限</span><b>8 GB</b></div>
         </div>
+
       </section>
 
     </main>

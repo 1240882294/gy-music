@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.1.0"
+	version   = "0.9.0"
 	buildTime = "dev"
 )
 
@@ -284,6 +284,8 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/system/update/check", true, a.handleUpdateCheck)
 	r.Handle("POST", "/api/v1/system/update/apply", true, a.handleUpdateApply)
 	r.Handle("GET", "/api/v1/system/update/download", true, a.handleUpdateDownload)
+	r.Handle("GET", "/api/v1/system/changelog", true, a.handleChangelog)
+	r.Handle("GET", "/api/v1/system/notice", true, a.handleNotice)
 
 	// 网络（内外网识别辅助）
 	r.Handle("GET", "/api/v1/system/network", true, a.handleNetworkInfo)

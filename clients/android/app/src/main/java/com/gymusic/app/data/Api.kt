@@ -251,8 +251,14 @@ class Api {
         }
     }
 
-    suspend fun checkUpdate(): UpdateInfo = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/system/update/check")
+    /**
+     * 检查更新。
+     *
+     * current 必须传客户端自己的 versionName：服务端要拿它和清单比，
+     * 否则会把自己的版本当成客户端版本，永远回"已是最新"。
+     */
+    suspend fun checkUpdate(current: String): UpdateInfo = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/system/update/check?current=$current&platform=android")
         val o = JSONObject(text)
         val assets = mutableListOf<UpdateAsset>()
         o.optJSONArray("assets")?.let { arr ->
@@ -285,6 +291,29 @@ class Api {
             sources = sources,
             error = o.optString("error"),
         )
+    }
+
+    /** 版本更新历史。设置页用它渲染"更新内容"，失败时返回空表由本地兜底。 */
+    suspend fun changelog(): List<ChangelogEntry> = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/system/changelog")
+        val arr = JSONObject(text).optJSONArray("history") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val notes = mutableListOf<String>()
+                o.optJSONArray("notes")?.let { ns ->
+                    for (j in 0 until ns.length()) notes.add(ns.getString(j))
+                }
+                add(
+                    ChangelogEntry(
+                        version = o.optString("version"),
+                        date = o.optString("date"),
+                        title = o.optString("title"),
+                        notes = notes,
+                    ),
+                )
+            }
+        }
     }
 
     /**

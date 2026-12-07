@@ -102,7 +102,7 @@ DATA_DIR=/volume1/docker/gymusic/pgdata
 API_PORT=18080
 ADMIN_PORT=18081
 IMAGE_REGISTRY=ghcr.dockerproxy.net             # 国内直连用这个前缀
-TAG=latest                                      # 跟随最新发布；想锁版本就写 0.8.0
+TAG=latest                                      # 跟随最新发布；想锁版本就写 0.9.0
 ```
 
 ### 2.3 启动
@@ -168,8 +168,8 @@ curl -s "http://127.0.0.1:8080/api/v1/library/tracks?limit=3" \
 
 | 端 | 文件 | 系统要求 |
 |---|---|---|
-| Android | `gy-music-0.8.0.apk` | Android 8.0（API 26）+ |
-| Windows | `GY-Music_0.8.0_x64-setup.exe` | Windows 10 x64 |
+| Android | `gy-music-0.9.0.apk` | Android 8.0（API 26）+ |
+| Windows | `GY-Music_0.9.0_x64-setup.exe` | Windows 10 x64 |
 | HarmonyOS | `GY-Music_0.2.0_harmony_unsigned.hap` | HarmonyOS NEXT / API 12+ |
 
 全部在 [Releases](https://github.com/1240882294/gy-music/releases/latest) 下载。
@@ -184,7 +184,7 @@ curl -s "http://127.0.0.1:8080/api/v1/library/tracks?limit=3" \
 
 ### Windows
 
-1. 双击 `GY-Music_0.8.0_x64-setup.exe`。
+1. 双击 `GY-Music_0.9.0_x64-setup.exe`。
 2. 首次运行 Windows 可能弹「已保护你的电脑」→ **更多信息 → 仍要运行**（安装包未做代码签名，属正常）。
 3. 填地址登录。Tauri 2 打包，装完约 8 MB。
 
@@ -200,7 +200,7 @@ hdc install gy-music-signed.hap
 包信息：`bundleName=com.gymusic.app`，`versionName=0.2.0`，`versionCode=2`，`targetAPIVersion=12`，
 `deviceTypes=phone/tablet/2in1`。
 
-想自己构建或让 DevEco 自动签名，下载 `gy-music-harmony-src-0.8.0.zip` 解压后用 DevEco Studio 打开：
+想自己构建或让 DevEco 自动签名，下载 `gy-music-harmony-src-0.9.0.zip` 解压后用 DevEco Studio 打开：
 **Project Structure → Signing Configs → Automatically generate signature → Sign In → OK**，
 然后 **Build → Build Hap(s)**。
 
@@ -220,7 +220,7 @@ docker compose logs -f server   # 看到 initial scan done 即可
 数据库迁移在服务端启动时自动跑，不需要手工执行 SQL。升级过程中旧容器会先停，
 播放会中断几秒；库里几千首的话，新版首次启动可能多花几十秒重解析标签。
 
-想**锁定版本**（只在你有空的时候升级）：把 `.env` 里 `TAG` 写成具体版本号 `0.8.0`，
+想**锁定版本**（只在你有空的时候升级）：把 `.env` 里 `TAG` 写成具体版本号 `0.9.0`，
 之后 `docker compose pull` 只会拉这个版本，不会因为某次重启被悄悄换掉。
 
 客户端：App 内「设置 → 检查更新」，或直接下新包覆盖安装。

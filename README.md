@@ -12,18 +12,18 @@
 
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
-| Android | [`gy-music-0.8.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.8.0/gy-music-0.8.0.apk) | 13.0 MB | 直接安装，支持覆盖升级 |
-| Windows | [`GY-Music_0.8.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.8.0/GY-Music_0.8.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-0.8.0-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.8.0/gy-music-0.8.0-harmony-unsigned.hap) | 230 KB | **未签名 HAP**，功能已与手机端/网页端对齐，用自己的签名工具签完即可侧载 |
-| HarmonyOS 源码 | [`gy-music-harmony-src-0.8.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.8.0/gy-music-harmony-src-0.8.0.zip) | 88 KB | 完整 DevEco 工程，想自己构建时用 |
+| Android | [`gy-music-0.9.0.apk`](https://github.com/1240882294/gy-music/releases/download/v0.9.0/gy-music-0.9.0.apk) | 12.9 MB | 直接安装，支持覆盖升级 |
+| Windows | [`GY-Music_0.9.0_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.9.0/GY-Music_0.9.0_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
+| HarmonyOS | [`gy-music-0.9.0-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.9.0/gy-music-0.9.0-harmony-unsigned.hap) | 230 KB | **未签名 HAP**，功能已与手机端/网页端对齐，用自己的签名工具签完即可侧载 |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.9.0.zip`](https://github.com/1240882294/gy-music/releases/download/v0.9.0/gy-music-harmony-src-0.9.0.zip) | 88 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.8.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.9.0/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
 ```bash
 ./scripts/pull-apk.sh                 # 最新版 → dist/android/
-./scripts/pull-apk.sh v0.8.0 ./tmp    # 指定版本 → ./tmp
+./scripts/pull-apk.sh v0.9.0 ./tmp    # 指定版本 → ./tmp
 ```
 
 镜像地址（公开，无需登录）：
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.8.0    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.9.0    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -139,7 +139,7 @@ docker compose up -d
 | `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / 必填 | 首次启动创建的管理员；之后改这里无效，请在后台改密码 |
 | `PG_PASSWORD` | 必填 | Postgres 密码，只在容器内网使用 |
 | `JWT_SECRET` | 必填 | 登录 token 的签名密钥，至少 32 位随机串，**换掉会让所有客户端掉登录** |
-| `TAG` | `latest` | 镜像版本。默认跟随最新发布；想锁版本就写 `0.8.0`，避免重启时被动升级 |
+| `TAG` | `latest` | 镜像版本。默认跟随最新发布；想锁版本就写 `0.9.0`，避免重启时被动升级 |
 | `GITHUB_REPO` | `1240882294/gy-music` | 拉取 `latest.json` 用，fork 后改成你自己的 |
 | `UPDATE_MIRRORS` | 空 | 覆盖默认加速源，逗号分隔，带结尾斜杠 |
 | `UPDATE_MANIFEST_URL` | 空 | 直接指定清单地址，内网自建更新源时用 |
@@ -243,7 +243,7 @@ docker compose --profile auto-update up -d
 
 ### Android
 
-1. 下载 `gy-music-0.8.0.apk`，手机上允许「安装未知来源应用」
+1. 下载 `gy-music-0.9.0.apk`，手机上允许「安装未知来源应用」
 2. 安装后打开，填服务器地址：内网 `http://192.168.x.x:8080`，公网 `https://music.example.com`
 3. 登录后曲库自动同步
 
@@ -319,6 +319,13 @@ P12_PASS=私钥密码 ./sign-hap.sh GY-Music_0.2.0_harmony_unsigned.hap gy-music
 
 **客户端更新**走四步：多源竞速 → 分片并发 → 断点续传 → SHA256 校验。实测数据见 [docs/UPDATE.md](docs/UPDATE.md)。
 
+### 应用内更新与提示
+
+- 手机、桌面、网页的**设置页**都能看到当前版本号、服务端地址与「这一版改了什么」；
+- 启动时静默问一次 `GET /api/v1/system/update/check?current=<客户端版本>`，有新版本就在首页挂提示条、设置入口打红点；
+- 手机端点「下载并安装」直接下载 APK 并拉起系统安装器，覆盖安装不丢数据；
+- 没有 FCM / 厂商推送通道时，「推送」落在 `GET /api/v1/system/notice`：客户端前台轮询，新条目显示为横幅；临时公告用 `APP_NOTICE` 环境变量下发，不必发版。
+
 ### 下载慢，到底慢在哪
 
 同一个网络、同一个 8 MB 文件，两种下法：
@@ -391,7 +398,9 @@ Go 单二进制，22 MB，无外部依赖（除 Postgres）。
 | GET | `/api/v1/search?q=&scope=` | 本地 + 在线搜索 |
 | GET/POST/PATCH/DELETE | `/api/v1/users` | 用户与角色 |
 | GET/PUT | `/api/v1/system/network` | 内外网判定与候选地址 |
-| GET | `/api/v1/system/update/check` | 版本检查（含加速源列表） |
+| GET | `/api/v1/system/update/check?current=` | 版本检查：用客户端自己的版本号比较，返回是否有更新、安装包与加速源 |
+| GET | `/api/v1/system/changelog` | 更新历史（设置页「更新内容」） |
+| GET | `/api/v1/system/notice` | 应用内公告 / 更新提醒，客户端前台轮询 |
 | POST | `/api/v1/system/update/apply` | 触发更新（管理员） |
 | GET | `/api/v1/system/update/download` | 代下载安装包 + 校验 |
 | GET | `/api/v1/system/logs` | 最近运行日志（管理员），供三端「日志」页读取 |

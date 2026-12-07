@@ -93,6 +93,7 @@ import com.gymusic.app.data.Playlist
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.Track
+import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.player.PlaybackService
 import com.gymusic.app.ui.CoverBox
 import com.gymusic.app.ui.DimText
@@ -103,7 +104,8 @@ import com.gymusic.app.ui.GYPrimary
 import com.gymusic.app.ui.GYText
 import com.gymusic.app.ui.GYTheme
 import com.gymusic.app.ui.ProgressLine
-import com.gymusic.app.update.Updater
+import com.gymusic.app.ui.SettingsScreen
+import com.gymusic.app.ui.appVersionName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -144,6 +146,7 @@ class MainActivity : ComponentActivity() {
 private fun Root(controller: MediaController?) {
     val api = remember { Api() }
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
 
     var loggedIn by remember { mutableStateOf(Store.server.isNotBlank() && Store.token.isNotBlank()) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -151,7 +154,8 @@ private fun Root(controller: MediaController?) {
     var playing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var showUpdate by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var updateAvail by remember { mutableStateOf<UpdateInfo?>(null) }
     var showLogs by remember { mutableStateOf(false) }
     var showNow by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
@@ -302,6 +306,13 @@ private fun Root(controller: MediaController?) {
         loading = false
     }
 
+    // 启动静默查一次新版本：失败不打扰，设置页还能手动重试
+    LaunchedEffect(loggedIn) {
+        if (!loggedIn) return@LaunchedEffect
+        runCatching { api.checkUpdate(appVersionName(ctx)) }
+            .onSuccess { if (it.hasUpdate) updateAvail = it }
+    }
+
     LaunchedEffect(tab, loggedIn) {
         if (!loggedIn) return@LaunchedEffect
         tabLoading = true
@@ -383,6 +394,20 @@ private fun Root(controller: MediaController?) {
     }
     val shown = if (query.isNotBlank()) searchResults else baseList
 
+    // 设置页：整页接管，返回回到列表
+    if (showSettings) {
+        SettingsScreen(
+            api = api,
+            onBack = { showSettings = false },
+            onLogout = {
+                Store.token = ""
+                showSettings = false
+                loggedIn = false
+            },
+        )
+        return
+    }
+
     // 全屏播放页：整页替换，不是弹窗——这样进度条、歌词、队列都有足够空间
     if (showNow && current != null) {
         NowPlayingScreen(
@@ -443,10 +468,22 @@ private fun Root(controller: MediaController?) {
                 onClick = { showLogs = true },
                 contentPadding = PaddingValues(horizontal = 7.dp),
             ) { Text("日志", color = GYDim) }
-            TextButton(
-                onClick = { showUpdate = true },
-                contentPadding = PaddingValues(horizontal = 7.dp),
-            ) { Text("更新", color = GYPrimary) }
+            Box {
+                TextButton(
+                    onClick = { showSettings = true },
+                    contentPadding = PaddingValues(horizontal = 7.dp),
+                ) { Text("设置", color = if (updateAvail != null) GYPrimary else GYDim) }
+                if (updateAvail != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 6.dp)
+                            .size(6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(GYPrimary),
+                    )
+                }
+            }
             TextButton(
                 onClick = {
                     Store.token = ""
@@ -454,6 +491,31 @@ private fun Root(controller: MediaController?) {
                 },
                 contentPadding = PaddingValues(horizontal = 7.dp),
             ) { Text("退出", color = GYDim) }
+        }
+
+        // 新版本提示条：点一下进设置页
+        val pending = updateAvail
+        if (pending != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GYPrimary.copy(alpha = 0.12f))
+                    .clickable { showSettings = true }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("新版本", color = GYPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "v${pending.latest} 已发布，点此更新",
+                    color = GYText,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("›", color = GYPrimary, fontSize = 15.sp)
+            }
         }
 
         // 四个入口：曲库 / 喜欢 / 最近 / 推荐
@@ -604,9 +666,6 @@ private fun Root(controller: MediaController?) {
         }
     }
 
-    if (showUpdate) {
-        UpdateDialog(api, onClose = { showUpdate = false })
-    }
     if (showLogs) {
         LogsDialog(api, onClose = { showLogs = false })
     }
@@ -836,83 +895,6 @@ private fun ConnectScreen(api: Api, onDone: () -> Unit) {
         }
     }
 }
-
-/* ---------------------------------------------------------------- 更新 */
-
-@Composable
-private fun UpdateDialog(api: Api, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf("检查中…") }
-    var assetReady by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        runCatching { api.checkUpdate() }
-            .onSuccess { u ->
-                text = when {
-                    u.error.isNotBlank() -> "无法获取版本信息：${u.error}"
-                    u.hasUpdate -> "发现新版本 ${u.latest}（当前 ${u.current}）\n\n${u.notes}"
-                    else -> "已是最新版本 ${u.current}"
-                }
-                assetReady = u.hasUpdate && u.assets.any { it.platform == "android" }
-            }
-            .onFailure { text = it.message ?: "检查失败" }
-    }
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("版本与更新") },
-        text = {
-            Column {
-                Text(text, color = GYText, fontSize = 13.sp)
-                if (msg.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    DimText(msg)
-                }
-            }
-        },
-        confirmButton = {
-            if (assetReady) {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                val info = api.checkUpdate()
-                                val asset = info.assets.first { it.platform == "android" }
-                                val urls = buildList {
-                                    add("${Store.server}/api/v1/system/update/download?platform=android&arch=${asset.arch}")
-                                    info.sources.forEach { add(it + asset.url) }
-                                    add(asset.url)
-                                }
-                                msg = "选择最快线路…"
-                                val best = Updater.race(urls) ?: urls.last()
-                                msg = "下载中…"
-                                val apk = Updater.download(
-                                    ctx,
-                                    best,
-                                    asset.size,
-                                    asset.sha256,
-                                ) { p -> msg = "下载中 $p%" }
-                                msg = "下载完成，正在安装"
-                                Updater.install(ctx, apk)
-                            } catch (e: Exception) {
-                                msg = e.message ?: "更新失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text(if (busy) "处理中…" else "下载并安装", color = GYPrimary) }
-            }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text("关闭", color = GYDim) } },
-    )
-}
-
 
 /* ---------------------------------------------------------------- 全屏播放页 */
 

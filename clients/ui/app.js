@@ -1843,6 +1843,7 @@ async function bootstrap() {
     Stats.load();
     Player.restore();
     updateConnLabel(`已连接 · ${items.length} 首`);
+    GYUpdate.afterConnect();
   } catch (e) {
     updateConnLabel('连接失败');
     console.warn(e);
@@ -2090,3 +2091,161 @@ const GYLogs = {
       .catch(() => updateConnLabel('复制失败'));
   },
 };
+
+
+/* ---------------- 版本与更新 ---------------- */
+
+const GY_VERSION = '0.9.0';
+
+/**
+ * 版本与更新。
+ *
+ * 网页端没有安装包可换，但用户同样需要知道"服务端出了新版没有"，
+ * 以及自己这一版改了什么。桌面端（Tauri）复用这份 UI，所以这里做一次就够。
+ */
+const GYUpdate = {
+  info: null,
+  history: [],
+  downloading: false,
+
+  platform() {
+    const ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) return { platform: 'android', arch: 'universal' };
+    if (/Macintosh|Mac OS X/i.test(ua)) return { platform: 'windows', arch: 'x64' };
+    return { platform: 'windows', arch: 'x64' };
+  },
+
+  renderBasics() {
+    const v = document.getElementById('about-version');
+    if (v) v.textContent = GY_VERSION;
+    const s = document.getElementById('about-server');
+    if (s) {
+      const base = (GY.getBase() || '').replace(/^https?:\/\//, '');
+      s.textContent = base || '未连接';
+    }
+    const u = document.getElementById('acc-user');
+    if (u) u.textContent = GY.store.get(GY.KEY.user, '') || '—';
+  },
+
+  afterConnect() {
+    this.renderBasics();
+    this.loadChangelog();
+    this.check(false);
+  },
+
+  async loadChangelog() {
+    const box = document.getElementById('changelog');
+    if (!box) return;
+    try {
+      const d = await GY.request('/api/v1/system/changelog');
+      this.history = d.history || [];
+      const n = document.getElementById('changelog-count');
+      if (n) n.textContent = this.history.length ? `${this.history.length} 条` : '';
+      if (!this.history.length) {
+        box.innerHTML = '<p class="dim small" style="padding:8px 2px">暂无更新记录</p>';
+        return;
+      }
+      box.innerHTML = this.history.map((h, i) => `
+        <div class="cg-item" data-cg="${i}">
+          <div class="cg-head">
+            <span class="cg-ver">v${esc(h.version)}</span>
+            <span class="cg-title">${esc(h.title || '')}</span>
+            <span class="cg-toggle dim">${i === 0 ? '收起' : '展开'}</span>
+          </div>
+          <ul class="cg-notes ${i === 0 ? '' : 'hidden'}">
+            ${(h.notes || []).map((x) => `<li>${esc(x)}</li>`).join('')}
+          </ul>
+        </div>`).join('');
+    } catch (e) {
+      box.innerHTML = '<p class="dim small" style="padding:8px 2px">更新记录加载失败</p>';
+    }
+  },
+
+  toggle(index) {
+    const item = document.querySelector(`.cg-item[data-cg="${index}"]`);
+    if (!item) return;
+    const ul = item.querySelector('.cg-notes');
+    const t = item.querySelector('.cg-toggle');
+    if (!ul) return;
+    ul.classList.toggle('hidden');
+    if (t) t.textContent = ul.classList.contains('hidden') ? '展开' : '收起';
+  },
+
+  async check(manual = false) {
+    const hint = document.getElementById('update-hint');
+    if (manual && hint) hint.textContent = '检查中…';
+    try {
+      const p = this.platform();
+      const d = await GY.request(
+        `/api/v1/system/update/check?current=${encodeURIComponent(GY_VERSION)}&platform=${p.platform}`,
+      );
+      this.info = d;
+      const card = document.getElementById('update-card');
+      const badge = document.getElementById('btn-settings');
+      if (d.hasUpdate) {
+        if (card) card.classList.remove('hidden');
+        const a = (d.assets || []).find((x) => x.platform === p.platform) || (d.assets || [])[0];
+        const title = document.getElementById('update-title');
+        if (title) title.textContent = `发现新版本 ${d.latest}`;
+        const size = document.getElementById('update-size');
+        if (size) size.textContent = a && a.size ? `${(a.size / 1048576).toFixed(1)} MB` : '';
+        const notes = document.getElementById('update-notes');
+        if (notes) notes.textContent = d.notes || '点下方按钮下载安装包，数据不受影响。';
+        if (badge) badge.classList.add('has-dot');
+        if (hint) hint.textContent = '有新版本';
+      } else {
+        if (card) card.classList.add('hidden');
+        if (badge) badge.classList.remove('has-dot');
+        if (hint) hint.textContent = d.error ? '检查失败' : '已是最新';
+      }
+    } catch (e) {
+      if (hint) hint.textContent = manual ? '检查失败' : '›';
+    }
+  },
+
+  async download() {
+    if (this.downloading) return;
+    const p = this.platform();
+    const a = (this.info && this.info.assets || []).find((x) => x.platform === p.platform)
+      || (this.info && this.info.assets || [])[0];
+    if (!a) return;
+    const hint = document.getElementById('update-hint');
+    this.downloading = true;
+    if (hint) hint.textContent = '下载中…';
+    try {
+      // 接口要鉴权，浏览器直接跳转带不上 Authorization，所以走一次 fetch 再落盘
+      const base = GY.getBase();
+      const token = GY.store.get(GY.KEY.token);
+      const res = await fetch(
+        `${base}/api/v1/system/update/download?platform=${encodeURIComponent(a.platform)}&arch=${encodeURIComponent(a.arch)}`,
+        { headers: token ? { Authorization: 'Bearer ' + token } : {} },
+      );
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const el = document.createElement('a');
+      el.href = url;
+      el.download = a.name || 'gy-music';
+      document.body.appendChild(el);
+      el.click();
+      el.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (hint) hint.textContent = '已开始下载';
+    } catch (e) {
+      if (hint) hint.textContent = '下载失败，转到下载页';
+      if (a.url) window.open(a.url, '_blank');
+    } finally {
+      this.downloading = false;
+    }
+  },
+};
+
+GYUpdate.renderBasics();
+
+document.addEventListener('click', (e) => {
+  const head = e.target.closest('.cg-head');
+  if (head) {
+    const item = head.closest('.cg-item');
+    if (item) GYUpdate.toggle(item.dataset.cg);
+  }
+});

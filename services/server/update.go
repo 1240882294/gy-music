@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,86 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed changelog.json
+var changelogJSON []byte
+
+// ChangelogEntry 是一条版本更新说明。
+//
+// 为什么放在服务端而不是写死在客户端：用户换了版本还想看"我错过了什么"，
+// 说明文字只改一处，三端都能读到，不必为了改文案发一次包。
+type ChangelogEntry struct {
+	Version string   `json:"version"`
+	Date    string   `json:"date"`
+	Title   string   `json:"title"`
+	Notes   []string `json:"notes"`
+}
+
+type Changelog struct {
+	Current string           `json:"current"`
+	History []ChangelogEntry `json:"history"`
+}
+
+func loadChangelog() Changelog {
+	var c Changelog
+	if err := json.Unmarshal(changelogJSON, &c); err != nil {
+		return Changelog{Current: version}
+	}
+	if c.Current == "" {
+		c.Current = version
+	}
+	return c
+}
+
+// handleChangelog 下发完整更新历史，客户端设置页直接渲染。
+func (a *App) handleChangelog(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, loadChangelog())
+}
+
+// Notice 是应用内的轻量公告。
+//
+// 这既是"推送"的落地方式：没有 FCM / 厂商通道时，客户端启动与前台轮询
+// 这个接口，有新条目就在首页挂一条横幅。它不打扰、离线也不会丢。
+type Notice struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Level string `json:"level"` // info / update / warn
+	At    string `json:"at"`
+}
+
+func (a *App) handleNotice(w http.ResponseWriter, r *http.Request) {
+	items := make([]Notice, 0, 2)
+
+	// 运维想临时喊一句，设 APP_NOTICE 环境变量即可，不用发版
+	if v := strings.TrimSpace(os.Getenv("APP_NOTICE")); v != "" {
+		items = append(items, Notice{
+			ID:    "env-" + fmt.Sprintf("%d", len(v)),
+			Title: "服务公告",
+			Body:  v,
+			Level: "info",
+			At:    time.Now().Format(time.RFC3339),
+		})
+	}
+
+	// 最新版本的更新说明本身就是一条公告
+	c := loadChangelog()
+	if len(c.History) > 0 {
+		top := c.History[0]
+		items = append(items, Notice{
+			ID:    "v" + top.Version,
+			Title: "v" + top.Version + " " + top.Title,
+			Body:  strings.Join(top.Notes, "\n"),
+			Level: "update",
+			At:    top.Date,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":         items,
+		"serverVersion": version,
+	})
+}
 
 // 更新体系说明
 //
@@ -90,14 +171,20 @@ func manifestURL() string {
 }
 
 func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	info := a.buildUpdateInfo(r.Context())
+	// current 是客户端自己的版本号。手机、桌面、网页各有各的版本，
+	// 拿服务端版本去比会把"App 旧了"误判成"已是最新"。
+	cur := strings.TrimSpace(r.URL.Query().Get("current"))
+	info := a.buildUpdateInfo(r.Context(), cur)
 	// 检查失败也返回 200，让客户端拿到 current 与 error，不要因为一个 404 就白屏
 	writeJSON(w, http.StatusOK, info)
 }
 
-func (a *App) buildUpdateInfo(ctx context.Context) UpdateInfo {
+func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
+	if current == "" {
+		current = version
+	}
 	info := UpdateInfo{
-		Current: version,
+		Current: current,
 		Sources: mirrorPrefixes(),
 		Image:   os.Getenv("UPDATE_IMAGE"),
 		Checked: time.Now().Format(time.RFC3339),
@@ -109,7 +196,7 @@ func (a *App) buildUpdateInfo(ctx context.Context) UpdateInfo {
 	m, err := fetchManifest(ctx)
 	if err != nil {
 		info.Err = err.Error()
-		info.Latest = version
+		info.Latest = ""
 		return info
 	}
 
@@ -118,8 +205,8 @@ func (a *App) buildUpdateInfo(ctx context.Context) UpdateInfo {
 	info.ReleasedAt = m.ReleasedAt
 	info.Notes = m.Notes
 	info.Assets = m.Assets
-	info.HasUpdate = compareSemver(m.Version, version) > 0
-	info.Mandatory = m.MinVersion != "" && compareSemver(version, m.MinVersion) < 0
+	info.HasUpdate = compareSemver(m.Version, current) > 0
+	info.Mandatory = m.MinVersion != "" && compareSemver(current, m.MinVersion) < 0
 	return info
 }
 
@@ -174,7 +261,7 @@ func (a *App) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info := a.buildUpdateInfo(r.Context())
+	info := a.buildUpdateInfo(r.Context(), "")
 	if !info.HasUpdate {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "started": false, "message": "已是最新版本", "current": info.Current,
@@ -235,7 +322,7 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	platform := r.URL.Query().Get("platform")
 	arch := r.URL.Query().Get("arch")
 
-	info := a.buildUpdateInfo(r.Context())
+	info := a.buildUpdateInfo(r.Context(), "")
 	var hit *UpdateAsset
 	for i := range info.Assets {
 		if info.Assets[i].Platform == platform && (arch == "" || info.Assets[i].Arch == arch) {

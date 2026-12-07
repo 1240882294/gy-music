@@ -41,6 +41,14 @@ data class UpdateInfo(
     val error: String,
 )
 
+/** 一条版本更新说明，来自服务端 changelog.json。 */
+data class ChangelogEntry(
+    val version: String,
+    val date: String,
+    val title: String,
+    val notes: List<String>,
+)
+
 
 /** 一行歌词。timeMs 为 -1 表示没有时间轴（纯文本歌词）。 */
 data class LyricLine(val timeMs: Int, val text: String)
