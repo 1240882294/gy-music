@@ -240,10 +240,15 @@ private fun Root(controller: MediaController?) {
 
     fun play(t: Track, list: List<Track>? = null) {
         current = t
-        if (!list.isNullOrEmpty()) queue = list
-        else if (queue.none { it.id == t.id }) queue = tracks
+        when {
+            !list.isNullOrEmpty() -> queue = list
+            // 在线试听的歌不在本地曲库里。这里不能兜底成整个曲库，
+            // 否则播完这首，下一首会跳到本地列表开头，听着像"串台"。
+            t.online -> queue = listOf(t)
+            queue.none { it.id == t.id } -> queue = tracks
+        }
         controller?.apply {
-            setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)))
+            setMediaItem(MediaItem.fromUri(api.streamUrl(t)))
             prepare()
             play()
         }
@@ -251,8 +256,9 @@ private fun Root(controller: MediaController?) {
         resumePos = 0L
         playedMs = 0L
         Store.saveLast(t, 0L)
-        // 历史在起播时就上报，之后切歌、退出都不影响这条记录
-        scope.launch { runCatching { api.reportPlay(t.id) } }
+        // 历史在起播时就上报，之后切歌、退出都不影响这条记录。
+        // 在线歌没有本地 id，上报会 404，直接跳过。
+        if (!t.online) scope.launch { runCatching { api.reportPlay(t.id) } }
     }
 
     /** 每日推荐换一批：salt 递增，服务端按不同盐重排。 */
@@ -292,6 +298,8 @@ private fun Root(controller: MediaController?) {
     }
 
     fun next(auto: Boolean = false) {
+        // 在线歌既没有本地队列也没有相似推荐，播完就停，不乱跳
+        if (current?.online == true) return
         val q = queue.ifEmpty { tracks }
         if (q.isEmpty()) return
         if (shuffle && q.size > 1) {
@@ -373,7 +381,7 @@ private fun Root(controller: MediaController?) {
         queue = listOf(t)
         // 播放服务还活着（从后台切回来）：不要重新 prepare，保留现有进度
         if (c.mediaItemCount > 0) return@LaunchedEffect
-        c.setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)), pos)
+        c.setMediaItem(MediaItem.fromUri(api.streamUrl(t)), pos)
         c.prepare()
         c.pause()
         playing = false
@@ -428,7 +436,7 @@ private fun Root(controller: MediaController?) {
             val start = Store.loadLast()
                 ?.takeIf { it.first.id == t.id }
                 ?.second ?: resumePos
-            c.setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)), start)
+            c.setMediaItem(MediaItem.fromUri(api.streamUrl(t)), start)
             c.prepare()
             c.play()
             playing = true
@@ -553,7 +561,7 @@ private fun Root(controller: MediaController?) {
             },
             currentId = current?.id,
             favIds = favIds,
-            coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+            coverOf = { t -> api.coverOf(t) },
             onFav = { toggleFav(it) },
             onPlay = { t -> play(t, searchResults) },
             onBack = { showSearch = false },
@@ -662,7 +670,7 @@ private fun Root(controller: MediaController?) {
                     history = history,
                     trackCount = tracks.size,
                     favCount = favorites.size,
-                    coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+                    coverOf = { t -> api.coverOf(t) },
                     onPlay = { t, list -> play(t, list) },
                     onPlayAll = { daily.firstOrNull()?.let { play(it, daily) } },
                     onRefresh = { refreshDaily() },
@@ -686,7 +694,7 @@ private fun Root(controller: MediaController?) {
                     error = error,
                     currentId = current?.id,
                     favIds = favIds,
-                    coverOf = { t -> if (t.hasCover) api.coverUrl(t.id) else null },
+                    coverOf = { t -> api.coverOf(t) },
                     onFav = { toggleFav(it) },
                     onPlay = { t -> play(t, shown) },
                     onSearch = { showSearch = true },
@@ -699,7 +707,18 @@ private fun Root(controller: MediaController?) {
                     onExtras = if (tab == 3) ({ refreshDaily() }) else null,
                 )
 
-                2 -> PluginsPage(api)
+                2 -> PluginsPage(
+                    api = api,
+                    // 在线试听：单独成队，不混进本地曲库
+                    onPlayOnline = { t -> play(t, listOf(t)) },
+                    onLibraryChanged = {
+                        // 服务端扫描是异步的，等它跑完再把本地列表拉新
+                        scope.launch {
+                            delay(9000)
+                            runCatching { api.tracks() }.onSuccess { tracks = it }
+                        }
+                    },
+                )
 
                 else -> MinePage(
                     user = Store.user.ifBlank { "未登录" },
@@ -727,7 +746,7 @@ private fun Root(controller: MediaController?) {
             onSelect = { page = it },
             nowTitle = current?.title,
             nowSeed = current?.id?.toInt() ?: 0,
-            nowCover = current?.let { if (it.hasCover) api.coverUrl(it.id) else null },
+            nowCover = current?.let { api.coverOf(it) },
             playing = playing,
             progress = dockProgress,
             onOpenNow = {
@@ -1403,7 +1422,7 @@ private fun NowPlayingScreen(
                 title = track.title,
                 size = side.value.toInt(),
                 hueSeed = track.id.toInt(),
-                coverUrl = if (track.hasCover) api.coverUrl(track.id) else null,
+                coverUrl = api.coverOf(track),
                 radius = (side.value * 0.13f).toInt(),
             )
         }
@@ -1551,7 +1570,7 @@ private fun NowPlayingScreen(
                         )
                         CoverBox(
                             t.title, 36, t.id.toInt(),
-                            if (t.hasCover) api.coverUrl(t.id) else null,
+                            api.coverOf(t),
                             radius = 9,
                         )
                         Spacer(Modifier.width(10.dp))

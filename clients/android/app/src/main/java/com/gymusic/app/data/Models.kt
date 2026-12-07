@@ -11,7 +11,18 @@ data class Track(
     val year: Int = 0,
     /** 服务端扫描时从音频文件里提取到内嵌封面 */
     val hasCover: Boolean = false,
+    /**
+     * 在线试听用的三个字段。为空的才是本地曲库里的歌。
+     * 留存 id 而不是直链：直链有时效，每次播放都由服务端现取。
+     */
+    val onlineSource: String = "",
+    val onlineId: String = "",
+    val onlineQuality: String = "",
+    /** 在线结果的封面是外部 URL，本地歌仍然是 /cover/{id} */
+    val coverUrl: String = "",
 ) {
+    val online: Boolean get() = onlineId.isNotBlank()
+
     /** 列表右侧显示的时长。解析不出时长时返回空串，不显示 "--:--" 这种噪音。 */
     val durationLabel: String
         get() {
@@ -80,3 +91,63 @@ data class PluginInfo(
 ) {
     val configured: Boolean get() = baseUrl.isNotBlank()
 }
+
+/** 在线搜索到的一首歌，来自插件中心（SQMusic）。 */
+data class OnlineSong(
+    val id: String,
+    val source: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Int,
+    val cover: String,
+    val qualities: List<String>,
+    val quality: String,
+) {
+    val durationLabel: String
+        get() {
+            if (durationMs <= 0) return ""
+            val total = durationMs / 1000
+            return "%d:%02d".format(total / 60, total % 60)
+        }
+
+    /** 包成播放器能吃的 Track。id 取负数，避免和本地曲库撞号。 */
+    fun toTrack(): Track = Track(
+        id = -(kotlin.math.abs("$source:$id".hashCode().toLong()) % 1_000_000_000L) - 1L,
+        title = title,
+        artist = artist,
+        album = album,
+        format = "在线",
+        durationMs = durationMs,
+        hasCover = cover.isNotBlank(),
+        onlineSource = source,
+        onlineId = id,
+        onlineQuality = quality,
+        coverUrl = cover,
+    )
+
+    /** 码率枚举名太技术了，界面上给个人话：FLAC 2000kbps -> FLAC */
+    val qualityLabel: String
+        get() = when {
+            quality.contains("FLAC", true) -> "FLAC"
+            quality.contains("APE", true) -> "APE"
+            quality.contains("MP3", true) -> "MP3"
+            quality.contains("M4A", true) -> "M4A"
+            quality.isBlank() -> ""
+            else -> quality
+        }
+}
+
+/** SQMusic 的下载任务，服务端已经收敛过字段。 */
+data class DownloadTask(
+    val id: Int,
+    val title: String,
+    val artist: String,
+    val quality: String,
+    val status: String,
+    val statusText: String,
+    val ok: Boolean,
+    val failed: Boolean,
+    val message: String,
+    val file: String,
+)

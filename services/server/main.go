@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.9.2"
+	version   = "0.9.4"
 	buildTime = "dev"
 )
 
@@ -243,7 +243,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tok := bearer(r)
 		// <audio>/<img> 这类标签没法加请求头，流式与封面额外接受 query token。
 		// 只对这两个路径放开，避免 token 出现在管理接口的 URL 里。
-		if tok == "" && (strings.HasPrefix(r.URL.Path, "/api/v1/stream/") || strings.HasPrefix(r.URL.Path, "/api/v1/cover/")) {
+		if tok == "" && (strings.HasPrefix(r.URL.Path, "/api/v1/stream/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/cover/") ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/plugins/sqmusic/stream")) {
 			tok = r.URL.Query().Get("token")
 		}
 		name, role, err := a.verifyToken(tok)
@@ -262,7 +264,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) logRequest(r *http.Request, d time.Duration) {
-	if strings.HasPrefix(r.URL.Path, "/api/v1/stream/") {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/stream/") ||
+		strings.HasPrefix(r.URL.Path, "/api/v1/plugins/sqmusic/stream") {
 		return // 流式请求不刷日志
 	}
 	if r.URL.Path == "/api/v1/system/logs" {
@@ -282,6 +285,10 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/plugins", true, a.handleListPlugins)
 	r.Handle("PUT", "/api/v1/plugins/{id}", true, a.handleSavePlugin)
 	r.Handle("POST", "/api/v1/plugins/{id}/test", true, a.handleTestPlugin)
+	// 插件中心的在线搜歌、试听、下载
+	r.Handle("GET", "/api/v1/plugins/sqmusic/search", true, a.handleOnlineSearch)
+	r.Handle("POST", "/api/v1/plugins/sqmusic/download", true, a.handleOnlineDownload)
+	r.Handle("GET", "/api/v1/plugins/sqmusic/stream", true, a.handleOnlineStream)
 
 	// 用户（多账号与角色）
 	r.Handle("GET", "/api/v1/users", true, a.handleListUsers)

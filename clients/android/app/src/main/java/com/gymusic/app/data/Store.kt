@@ -82,6 +82,11 @@ object Store {
             t.format,
             t.durationMs.toString(),
             if (t.hasCover) "1" else "0",
+            // 第 8 段起是在线歌的信息。老数据只有 7 段，读的时候按长度判断。
+            t.onlineSource,
+            t.onlineId,
+            t.onlineQuality,
+            t.coverUrl,
         ).joinToString("\u0001")
         sp.edit().putString("lastTrack", line).putLong("lastPos", posMs).apply()
     }
@@ -101,6 +106,10 @@ object Store {
                 format = f[4],
                 durationMs = f[5].toInt(),
                 hasCover = f[6] == "1",
+                onlineSource = f.getOrNull(7) ?: "",
+                onlineId = f.getOrNull(8) ?: "",
+                onlineQuality = f.getOrNull(9) ?: "",
+                coverUrl = f.getOrNull(10) ?: "",
             ) to sp.getLong("lastPos", 0L)
         }.getOrNull()
     }

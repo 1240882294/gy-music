@@ -8,7 +8,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -276,6 +278,92 @@ class Api {
         }
     }
 
+    /** 在线搜歌。第二个返回值是上游给的提示，非空时界面直接显示。 */
+    suspend fun onlineSearch(
+        q: String,
+        source: String = "",
+        limit: Int = 20,
+    ): Pair<List<OnlineSong>, String> = withContext(Dispatchers.IO) {
+        val sb = StringBuilder("/api/v1/plugins/sqmusic/search?q=")
+            .append(URLEncoder.encode(q, "UTF-8"))
+        if (source.isNotBlank()) sb.append("&source=").append(URLEncoder.encode(source, "UTF-8"))
+        sb.append("&limit=").append(limit)
+
+        val o = JSONObject(request(sb.toString()))
+        val note = o.optString("note")
+        val arr = o.optJSONArray("items") ?: return@withContext emptyList<OnlineSong>() to note
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                val qualities = mutableListOf<String>()
+                x.optJSONArray("qualities")?.let { qs ->
+                    for (j in 0 until qs.length()) qualities.add(qs.optString(j))
+                }
+                add(
+                    OnlineSong(
+                        id = x.optString("id"),
+                        source = x.optString("source"),
+                        title = x.optString("title"),
+                        artist = x.optString("artist"),
+                        album = x.optString("album"),
+                        durationMs = x.optInt("durationMs"),
+                        cover = x.optString("cover"),
+                        qualities = qualities,
+                        quality = x.optString("quality"),
+                    ),
+                )
+            }
+        }
+        Logs.add("plugin", "在线搜索「$q」→ ${list.size} 首")
+        list to note
+    }
+
+    /** 建一条下载任务，返回实际使用的码率。 */
+    suspend fun onlineDownload(s: OnlineSong): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("source", s.source)
+            .put("id", s.id)
+            .put("title", s.title)
+            .put("artist", s.artist)
+            .put("album", s.album)
+            .put("quality", s.quality)
+            .put("qualities", JSONArray(s.qualities))
+        val o = JSONObject(request("/api/v1/plugins/sqmusic/download", "POST", body))
+        val q = o.optString("quality", s.quality)
+        Logs.add("plugin", "已加入下载：${s.title}（$q）")
+        q
+    }
+
+    /** 下载任务列表。上游挂了也返回空表，不让插件页整页报错。 */
+    suspend fun downloads(): List<DownloadTask> = withContext(Dispatchers.IO) {
+        val o = JSONObject(request("/api/v1/downloads"))
+        val arr = o.optJSONArray("items") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val x = arr.getJSONObject(i)
+                add(
+                    DownloadTask(
+                        id = x.optInt("id"),
+                        title = x.optString("title"),
+                        artist = x.optString("artist"),
+                        quality = x.optString("quality"),
+                        status = x.optString("status"),
+                        statusText = x.optString("statusText"),
+                        ok = x.optBoolean("ok", false),
+                        failed = x.optBoolean("failed", false),
+                        message = x.optString("message"),
+                        file = x.optString("file"),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 让服务端重扫一次曲库（下载完的歌要扫过才进本地列表）。 */
+    suspend fun scanLibrary(): Boolean = withContext(Dispatchers.IO) {
+        runCatching { request("/api/v1/library/scan", "POST", JSONObject()) }.isSuccess
+    }
+
     /** 测一次在线音源连通性，返回（是否成功，给用户看的一句话）。 */
     suspend fun testPlugin(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val o = JSONObject(request("/api/v1/plugins/$id/test", "POST", JSONObject()))
@@ -395,6 +483,28 @@ class Api {
         val base = Store.server.trimEnd('/')
         val t = Store.token
         return if (t.isBlank()) "$base/api/v1/cover/$id" else "$base/api/v1/cover/$id?token=$t"
+    }
+
+    /** 在线试听走服务端代理：直链有防盗链，客户端直连会 403。 */
+    fun onlineStreamUrl(t: Track): String {
+        val base = Store.server.trimEnd('/')
+        val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
+            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8") +
+            "&quality=" + URLEncoder.encode(t.onlineQuality, "UTF-8")
+        val tok = Store.token
+        return if (tok.isBlank()) "$base/api/v1/plugins/sqmusic/stream?$q"
+        else "$base/api/v1/plugins/sqmusic/stream?$q&token=$tok"
+    }
+
+    /** 播放地址：本地歌走 /stream/{id}，在线歌走插件代理。 */
+    fun streamUrl(t: Track): String =
+        if (t.online) onlineStreamUrl(t) else streamUrl(t.id)
+
+    /** 封面地址：在线结果带的是外部 URL，本地歌才走 /cover/{id}。 */
+    fun coverOf(t: Track): String? = when {
+        t.coverUrl.isNotBlank() -> t.coverUrl
+        t.hasCover -> coverUrl(t.id)
+        else -> null
     }
 
     fun streamUrl(id: Long): String {
