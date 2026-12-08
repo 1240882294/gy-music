@@ -14,9 +14,20 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.10';
+const APP_VERSION: string = '0.10.11';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.11',
+    date: '2026-12-08',
+    title: '媒体卡片去掉进度条与时间、修复窗口白边',
+    notes: [
+      '系统媒体卡片（桌面/锁屏那颗）只保留封面、歌名、歌手与播放控制，不再显示时间与进度条',
+      '修复分屏、悬浮窗、多任务卡片下窗口四周露白边：窗口底色改为与页面同色',
+      '播放中不再每秒向系统推送进度，减少无效唤醒',
+      '上一首 / 下一首在卡片上照旧可用'
+    ]
+  },
   {
     version: '0.10.10',
     date: '2026-12-08',

@@ -220,7 +220,13 @@ export class Player {
     this.session.setAVMetadata(meta).then(() => {}).catch(() => {});
   }
 
-  /** 推送播放状态与进度：系统靠它驱动卡片上的进度条和播放键 */
+  /**
+   * 推送播放状态。只给 state 与 speed，故意不给 position / bufferedTime：
+   * 系统的媒体卡片是「有进度数据才画进度条和时间」的，
+   * 一旦塞了 position，卡片上就会多出一条进度轨和 00:00 / 03:45 的时间，
+   * 而这三方应用改不了卡片模板，只能用「不提供进度」的方式让它不显示。
+   * 代价是卡片上不能拖进度，但卡片本身也没有拖动交互，无影响。
+   */
   private pushState(): void {
     if (this.session === null) return;
     const p = this.player;
@@ -235,12 +241,7 @@ export class Player {
     }
     const state: avSession.AVPlaybackState = {
       state: st,
-      speed: this.speedValue,
-      position: {
-        elapsedTime: p.currentTime,
-        updateTime: Date.now()
-      },
-      bufferedTime: p.duration
+      speed: this.speedValue
     };
     this.session.setAVPlaybackState(state).then(() => {}).catch(() => {});
   }
@@ -290,12 +291,8 @@ export class Player {
       if (p === null) return;
       const st = p.state;
       if (st === 'playing' || st === 'paused' || st === 'prepared') {
+        // 卡片不再显示进度，所以每秒的 pushState 也一并去掉，只给 UI 刷进度
         this.onProgress(p.currentTime, p.duration);
-        this.tickCount++;
-        // 进度每 500ms 给 UI，但只每 1s 推一次系统卡片，省点开销
-        if (this.tickCount % 2 === 0) {
-          this.pushState();
-        }
       }
     }, 500);
   }

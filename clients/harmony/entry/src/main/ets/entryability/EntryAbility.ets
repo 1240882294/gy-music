@@ -46,6 +46,17 @@ export default class EntryAbility extends UIAbility {
    * 各机型状态栏高度不一致，容易出现内容被状态栏压住。
    */
   private applyBars(w: window.Window): void {
+    /*
+     * 窗口自身底色。HarmonyOS 的窗口默认背景是白色，页面只铺满「内容区」，
+     * 于是分屏 / 悬浮窗 / 多任务卡片这些「窗口被缩小」的场景里，
+     * 圆角与四周会露出一圈白边。把窗口底色刷成同一个深色即可。
+     * 注意它和 statusBarColor 是两码事，必须单独设。
+     */
+    try {
+      w.setWindowBackgroundColor(BG);
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'set window background failed: %{public}s', (e as Error).message);
+    }
     w.setWindowSystemBarProperties({
       statusBarColor: BG,
       statusBarContentColor: '#FFFFFF',
