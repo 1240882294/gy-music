@@ -149,3 +149,12 @@ fun ProgressLine(progress: Float, modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** 按当前时段取问候语：首页标题和「我的」欢迎卡共用一份，避免两处跑偏。 */
+fun greetingText(): String = when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
+    in 5..10 -> "早上好"
+    in 11..13 -> "中午好"
+    in 14..17 -> "下午好"
+    in 18..22 -> "晚上好"
+    else -> "夜深了"
+}

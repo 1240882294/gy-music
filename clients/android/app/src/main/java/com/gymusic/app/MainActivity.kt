@@ -134,6 +134,7 @@ import com.gymusic.app.ui.GYPrimary
 import com.gymusic.app.ui.GYPrimaryDeep
 import com.gymusic.app.ui.GYText
 import com.gymusic.app.ui.GYTheme
+import com.gymusic.app.ui.greetingText
 import com.gymusic.app.ui.ProgressLine
 import com.gymusic.app.ui.SettingsScreen
 import com.gymusic.app.ui.appVersionName
@@ -148,6 +149,8 @@ import com.gymusic.app.ui.DotBadge
 import com.gymusic.app.ui.EmptyHint
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
@@ -220,6 +223,13 @@ private fun Root(controller: MediaController?) {
     var showTrackInfo by remember { mutableStateOf(false) }
     // 加入歌单的目标曲目：详情页进来的不是"正在播放"那首
     var playlistTarget by remember { mutableStateOf<Track?>(null) }
+    // 「我的」页要直接列歌单，所以单独存一份；进这个页才拉，别拖慢首屏
+    var myPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var myPlaylistsLoading by remember { mutableStateOf(false) }
+    // 从「我的」点某个歌单：直接把弹窗打开到它的详情，不用先进列表再点一次
+    var openPlaylistId by remember { mutableStateOf<Long?>(null) }
+    // 歌单弹窗是「浏览」还是「给某首歌加歌单」：浏览时列表可点、没有加入按钮
+    var playlistsBrowse by remember { mutableStateOf(false) }
 
     // 首页热曲榜：服务端每周缓存一份，refresh 才回源
     var rank by remember { mutableStateOf<RankData?>(null) }
@@ -1097,6 +1107,15 @@ private fun Root(controller: MediaController?) {
         }
     }
 
+    // 「我的」页的歌单：进页面时拉一次，歌单弹窗开合后再刷一次，
+    // 新建、导入、删除都能立刻反映到列表上。
+    LaunchedEffect(page, showPlaylists, loggedIn) {
+        if (!loggedIn || page != 2) return@LaunchedEffect
+        myPlaylistsLoading = myPlaylists.isEmpty()
+        runCatching { api.playlists() }.onSuccess { myPlaylists = it }
+        myPlaylistsLoading = false
+    }
+
     // 返回键逐级退：先收浮层，再退页面，最后才离开 App。
     // 之前没接管返回，一次就把 Activity 干掉回到桌面，正在看的页面和队列全被吞掉。
     // 只有「没有任何可退的东西」时才把事件交回系统（enabled=false）。
@@ -1162,7 +1181,7 @@ private fun Root(controller: MediaController?) {
                 },
                 onPlayNext = { enqueue(dt, true) },
                 onAddQueue = { enqueue(dt, false) },
-                onAddPlaylist = { playlistTarget = dt; showPlaylists = true },
+                onAddPlaylist = { playlistTarget = dt; playlistsBrowse = false; showPlaylists = true },
                 onFav = { toggleFav(dt) },
                 onOpenInfo = { showTrackInfo = true },
             )
@@ -1259,11 +1278,13 @@ private fun Root(controller: MediaController?) {
             // 设置页整页接管，歌单弹窗在它后面才渲染，所以先关掉设置再弹
             onOpenPlaylists = {
                 importOnOpen = false
+                playlistsBrowse = true
                 showSettings = false
                 showPlaylists = true
             },
             onImportPlaylist = {
                 importOnOpen = true
+                playlistsBrowse = true
                 showSettings = false
                 showPlaylists = true
             },
@@ -1312,7 +1333,7 @@ private fun Root(controller: MediaController?) {
             onSeek = { ms -> controller?.seekTo(ms) },
             onQuality = { switchQuality() },
             onFav = { current?.let { toggleFav(it) } },
-            onAdd = { playlistTarget = current; showPlaylists = true },
+            onAdd = { playlistTarget = current; playlistsBrowse = false; showPlaylists = true },
             onOpenDetail = {
                 val t = current ?: return@NowPlayingScreen
                 showNow = false
@@ -1507,7 +1528,7 @@ private fun Root(controller: MediaController?) {
                         onOpenSearch = { showSearch = true },
                         onOpenLibrary = { page = 1; tab = 2 },
                         onOpenFavorites = { page = 1; tab = 1 },
-                        onOpenPlaylists = { showPlaylists = true },
+                        onOpenPlaylists = { playlistsBrowse = true; showPlaylists = true },
                         rank = rank,
                         rankLoading = rankLoading,
                         rankRefreshing = rankRefreshing,
@@ -1584,27 +1605,60 @@ private fun Root(controller: MediaController?) {
                     )
 
                     else -> MinePage(
-                        user = Store.user.ifBlank { "未登录" },
-                        server = Store.server.removePrefix("http://").removePrefix("https://"),
+                        // 顶栏显示「服务器里设的显示名」，没设才退回用户名
+                        displayName = Store.displayName.ifBlank { Store.user }
+                            .ifBlank { "未登录" },
                         trackCount = tracks.size,
                         favCount = favorites.size,
                         histCount = history.size,
-                        hasUpdate = updateAvail != null,
-                        onSettings = { showSettings = true },
-                        onPlaylists = {
+                        playlists = myPlaylists,
+                        playlistLoading = myPlaylistsLoading,
+                        playlistCover = { p ->
+                            p.cover
+                                .ifBlank { if (p.coverTrackId > 0) api.coverUrl(p.coverTrackId) else "" }
+                                .ifBlank { null }
+                        },
+                        onOpenLibrary = { page = 1; tab = 0 },
+                        onOpenFavorites = { page = 1; tab = 1 },
+                        onOpenHistory = { page = 1; tab = 2 },
+                        onOpenPlaylists = {
+                            openPlaylistId = null
                             importOnOpen = false
+                            playlistsBrowse = true
                             showPlaylists = true
                         },
                         onImport = {
+                            openPlaylistId = null
                             importOnOpen = true
+                            playlistsBrowse = true
                             showPlaylists = true
                         },
-                        onLogs = { showLogs = true },
-                        onLogout = {
-                            Store.token = ""
-                            Store.clearLast()
-                            current = null
-                            loggedIn = false
+                        onOpenPlaylist = { p ->
+                            importOnOpen = false
+                            playlistsBrowse = true
+                            openPlaylistId = p.id
+                            showPlaylists = true
+                        },
+                        onPlayPlaylist = { p ->
+                            scope.launch {
+                                runCatching { api.playlistDetail(p.id) }
+                                    .onSuccess { d ->
+                                        val merged = d.items + d.onlineItems.map { it.toTrack() }
+                                        if (merged.isEmpty()) {
+                                            error = "「${p.name}」还没有歌"
+                                        } else {
+                                            play(merged.first(), merged)
+                                        }
+                                    }
+                                    .onFailure { error = "打开歌单失败：${it.message}" }
+                            }
+                        },
+                        onPlayFavorites = {
+                            if (favorites.isEmpty()) {
+                                error = "还没有喜欢的歌，点歌单右侧的心形收藏几首吧"
+                            } else {
+                                play(favorites.first(), favorites)
+                            }
                         },
                     )
                 }
@@ -1620,7 +1674,7 @@ private fun Root(controller: MediaController?) {
                 playing = playing,
                 onOpenPlayer = { if (current != null) showNow = true else page = 1 },
                 onOpenSearch = { showSearch = true },
-                onOpenPlaylists = { showPlaylists = true },
+                onOpenPlaylists = { playlistsBrowse = true; showPlaylists = true },
                 onOpenPlugins = { showPlugins = true },
                 onOpenLogs = { showLogs = true },
                 onOpenSettings = { showSettings = true },
@@ -1682,10 +1736,20 @@ private fun Root(controller: MediaController?) {
         LogsDialog(api, onClose = { showLogs = false })
     }
     if (showPlaylists) {
-        PlaylistsDialog(api, current, autoImport = importOnOpen, onClose = {
+        PlaylistsDialog(
+            api,
+            current,
+            autoImport = importOnOpen,
+            initialId = openPlaylistId,
+            // 从「我的」进来的都是浏览：正在放歌也不该变成「加歌」模式
+            browse = playlistsBrowse,
+            onClose = {
                 showPlaylists = false
                 importOnOpen = false
-            }, onPlay = { t, l -> play(t, l) })
+                openPlaylistId = null
+            },
+            onPlay = { t, l -> play(t, l) },
+        )
     }
 }
 
@@ -2285,159 +2349,291 @@ private fun OnlineSearchRow(
 
 /* ---------------------------------------------------------------- 我的 */
 
+/**
+ * 「我的」页：只放「我」的东西。
+ *
+ * 这里刻意不再有设置、插件、日志、退出这些运维入口——它们都在右滑菜单和设置页里，
+ * 摆在「我的」只会把歌单挤到看不见的地方。现在的顺序是：
+ *   欢迎卡（问候语 + 显示名）→ 四个可点的数字格 → 我喜欢的音乐 → 我创建的歌单。
+ * 顶部不显示账号名，也不显示服务器地址：这两样都属于"连接信息"，不是身份。
+ */
 @Composable
 private fun MinePage(
-    user: String,
-    server: String,
+    displayName: String,
     trackCount: Int,
     favCount: Int,
     histCount: Int,
-    hasUpdate: Boolean,
-    onSettings: () -> Unit,
-    onPlaylists: () -> Unit,
+    playlists: List<Playlist>,
+    playlistLoading: Boolean,
+    playlistCover: (Playlist) -> String?,
+    onOpenLibrary: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenPlaylists: () -> Unit,
     onImport: () -> Unit,
-    onLogs: () -> Unit,
-    onLogout: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onPlayPlaylist: (Playlist) -> Unit,
+    onPlayFavorites: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    val scroll = rememberScrollState()
+    val greeting = remember { greetingText() }
+
+    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
         PageHeader("我的")
 
-        // 账号卡
+        // ---------------- 欢迎卡 ----------------
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(22.dp))
                 .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF221B3D), Color(0xFF14131C)),
-                    ),
+                    Brush.linearGradient(listOf(Color(0xFF251C46), Color(0xFF14131C))),
                 )
-                .padding(16.dp),
+                .padding(18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier
-                    .size(52.dp)
+                    .size(56.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Brush.linearGradient(listOf(GYPrimaryDeep, GYPrimary))),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    user.take(1).uppercase(),
+                    displayName.take(1).uppercase(),
                     color = Color.White,
-                    fontSize = 20.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
-            Spacer(Modifier.width(13.dp))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(user, color = GYText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(greeting, color = GYPrimary, fontSize = 12.sp)
                 Spacer(Modifier.height(3.dp))
-                Text(server.ifBlank { "未连接" }, color = GYDim, fontSize = 11.sp)
+                Text(
+                    displayName,
+                    color = GYText,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "今天想听点什么？",
+                    color = Color.White.copy(alpha = 0.34f),
+                    fontSize = 10.5.sp,
+                )
             }
         }
 
-        // 统计
+        // ---------------- 四个数字格 ----------------
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StatCell("曲库", trackCount, Modifier.weight(1f))
-            StatCell("喜欢", favCount, Modifier.weight(1f))
-            StatCell("最近", histCount, Modifier.weight(1f))
+            MineStat(Icons.Rounded.LibraryMusic, trackCount, "曲库", Modifier.weight(1f), onOpenLibrary)
+            MineStat(Icons.Rounded.Favorite, favCount, "喜欢", Modifier.weight(1f), onOpenFavorites)
+            MineStat(Icons.Rounded.History, histCount, "最近", Modifier.weight(1f), onOpenHistory)
+            MineStat(Icons.Rounded.QueueMusic, playlists.size, "歌单", Modifier.weight(1f), onOpenPlaylists)
         }
 
-        Text(
-            "设置",
-            color = GYDim,
-            fontSize = 11.5.sp,
-            modifier = Modifier.padding(start = 22.dp, top = 10.dp, bottom = 6.dp),
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.04f)),
-        ) {
-            MineRow("设置与更新", if (hasUpdate) "有新版本" else "", Icons.Rounded.Settings, hasUpdate, onSettings)
-            MineRow("我的歌单", "", Icons.Rounded.QueueMusic, false, onPlaylists)
-            // 导入入口必须摆在明面上：之前藏在歌单弹窗右上角的「⤓ 导入」，
-            // 而且正在放歌时那个按钮根本不出现，用户根本找不到。
-            MineRow("导入外部歌单", "QQ · 酷狗 · 酷我 · 网易云", Icons.Rounded.AddLink, false, onImport)
-            MineRow("运行日志", "", Icons.Rounded.Article, false, onLogs)
-        }
-
-        Spacer(Modifier.height(10.dp))
+        // ---------------- 我喜欢的音乐 ----------------
         Row(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color.White.copy(alpha = 0.04f))
-                .clickable { onLogout() }
-                .padding(horizontal = 16.dp, vertical = 15.dp),
+                .clickable { onOpenFavorites() }
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Logout, null, tint = Color(0xFFF2657A), modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("退出登录", color = Color(0xFFF2657A), fontSize = 13.5.sp)
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFFF472B6), Color(0xFF7C5CF5)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("我喜欢的音乐", color = GYText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Text("$favCount 首 · 换设备也同步", color = GYDim, fontSize = 10.5.sp)
+            }
+            if (favCount > 0) PlayCircle(onClick = onPlayFavorites)
+        }
+
+        // ---------------- 我创建的歌单 ----------------
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("我的歌单", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    if (playlists.isEmpty()) "还没有歌单" else "${playlists.size} 个歌单",
+                    color = GYDim,
+                    fontSize = 10.5.sp,
+                )
+            }
+            Text(
+                "新建",
+                color = GYDim,
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onOpenPlaylists() }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+            )
+            Text(
+                "导入",
+                color = GYPrimary,
+                fontSize = 11.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(GYPrimary.copy(alpha = 0.12f))
+                    .clickable { onImport() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+
+        when {
+            playlistLoading && playlists.isEmpty() -> Box(
+                Modifier.fillMaxWidth().height(90.dp),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp) }
+
+            playlists.isEmpty() -> Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.03f))
+                    .padding(vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("还没有歌单", color = GYText.copy(alpha = 0.7f), fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "点「新建」起一个，或「导入」粘贴 QQ / 酷狗 / 酷我 / 网易云的分享链接",
+                    color = GYDim,
+                    fontSize = 10.5.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+            }
+
+            else -> playlists.forEach { p ->
+                PlaylistRow(
+                    playlist = p,
+                    cover = playlistCover(p),
+                    onOpen = { onOpenPlaylist(p) },
+                    onPlay = { onPlayPlaylist(p) },
+                )
+            }
         }
 
         Text(
             "GY Music · 自托管音乐库",
-            color = Color(0xFF4A4A55),
-            fontSize = 10.5.sp,
-            modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 20.dp),
+            color = Color(0xFF3E3E48),
+            fontSize = 10.sp,
+            modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 18.dp),
             textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun StatCell(label: String, n: Int, modifier: Modifier = Modifier) {
+private fun MineStat(
+    icon: ImageVector,
+    n: Int,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
             .background(Color.White.copy(alpha = 0.04f))
-            .padding(vertical = 14.dp),
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("$n", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(2.dp))
-        Text(label, color = GYDim, fontSize = 10.5.sp)
+        Icon(icon, null, tint = GYPrimary.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+        Spacer(Modifier.height(6.dp))
+        Text("$n", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(1.dp))
+        Text(label, color = GYDim, fontSize = 10.sp)
     }
 }
 
 @Composable
-private fun MineRow(
-    title: String,
-    hint: String,
-    icon: ImageVector,
-    highlight: Boolean,
-    onClick: () -> Unit,
+private fun PlaylistRow(
+    playlist: Playlist,
+    cover: String?,
+    onOpen: () -> Unit,
+    onPlay: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 16.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpen() }
+            .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            icon,
-            null,
-            tint = if (highlight) GYPrimary else GYDim,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(title, color = GYText, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
-        if (hint.isNotBlank()) {
-            Text(hint, color = GYPrimary, fontSize = 11.sp)
-            Spacer(Modifier.width(6.dp))
+        CoverBox(playlist.name, 52, playlist.id.toInt(), cover, radius = 13)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                playlist.name,
+                color = GYText,
+                fontSize = 13.5.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "${playlist.trackCount} 首" + if (playlist.origin.isNotBlank()) " · 外部导入" else "",
+                color = GYDim,
+                fontSize = 10.5.sp,
+            )
         }
-        Text("›", color = GYDim, fontSize = 15.sp)
+        PlayCircle(onClick = onPlay)
+    }
+}
+
+@Composable
+private fun PlayCircle(onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(GYPrimary.copy(alpha = 0.16f))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.PlayArrow,
+            contentDescription = "播放",
+            tint = GYPrimary,
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 
@@ -3336,6 +3532,10 @@ private fun PlaylistsDialog(
     api: Api,
     current: Track?,
     autoImport: Boolean = false,
+    // 从「我的」直接点某个歌单进来：一打开就落在它的详情上
+    initialId: Long? = null,
+    // 只浏览：即使正在放歌也不进「加歌」模式，否则列表点不动
+    browse: Boolean = false,
     onClose: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit = { _, _ -> },
 ) {
@@ -3374,7 +3574,16 @@ private fun PlaylistsDialog(
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(Unit) {
+        reload()
+        if (initialId != null) {
+            detailLoading = true
+            runCatching { api.playlistDetail(initialId) }
+                .onSuccess { detail = it }
+                .onFailure { msg = it.message ?: "打开歌单失败" }
+            detailLoading = false
+        }
+    }
 
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
@@ -3382,7 +3591,7 @@ private fun PlaylistsDialog(
                 val d = detail
                 // 从设置里「导入外部歌单」进来时，哪怕正在放歌也按浏览模式显示，
                 // 不然标题会变成「当前歌曲：xxx」，用户找不到导入框。
-                val adding = current != null && !autoImport
+                val adding = current != null && !autoImport && !browse
                 if (d != null) {
                     /* ---------------- 歌单详情 ---------------- */
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -90,15 +90,8 @@ fun HomeFeed(
     onOpenMenu: () -> Unit,
 ) {
     val scroll = rememberScrollState()
-    val greeting = remember {
-        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..10 -> "早上好"
-            in 11..13 -> "中午好"
-            in 14..17 -> "下午好"
-            in 18..22 -> "晚上好"
-            else -> "夜深了"
-        }
-    }
+    // 问候语与「我的」页共用一份（Theme.kt 里的 greetingText），别两处各写一遍
+    val greeting = remember { greetingText() }
 
     Column(
         Modifier
