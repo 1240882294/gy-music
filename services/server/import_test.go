@@ -26,6 +26,9 @@ func TestDetectExtPlatform(t *testing.T) {
 		{"https://y.qq.com/n/ryqq/playlist/7707261125", "qq", "7707261125"},
 		{"https://y.qq.com/n/yqq/playlist/123", "qq", "123"},
 		{"https://i.y.qq.com/n2/m/share/details/taoge.html?id=456&hosteuin=abc", "qq", "456"},
+		// 手机端「分享 → 复制链接」短链 302 之后的真实地址
+		{"https://i2.y.qq.com/n3/other/pages/details/playlist.html?ADTAG=cbshare&appshare=ohqm&id=5172926506&openinqqmusic=1", "qq", "5172926506"},
+		{"https://y.qq.com/n/ryqq/playlist?disstid=7707261125", "qq", "7707261125"},
 		{"https://www.kugou.com/yy/special/single/9180602.html", "kg", "9180602"},
 		{"https://m.kugou.com/plist/list/777?specialid=1", "kg", "777"},
 		{"https://www.kuwo.cn/playlist_detail/3692189174", "kw", "3692189174"},

@@ -241,7 +241,18 @@ func (a *App) resolveExtPlaylist(ctx context.Context, raw string) (ExtPlaylist, 
 			}
 		}
 	}
+	if platform == "" && isQQShareHost(link) {
+		// 有些 QQ 分享页不发 302，改用脚本跳转或直接内嵌数据。
+		// 顺着页面把歌单 ID 抠出来，别让用户对着「不认识」发愣。
+		if qid, ok := qqPlaylistIDFromPage(ctx, link); ok {
+			platform, id = srcQQ, qid
+		}
+	}
 	if platform == "" {
+		if hint := platformHint(link); hint != "" {
+			return ExtPlaylist{}, fmt.Errorf(
+				"这是%s的链接，但没解析出歌单 ID。请在 App 里用「分享 → 复制链接」，或把整段分享文案直接粘进来", hint)
+		}
 		return ExtPlaylist{}, errors.New("暂不认识这个链接，目前支持 QQ 音乐、酷狗、酷我、网易云的歌单分享")
 	}
 
@@ -309,6 +320,14 @@ func detectExtPlatform(link string) (platform, id string) {
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/(?:n/ryqq|n/yqq)/playlist/(\d+)`)},
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*taoge\.html\?.*?\bid=(\d+)`)},
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/share/playlist/(\w+)`)},
+		// QQ 音乐：手机端「分享 → 复制链接」的短链解析后落在这里。
+		// c6.y.qq.com/base/fcgi-bin/u?__=xxx 会 302 到
+		// i2.y.qq.com/n3/other/pages/details/playlist.html?...&id=123，
+		// 这条路径既不是 /n/ryqq/playlist/ 也不是 taoge.html，早先所有规则都不命中，
+		// 用户看到的就是「暂不认识这个链接」。
+		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?details/playlist\.html\?.*?\bid=(\d+)`)},
+		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?[?&]disstid=(\d+)`)},
+		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?[?&]dirid=(\d+)`)},
 		// 酷狗：网页 special / 手机 plist
 		{srcKugou, regexp.MustCompile(`kugou\.com/yy/special/single/(\d+)`)},
 		{srcKugou, regexp.MustCompile(`kugou\.com/plist/list/(\d+)`)},
@@ -326,6 +345,75 @@ func detectExtPlatform(link string) (platform, id string) {
 		}
 	}
 	return "", ""
+}
+
+// ---------------------------------------------------------------- 短链兜底
+
+func isQQShareHost(link string) bool {
+	return strings.Contains(strings.ToLower(link), "y.qq.com")
+}
+
+// platformHint 认出域名但认不出歌单 ID 时，用来把错误说得具体一点。
+func platformHint(link string) string {
+	u := strings.ToLower(link)
+	switch {
+	case strings.Contains(u, "y.qq.com") || strings.Contains(u, "qq.com"):
+		return importPlatformName[srcQQ]
+	case strings.Contains(u, "kugou.com"):
+		return importPlatformName[srcKugou]
+	case strings.Contains(u, "kuwo.cn"):
+		return importPlatformName[srcKuwo]
+	case strings.Contains(u, "163.com") || strings.Contains(u, "126.net"):
+		return importPlatformName[srcNetease]
+	}
+	return ""
+}
+
+// 从分享页里抠歌单 ID 的三种常见形态：
+//  1. 页面里带跳转地址 …/playlist.html?...&id=5172926506
+//  2. 内嵌 JSON 的 disstid / dirId 字段
+//
+// 都限定 5 位以上，避免把版本号、时间戳当成歌单 ID。
+var qqPageIDRes = []*regexp.Regexp{
+	regexp.MustCompile(`playlist\.html\?[^"'\s<>]*?\bid=(\d{5,})`),
+	regexp.MustCompile(`"disstid"\s*:\s*"?(\d{5,})`),
+	regexp.MustCompile(`"dirId"\s*:\s*"?(\d{5,})`),
+	regexp.MustCompile(`"dissid"\s*:\s*"?(\d{5,})`),
+}
+
+// qqPlaylistIDFromPage 只在 detectExtPlatform + 302 都失败时调用。
+// 有些 QQ 分享页回 200、靠 JS 跳转，Location 里什么都没有，只能翻正文。
+func qqPlaylistIDFromPage(ctx context.Context, link string) (string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, link, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("User-Agent", mobileUA)
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	resp, err := importClient.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	// 先看最终地址：跟随跳转后 URL 里通常就带着 id
+	if resp.Request != nil && resp.Request.URL != nil {
+		if p, id := detectExtPlatform(resp.Request.URL.String()); p == srcQQ && id != "" {
+			return id, true
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", false
+	}
+	html := string(body)
+	for _, re := range qqPageIDRes {
+		if m := re.FindStringSubmatch(html); len(m) == 2 {
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 func expandShortURL(ctx context.Context, link string) (string, bool) {
@@ -644,11 +732,11 @@ type kwPlaylistResp struct {
 	Pic    string `json:"pic"`
 	Total  int    `json:"total"`
 	List   []struct {
-		ID       flexID      `json:"id"`
-		Name     string      `json:"name"`
-		Artist   string      `json:"artist"`
-		Album    string      `json:"album"`
-		Duration flexInt64  `json:"duration"`
+		ID       flexID    `json:"id"`
+		Name     string    `json:"name"`
+		Artist   string    `json:"artist"`
+		Album    string    `json:"album"`
+		Duration flexInt64 `json:"duration"`
 	} `json:"musiclist"`
 }
 
