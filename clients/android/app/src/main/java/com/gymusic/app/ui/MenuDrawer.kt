@@ -162,7 +162,6 @@ fun MenuDrawer(
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     DrawerEntry(Icons.Rounded.Search, "搜索", "本地曲库 + 网络音源") { onClose(); onOpenSearch() }
                     DrawerEntry(Icons.Rounded.QueueMusic, "我的歌单", "收藏与自建歌单") { onClose(); onOpenPlaylists() }
-                    DrawerEntry(Icons.Rounded.Extension, "插件与音源", "SQMusic、在线搜歌、榜单") { onClose(); onOpenPlugins() }
                     DrawerEntry(Icons.Rounded.Article, "运行日志", "播放与下载出问题时看这里") { onClose(); onOpenLogs() }
                     DrawerEntry(Icons.Rounded.Settings, "设置", "音质、缓存、版本更新") { onClose(); onOpenSettings() }
                 }

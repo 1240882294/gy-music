@@ -528,45 +528,6 @@ fun SettingsScreen(
                 }
             }
 
-            // ---------------- 插件 ----------------
-            item { SectionTitle("插件与音源") }
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(GYCard)
-                        .clickable { onOpenPlugins() }
-                        .padding(horizontal = 16.dp, vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(GYPrimary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        androidx.compose.material3.Icon(
-                            androidx.compose.material.icons.Icons.Rounded.Extension,
-                            contentDescription = null,
-                            tint = GYPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("SQMusic 与在线搜歌", color = GYText, fontSize = 13.sp)
-                        Text(
-                            "音源状态、在线搜歌、酷我榜单、歌词索引",
-                            color = Color.White.copy(alpha = 0.32f),
-                            fontSize = 10.5.sp,
-                        )
-                    }
-                    Text("›", color = GYDim, fontSize = 16.sp)
-                }
-            }
-
             // ---------------- 歌单 ----------------
             // 之前歌单只在「我的」里，设置里找不到；导入外部歌单更是要先进歌单再点右上角，
             // 藏得太深。这里给两个直入口，点「导入」直接把粘贴框摊开。

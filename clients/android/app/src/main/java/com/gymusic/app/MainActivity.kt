@@ -90,7 +90,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.activity.compose.BackHandler
+import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -142,6 +147,7 @@ import com.gymusic.app.ui.PageHeader
 import com.gymusic.app.ui.DotBadge
 import com.gymusic.app.ui.EmptyHint
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
@@ -404,19 +410,8 @@ private fun Root(controller: MediaController?) {
     fun playableNow(t: Track): Boolean =
         AudioStore.localFile(t) != null || !api.offline
 
-    fun play(t: Track, list: List<Track>? = null) {
-        if (!playableNow(t)) {
-            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
-            return
-        }
-        current = t
-        when {
-            !list.isNullOrEmpty() -> queue = list
-            // 单点一首在线歌：队列就它自己，但仍然允许「上一首/下一首」在
-            // 外部列表里走——榜单点进来时 list 是有值的，不会走到这里。
-            t.online -> queue = listOf(t)
-            queue.none { it.id == t.id } -> queue = tracks
-        }
+    /** 真正起播：装队列、落位置、上报历史、边听边存。 */
+    fun startPlay(t: Track) {
         // playUrl 会顺手清掉「看着在、其实坏了」的缓存文件，先让它跑一遍
         playUrl(t)
         loadQueue(t, 0L, autoplay = true)
@@ -449,6 +444,40 @@ private fun Root(controller: MediaController?) {
                 cacheTick += 1
             }
         }
+    }
+
+    fun play(t: Track, list: List<Track>? = null) {
+        if (!playableNow(t)) {
+            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+            return
+        }
+        current = t
+        when {
+            !list.isNullOrEmpty() -> queue = list
+            // 单点一首在线歌：队列就它自己，但仍然允许「上一首/下一首」在
+            // 外部列表里走——榜单点进来时 list 是有值的，不会走到这里。
+            t.online -> queue = listOf(t)
+            queue.none { it.id == t.id } -> queue = tracks
+        }
+        startPlay(t)
+    }
+
+    /**
+     * 把一首歌「插」进当前队列，而不是替换整条队列。
+     *
+     * 搜索里点一首在线歌就是这条路径：正在听的列表继续留着，新歌接在末尾，
+     * 从它开始往下走。之前传的是 listOf(t)，等于新建了一条只有一首的队列，
+     * 这首放完就直接停了，用户得回头再点一次。
+     */
+    fun playAppend(t: Track) {
+        if (!playableNow(t)) {
+            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+            return
+        }
+        current = t
+        // 队列里已经有这首（比如刚从榜单点进来的）就原地播，不重复插
+        if (queue.none { it.id == t.id }) queue = queue + t
+        startPlay(t)
     }
 
     // 系统端切歌（媒体卡片、锁屏、耳机线控、车机）后，把界面和账本对齐。
@@ -544,19 +573,27 @@ private fun Root(controller: MediaController?) {
         if (extending || !radio) return
         extending = true
         scope.launch {
-            runCatching { api.similar(cur.id) }
-                .onSuccess { list ->
-                    val known = queue.map { it.id }.toSet()
-                    val add = list.filter { it.id !in known }
-                    if (add.isNotEmpty()) {
-                        val merged = queue + add
-                        queue = merged
-                        play(add.first(), merged)
-                    } else {
-                        queue.firstOrNull()?.let { play(it, queue) }
-                    }
-                }
-                .onFailure { Logs.add("radio", "续播失败：${it.message}") }
+            // 在线歌没有曲库 id，/similar 查不到东西；改拿在线榜单接力。
+            // 只在线听歌、没有曲库权限的账号也能一路放下去，不会放完一首就停。
+            val list: List<Track> = if (cur.online) {
+                runCatching { api.onlineRank(rankBang.ifBlank { "16" }, limit = 30) }
+                    .onFailure { Logs.add("radio", "榜单续播失败：${it.message}") }
+                    .getOrNull()?.items.orEmpty().map { it.toTrack() }
+            } else {
+                runCatching { api.similar(cur.id) }
+                    .onFailure { Logs.add("radio", "续播失败：${it.message}") }
+                    .getOrNull().orEmpty()
+            }
+            val known = queue.map { it.id }.toSet()
+            val add = list.filter { it.id !in known }
+            if (add.isNotEmpty()) {
+                val merged = queue + add
+                queue = merged
+                play(add.first(), merged)
+            } else if (!cur.online) {
+                // 本地歌没找到相近的：回到队列开头再走一轮，别停在一首上
+                queue.firstOrNull()?.let { play(it, queue) }
+            }
             extending = false
         }
     }
@@ -1060,13 +1097,36 @@ private fun Root(controller: MediaController?) {
         }
     }
 
+    // 返回键逐级退：先收浮层，再退页面，最后才离开 App。
+    // 之前没接管返回，一次就把 Activity 干掉回到桌面，正在看的页面和队列全被吞掉。
+    // 只有「没有任何可退的东西」时才把事件交回系统（enabled=false）。
+    val canBack = showTrackInfo || detailTrack != null || showPlaylists || showSearch ||
+        showSettings || showPlugins || showLogs || showNow || showMenu || page != 0
+    BackHandler(enabled = canBack) {
+        when {
+            showTrackInfo -> showTrackInfo = false
+            detailTrack != null -> detailTrack = null
+            showPlaylists -> {
+                showPlaylists = false
+                importOnOpen = false
+                playlistTarget = null
+            }
+            showSearch -> showSearch = false
+            showSettings -> showSettings = false
+            showPlugins -> showPlugins = false
+            showLogs -> showLogs = false
+            showNow -> showNow = false
+            showMenu -> showMenu = false
+            page != 0 -> page = 0
+        }
+    }
+
     if (!loggedIn) {
         ConnectScreen(api) {
             loggedIn = true
         }
         return
     }
-
     val baseList = when (tab) {
         1 -> favorites
         2 -> history
@@ -1139,7 +1199,14 @@ private fun Root(controller: MediaController?) {
             favIds = favIds,
             coverOf = { t -> api.coverOf(t) },
             onFav = { toggleFav(it) },
-            onPlay = { t -> play(t, searchResults) },
+            // 搜索里点本地歌：同样插进当前队列，并直接进播放页
+            onPlay = { t ->
+                playAppend(t)
+                if (current?.id == t.id) {
+                    showSearch = false
+                    showNow = true
+                }
+            },
             onOpenDetail = { t -> openDetail(t, searchResults) },
             onBack = { showSearch = false },
             online = onlineSongs,
@@ -1148,11 +1215,10 @@ private fun Root(controller: MediaController?) {
             doneKeys = onlineDone + onlineSongs.filter { it.owned }
                 .map { it.source + ":" + it.id }
                 .toSet(),
-            // 点搜索结果里的在线歌：播起来并直接进播放页。
-            // 之前只换歌不跳页，用户点完停在原地，看着像没反应。
+            // 点搜索结果里的在线歌：插进当前队列（不新建队列）、播起来并直接进播放页。
             onPlayOnline = { song ->
                 val t = song.toTrack()
-                play(t, listOf(t))
+                playAppend(t)
                 if (current?.id == t.id) {
                     showSearch = false
                     showNow = true
@@ -1525,9 +1591,15 @@ private fun Root(controller: MediaController?) {
                         histCount = history.size,
                         hasUpdate = updateAvail != null,
                         onSettings = { showSettings = true },
-                        onPlaylists = { showPlaylists = true },
+                        onPlaylists = {
+                            importOnOpen = false
+                            showPlaylists = true
+                        },
+                        onImport = {
+                            importOnOpen = true
+                            showPlaylists = true
+                        },
                         onLogs = { showLogs = true },
-                        onPlugins = { showPlugins = true },
                         onLogout = {
                             Store.token = ""
                             Store.clearLast()
@@ -2223,8 +2295,8 @@ private fun MinePage(
     hasUpdate: Boolean,
     onSettings: () -> Unit,
     onPlaylists: () -> Unit,
+    onImport: () -> Unit,
     onLogs: () -> Unit,
-    onPlugins: () -> Unit,
     onLogout: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -2290,8 +2362,10 @@ private fun MinePage(
                 .background(Color.White.copy(alpha = 0.04f)),
         ) {
             MineRow("设置与更新", if (hasUpdate) "有新版本" else "", Icons.Rounded.Settings, hasUpdate, onSettings)
-            MineRow("插件与音源", "在线搜歌 · 榜单", Icons.Rounded.Extension, false, onPlugins)
             MineRow("我的歌单", "", Icons.Rounded.QueueMusic, false, onPlaylists)
+            // 导入入口必须摆在明面上：之前藏在歌单弹窗右上角的「⤓ 导入」，
+            // 而且正在放歌时那个按钮根本不出现，用户根本找不到。
+            MineRow("导入外部歌单", "QQ · 酷狗 · 酷我 · 网易云", Icons.Rounded.AddLink, false, onImport)
             MineRow("运行日志", "", Icons.Rounded.Article, false, onLogs)
         }
 
@@ -2491,6 +2565,8 @@ private fun NowPlayingScreen(
     var page by remember { mutableStateOf(0) }
     var showQueue by remember { mutableStateOf(false) }
     var swipeX by remember { mutableStateOf(0f) }
+    // 竖向下拉的位移：在图4 这个封面页往下拖就收起播放页
+    var swipeY by remember { mutableStateOf(0f) }
     var lines by remember(track.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
     // 服务端没取到词时给的原因，显示在空态里，免得只能看到一句"没有歌词"
     var lyricHint by remember(track.id) { mutableStateOf("") }
@@ -2603,20 +2679,45 @@ private fun NowPlayingScreen(
             }
         }
 
-        // 内容区：封面页 ↔ 歌词页，横向滑动切换
+        // 内容区：封面页 ↔ 歌词页，横向滑动切换；封面页往下拖则收起播放页。
+        // 用一个手势循环自己判方向，不再用两个 detectXxx 互相抢事件——
+        // 那样会有一半的拖动被另一只手势吃掉（往下拖没反应）。
         Box(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .pointerInput(page) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { swipeX = 0f },
-                        onHorizontalDrag = { _, delta -> swipeX += delta },
-                        onDragEnd = {
-                            if (swipeX < -70f) page = 1 else if (swipeX > 70f) page = 0
-                            swipeX = 0f
-                        },
-                    )
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var dx = 0f
+                        var dy = 0f
+                        // 0 方向未定 / 1 横向翻页 / 2 竖向拖拽
+                        var axis = 0
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            dx += ch.positionChange().x
+                            dy += ch.positionChange().y
+                            if (axis == 0 && (abs(dx) > 18f || abs(dy) > 18f)) {
+                                axis = if (abs(dx) > abs(dy)) 1 else 2
+                            }
+                            if (axis == 1) {
+                                swipeX = dx
+                                ch.consume()
+                            } else if (axis == 2 && page == 0) {
+                                // 歌词页往下拖是在翻歌词，这里不能抢事件
+                                swipeY = dy
+                                ch.consume()
+                            }
+                        }
+                        when (axis) {
+                            1 -> if (swipeX < -70f) page = 1 else if (swipeX > 70f) page = 0
+                            2 -> if (page == 0 && swipeY > 90f) onBack()
+                        }
+                        swipeX = 0f
+                        swipeY = 0f
+                    }
                 },
         ) {
             if (page == 0) {
@@ -3352,16 +3453,16 @@ private fun PlaylistsDialog(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        if (!adding) {
-                            TextButton(onClick = {
-                                showImport = !showImport
-                                importMsg = ""
-                            }) { Text("⤓ 导入", color = GYPrimary, fontSize = 13.sp) }
-                        }
+                        // 导入按钮任何时候都要在：之前「加歌模式」把它藏起来了，
+                        // 只要正在放歌，用户就找不到导入入口。
+                        TextButton(onClick = {
+                            showImport = !showImport
+                            importMsg = ""
+                        }) { Text("⤓ 导入", color = GYPrimary, fontSize = 13.sp) }
                     }
                     Spacer(Modifier.height(3.dp))
                     DimText(
-                        if (adding) "当前歌曲：${current!!.title}"
+                        if (adding) "当前歌曲：${current!!.title} · 也能导入外部歌单"
                         else "点歌单可以看里面的歌；也能从 QQ / 酷狗 / 酷我 / 网易云导入",
                         12,
                     )
