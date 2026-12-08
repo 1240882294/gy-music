@@ -80,7 +80,7 @@ const App = {
     if (page === 'overview') this.loadOverview();
     if (page === 'library') this.loadTracks();
     if (page === 'plugins') this.loadPlugins();
-    if (page === 'users') this.loadUsers();
+    if (page === 'users') { this.loadUsers(); this.loadLibraryAccess(); }
     if (page === 'downloads') this.loadDownloads();
     if (page === 'logs') this.loadLogs();
     if (page === 'settings') { this.loadSystemInfo(); this.loadNetwork(); }
@@ -310,6 +310,51 @@ const App = {
   },
 
   // ---------------- 用户 ----------------
+  /**
+   * 本地曲库可见性开关。
+   *
+   * 这是「服务端主人」和「来蹭号的朋友」之间唯一的边界：
+   * 关掉后普通用户仍能在线听歌，但看不到硬盘上的文件。
+   */
+  async loadLibraryAccess() {
+    const btn = document.getElementById('lib-access-btn');
+    try {
+      const r = await this.api('/api/v1/system/library-access');
+      this.libAccess = !!r.allowUserLibrary;
+    } catch (err) {
+      if (btn) btn.textContent = '读取失败';
+      return;
+    }
+    this.paintLibraryAccess();
+  },
+
+  paintLibraryAccess() {
+    const btn = document.getElementById('lib-access-btn');
+    if (!btn) return;
+    btn.textContent = this.libAccess ? '已开启 · 点此关闭' : '已关闭 · 点此开启';
+    btn.className = 'btn ' + (this.libAccess ? 'ghost' : 'primary');
+  },
+
+  async toggleLibraryAccess() {
+    const btn = document.getElementById('lib-access-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await this.api('/api/v1/system/library-access', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: !this.libAccess }),
+      });
+      this.libAccess = !!r.allowUserLibrary;
+      this.paintLibraryAccess();
+      this.toast(this.libAccess
+        ? '已允许普通用户查看本地曲库'
+        : '已关闭：普通用户只能在线听歌');
+    } catch (err) {
+      this.toast('设置失败：' + err.message, 'fail');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
   async loadUsers() {
     try {
       const r = await this.api('/api/v1/users');

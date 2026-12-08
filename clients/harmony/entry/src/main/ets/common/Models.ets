@@ -123,9 +123,70 @@ export interface UpdateInfo {
 export interface Playlist {
   id: number;
   name: string;
+  description?: string;
   trackCount: number;
   durationMs: number;
   coverTrackId?: number;
+  /** 非空表示从外部平台导入：qq / kg / kw / wy */
+  origin?: string;
+  cover?: string;
+  onlineCount?: number;
+}
+
+/** 歌单里的一条流媒体曲目。与服务端 playlist_online_items 对齐。 */
+export interface PlaylistOnlineItem {
+  source: string;
+  songId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  cover?: string;
+  durationMs?: number;
+  quality?: string;
+  position?: number;
+}
+
+export interface PlaylistDetail {
+  playlist: Playlist;
+  items: Track[];
+  onlineItems: PlaylistOnlineItem[];
+  total?: number;
+}
+
+/** 外部歌单解析结果 */
+export interface ExtPlaylistInfo {
+  platform: string;
+  platformName: string;
+  playlistId: string;
+  name: string;
+  cover?: string;
+  count: number;
+  tracks: PlaylistOnlineItem[];
+  warning?: string;
+}
+
+export interface LibraryAccess {
+  allowUserLibrary: boolean;
+  isAdmin: boolean;
+  canReadLibrary: boolean;
+}
+
+/** 在线曲目 → 统一的 Track，交给 playTrack 走在线流 */
+export function fromPlaylistOnline(i: PlaylistOnlineItem): Track {
+  const t: Track = {
+    id: hashId(str(i.source) + ':' + str(i.songId)),
+    title: str(i.title),
+    artist: str(i.artist),
+    album: str(i.album),
+    format: '在线',
+    durationMs: num(i.durationMs),
+    hasCover: str(i.cover).length > 0,
+    onlineSource: str(i.source),
+    onlineId: str(i.songId),
+    onlineQuality: str(i.quality),
+    coverUrl: str(i.cover)
+  };
+  return t;
 }
 
 export interface TrackDetail {

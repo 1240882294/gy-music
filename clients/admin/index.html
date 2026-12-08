@@ -146,6 +146,18 @@
         <button class="btn primary" onclick="App.openUserModal()">新建用户</button>
       </header>
       <div class="card">
+        <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
+          <div style="flex:1;min-width:240px">
+            <h3 style="margin:0 0 6px">允许普通用户查看本地曲库</h3>
+            <p class="muted" style="margin:0;line-height:1.7">
+              关闭后，普通用户只能在线听歌：看不到服务器上的音乐文件，歌单里的本地条目、本地收藏与播放历史也一并隐藏。
+              在线搜索、榜单、猜你想听、导入的外部歌单不受影响，听歌偏好照常记在各自账号下。
+            </p>
+          </div>
+          <button class="btn ghost" id="lib-access-btn" onclick="App.toggleLibraryAccess()">加载中…</button>
+        </div>
+      </div>
+      <div class="card">
         <table class="tbl">
           <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th><th style="width:150px"></th></tr></thead>
           <tbody id="user-rows"><tr><td colspan="5" class="muted center">加载中…</td></tr></tbody>

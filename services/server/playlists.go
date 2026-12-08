@@ -24,8 +24,12 @@ type Playlist struct {
 	TrackCount   int       `json:"trackCount"`
 	DurationMS   int64     `json:"durationMs"`
 	CoverTrackID int64     `json:"coverTrackId"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	// Origin 非空表示这是从外部平台导入的歌单（qq/kg/kw/wy）
+	Origin      string    `json:"origin,omitempty"`
+	Cover       string    `json:"cover,omitempty"`
+	OnlineCount int       `json:"onlineCount"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 type PlaylistTrack struct {
@@ -37,16 +41,19 @@ type PlaylistTrack struct {
 func (a *App) handlePlaylists(w http.ResponseWriter, r *http.Request) {
 	user := nameOf(r)
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
-		       count(pi.track_id)::int AS n,
-		       COALESCE(sum(t.duration_ms), 0)::bigint AS dur,
-		       COALESCE((array_agg(pi.track_id ORDER BY pi.position)
-		                 FILTER (WHERE pi.track_id IS NOT NULL))[1], 0)::bigint AS cover
+		SELECT p.id, p.name, p.description, p.origin, p.cover, p.created_at, p.updated_at,
+		       (SELECT count(*) FROM playlist_items       WHERE playlist_id = p.id) +
+		       (SELECT count(*) FROM playlist_online_items WHERE playlist_id = p.id) AS n,
+		       COALESCE((SELECT sum(t.duration_ms) FROM playlist_items pi
+		                 JOIN tracks t ON t.id = pi.track_id
+		                 WHERE pi.playlist_id = p.id), 0) +
+		       COALESCE((SELECT sum(duration_ms) FROM playlist_online_items
+		                 WHERE playlist_id = p.id), 0) AS dur,
+		       COALESCE((SELECT track_id FROM playlist_items
+		                 WHERE playlist_id = p.id ORDER BY position LIMIT 1), 0) AS cover,
+		       (SELECT count(*) FROM playlist_online_items WHERE playlist_id = p.id) AS online_n
 		FROM playlists p
-		LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
-		LEFT JOIN tracks t ON t.id = pi.track_id
 		WHERE p.user_id = $1
-		GROUP BY p.id
 		ORDER BY p.updated_at DESC, p.id DESC`, user)
 	if err != nil {
 		writeErr(w, 500, "db_error", err.Error())
@@ -57,8 +64,9 @@ func (a *App) handlePlaylists(w http.ResponseWriter, r *http.Request) {
 	items := make([]Playlist, 0, 8)
 	for rows.Next() {
 		var p Playlist
-		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedAt, &p.UpdatedAt,
-			&p.TrackCount, &p.DurationMS, &p.CoverTrackID); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.Origin, &p.Cover,
+			&p.CreatedAt, &p.UpdatedAt, &p.TrackCount, &p.DurationMS, &p.CoverTrackID,
+			&p.OnlineCount); err != nil {
 			writeErr(w, 500, "db_error", err.Error())
 			return
 		}
@@ -122,17 +130,21 @@ func (a *App) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 func (a *App) ownedPlaylist(ctx context.Context, user string, id int64) (Playlist, error) {
 	var p Playlist
 	err := a.db.QueryRowContext(ctx, `
-		SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
-		       (SELECT count(*)::int FROM playlist_items WHERE playlist_id = p.id),
+		SELECT p.id, p.name, p.description, p.origin, p.cover, p.created_at, p.updated_at,
+		       (SELECT count(*) FROM playlist_items        WHERE playlist_id = p.id) +
+		       (SELECT count(*) FROM playlist_online_items WHERE playlist_id = p.id),
 		       COALESCE((SELECT sum(t.duration_ms) FROM playlist_items pi
 		                 JOIN tracks t ON t.id = pi.track_id
-		                 WHERE pi.playlist_id = p.id), 0)::bigint,
+		                 WHERE pi.playlist_id = p.id), 0) +
+		       COALESCE((SELECT sum(duration_ms) FROM playlist_online_items
+		                 WHERE playlist_id = p.id), 0),
 		       COALESCE((SELECT track_id FROM playlist_items
-		                 WHERE playlist_id = p.id ORDER BY position LIMIT 1), 0)::bigint
+		                 WHERE playlist_id = p.id ORDER BY position LIMIT 1), 0),
+		       (SELECT count(*) FROM playlist_online_items WHERE playlist_id = p.id)
 		FROM playlists p
 		WHERE p.id = $1 AND p.user_id = $2`, id, user).
-		Scan(&p.ID, &p.Name, &p.Description, &p.CreatedAt, &p.UpdatedAt,
-			&p.TrackCount, &p.DurationMS, &p.CoverTrackID)
+		Scan(&p.ID, &p.Name, &p.Description, &p.Origin, &p.Cover, &p.CreatedAt, &p.UpdatedAt,
+			&p.TrackCount, &p.DurationMS, &p.CoverTrackID, &p.OnlineCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, errPlaylistNotFound
 	}
@@ -179,7 +191,40 @@ func (a *App) handlePlaylistDetail(w http.ResponseWriter, r *http.Request) {
 		it.Track = t
 		items = append(items, it)
 	}
-	writeJSON(w, 200, map[string]any{"playlist": p, "items": items, "total": len(items)})
+	// 普通用户没有本地曲库权限时，歌单里的本地曲目一并不下发：
+	// 只保留在线条目，否则等于绕过开关看了一遍曲库。
+	if !a.canReadLibrary(r) {
+		items = []PlaylistTrack{}
+	}
+
+	onlineItems := make([]PlaylistOnlineItem, 0, p.OnlineCount)
+	orows, err := a.db.QueryContext(r.Context(), `
+		SELECT source, song_id, title, artist, album, cover, duration_ms, quality, position
+		FROM playlist_online_items
+		WHERE playlist_id = $1
+		ORDER BY position, added_at`, id)
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	defer orows.Close()
+	for orows.Next() {
+		var it PlaylistOnlineItem
+		if err := orows.Scan(&it.Source, &it.SongID, &it.Title, &it.Artist, &it.Album,
+			&it.Cover, &it.DurationMs, &it.Quality, &it.Position); err != nil {
+			writeErr(w, 500, "db_error", err.Error())
+			return
+		}
+		onlineItems = append(onlineItems, it)
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"playlist": p,
+		"items":    items,
+		// 在线曲目单独一组：客户端播放时走 plugins/sqmusic/stream，和本地歌两条链路
+		"onlineItems": onlineItems,
+		"total":       len(items) + len(onlineItems),
+	})
 }
 
 func (a *App) handleUpdatePlaylist(w http.ResponseWriter, r *http.Request) {
@@ -410,4 +455,103 @@ func dedupeIDs(ids []int64) []int64 {
 		}
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- 在线曲目
+
+// PlaylistOnlineItem 是歌单里的一条流媒体曲目。
+// 键与 online_favorites 一致：source + song_id，播放时直接喂给 SQMusic。
+type PlaylistOnlineItem struct {
+	Source     string `json:"source"`
+	SongID     string `json:"songId"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album"`
+	Cover      string `json:"cover"`
+	DurationMs int64  `json:"durationMs"`
+	Quality    string `json:"quality,omitempty"`
+	Position   int    `json:"position"`
+}
+
+// handlePlaylistAddOnline 把一首在线歌加进歌单。
+// 客户端在"在线搜索/榜单"里长按加歌单时用这条，不必先下载入库。
+func (a *App) handlePlaylistAddOnline(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(params(r)["id"], 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad_request", "invalid playlist id")
+		return
+	}
+	var in PlaylistOnlineItem
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "bad_request", err.Error())
+		return
+	}
+	in.Source = strings.TrimSpace(in.Source)
+	in.SongID = strings.TrimSpace(in.SongID)
+	if in.Source == "" || in.SongID == "" {
+		writeErr(w, 400, "bad_request", "source 与 songId 必填")
+		return
+	}
+	if in.Title == "" {
+		in.Title = "未知曲目"
+	}
+
+	user := nameOf(r)
+	if _, err := a.ownedPlaylist(r.Context(), user, id); err != nil {
+		if errors.Is(err, errPlaylistNotFound) {
+			writeErr(w, 404, "not_found", "歌单不存在")
+		} else {
+			writeErr(w, 500, "db_error", err.Error())
+		}
+		return
+	}
+
+	if _, err := a.db.ExecContext(r.Context(), `
+		INSERT INTO playlist_online_items
+			(playlist_id, source, song_id, title, artist, album, cover, duration_ms, quality, position)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+		        COALESCE((SELECT max(position) FROM playlist_online_items WHERE playlist_id = $1), 0) + 1)
+		ON CONFLICT (playlist_id, source, song_id) DO NOTHING`,
+		id, in.Source, in.SongID, in.Title, in.Artist, in.Album, in.Cover, in.DurationMs, in.Quality); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	_, _ = a.db.ExecContext(r.Context(), `UPDATE playlists SET updated_at = now() WHERE id = $1`, id)
+
+	p, err := a.ownedPlaylist(r.Context(), user, id)
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, p)
+}
+
+func (a *App) handlePlaylistRemoveOnline(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(params(r)["id"], 10, 64)
+	if err != nil {
+		writeErr(w, 400, "bad_request", "invalid playlist id")
+		return
+	}
+	songID := strings.TrimSpace(params(r)["songId"])
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if songID == "" || source == "" {
+		writeErr(w, 400, "bad_request", "songId 与 source 必填")
+		return
+	}
+	res, err := a.db.ExecContext(r.Context(), `
+		DELETE FROM playlist_online_items poi
+		USING playlists p
+		WHERE p.id = poi.playlist_id AND p.user_id = $1
+		  AND poi.playlist_id = $2 AND poi.source = $3 AND poi.song_id = $4`,
+		nameOf(r), id, source, songID)
+	if err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, 404, "not_found", "歌单里没有这首歌")
+		return
+	}
+	_, _ = a.db.ExecContext(r.Context(), `UPDATE playlists SET updated_at = now() WHERE id = $1`, id)
+	writeJSON(w, 200, map[string]any{"removed": true, "songId": songID})
 }

@@ -111,6 +111,8 @@ const Library = {
   favIds: new Set(),
   dailyDate: '',
   basedOn: { favorites: 0, history: 0 },
+  /** 普通用户默认看不到本地曲库：登录后由 /system/library-access 决定 */
+  locked: false,
 };
 
 let mineTab = 'fav';
@@ -198,11 +200,17 @@ function renderMine() {
   $('#mine-title').textContent = MINE_TITLE[mineTab];
   $$('.mine-tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.mine === mineTab));
 
-  const empty = {
-    fav: '还没有喜欢的歌。点歌曲旁边的心形，就会收进这里。',
-    history: '还没有播放记录。随便放一首，这里就有内容了。',
-    daily: '每日推荐需要先连上服务器。',
-  }[mineTab];
+  const empty = Library.locked
+    ? {
+      fav: '当前账号未开放本地曲库。\n在线搜歌、榜单、导入的歌单都能正常听，收藏也会记在你的账号下。',
+      history: '当前账号未开放本地曲库。\n在线歌曲的播放记录仍然保留。',
+      daily: '当前账号未开放本地曲库。\n每日推荐看不了，可以先去首页听榜单。',
+    }[mineTab]
+    : {
+      fav: '还没有喜欢的歌。点歌曲旁边的心形，就会收进这里。',
+      history: '还没有播放记录。随便放一首，这里就有内容了。',
+      daily: '每日推荐需要先连上服务器。',
+    }[mineTab];
 
   $('#mine-list').innerHTML = list.length
     ? list.map((t, i) => `
@@ -510,7 +518,22 @@ const Playlists = {
     try {
       const r = await GY.request('/api/v1/playlists/' + id);
       this.cur = r.playlist;
-      this.curItems = (r.items || []).map(normTrack);
+      const locals = (r.items || []).map(normTrack);
+      // 在线曲目也折成同样的结构：播放器只认 onlineSource/onlineId，
+      // 和榜单、搜索走的是同一条流代理，不需要另一套播放逻辑。
+      const onlines = (r.onlineItems || []).map((o, i) => normTrack({
+        id: 'on_' + (o.source || '') + '_' + (o.songId || ''),
+        title: o.title,
+        artist: o.artist,
+        album: o.album,
+        durationMs: o.durationMs || 0,
+        hasCover: Boolean(o.cover),
+        onlineSource: o.source,
+        onlineId: o.songId,
+        onlineQuality: o.quality || '',
+        coverUrl: o.cover || '',
+      }, i));
+      this.curItems = locals.concat(onlines);
       this.renderDetail();
     } catch (e) {
       $('#pl-title').textContent = '加载失败';
@@ -531,8 +554,8 @@ const Playlists = {
           ${cover(t)}
           <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
           <span class="c">${t.dur || ''}</span>
-          ${favBtn(t.id)}
-          <button class="pl-x" data-plremove="${t.id}" title="从歌单移除">×</button>
+          ${t.onlineId ? '<span class="dim small">在线</span>' : favBtn(t.id)}
+          ${t.onlineId ? '' : `<button class="pl-x" data-plremove="${t.id}" title="从歌单移除">×</button>`}
         </div>`).join('')
       : '<div class="mine-empty">歌单里还没有歌。<br>点「添加歌曲」从曲库里挑。</div>';
   },
@@ -546,6 +569,49 @@ const Playlists = {
     if (this.curItems[0]) {
       Player.queue = this.curItems;
       Player.play(this.curItems[0]);
+    }
+  },
+
+  /* 外部歌单导入：粘贴链接 → 服务端解析 → 直接建单 */
+  openImport() {
+    $('#imp-url').value = '';
+    $('#imp-msg').textContent = '';
+    $('#imp-modal').classList.remove('hidden');
+    setTimeout(() => $('#imp-url').focus(), 60);
+  },
+
+  closeImport() {
+    $('#imp-modal').classList.add('hidden');
+  },
+
+  async submitImport() {
+    const url = $('#imp-url').value.trim();
+    const msg = $('#imp-msg');
+    const btn = $('#imp-go');
+    if (!url) {
+      msg.textContent = '先粘贴歌单分享链接';
+      return;
+    }
+    btn.disabled = true;
+    msg.textContent = '正在解析…';
+    try {
+      const pv = await GY.request('/api/v1/import/preview', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      msg.textContent = `已解析「${pv.name}」${pv.count} 首，正在创建歌单…`;
+      const r = await GY.request('/api/v1/import/playlist', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      this.closeImport();
+      updateConnLabel(`已导入「${r.playlist.name}」${r.imported} 首`);
+      await this.renderIndex();
+      await this.open(r.playlist.id);
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
     }
   },
 
@@ -2414,6 +2480,23 @@ async function bootstrap() {
   if (!base) { updateConnLabel('未连接'); return; }
   if (!GY.store.get(GY.KEY.token)) { updateConnLabel('未登录'); return; }
 
+  // 普通用户默认只能在线听歌。先问一次权限，避免曲库接口一串 403 把页面刷成红色，
+  // 也避免把上次（可能是管理员）留下的曲库快照显示出来。
+  const access = await GY.request('/api/v1/system/library-access').catch(() => null);
+  Library.locked = access ? !access.canReadLibrary : false;
+  if (Library.locked) {
+    setTracks([]);
+    Snap.put('tracks', { items: [] });
+    Player.restore();
+    Guess.load(false);
+    HotRank.load(false);
+    updateConnLabel('已连接 · 在线模式');
+    GYUpdate.afterConnect();
+    renderHome();
+    renderMine();
+    return;
+  }
+
   // 先把上次的曲库快照铺上：断网时至少列表不是空的
   const snapTracks = Snap.get('tracks');
   if (snapTracks && Array.isArray(snapTracks.items) && snapTracks.items.length) {
@@ -2744,7 +2827,7 @@ const GYLogs = {
 
 /* ---------------- 版本与更新 ---------------- */
 
-const GY_VERSION = '0.9.0';
+const GY_VERSION = '0.10.16';
 
 /**
  * 版本与更新。
@@ -2870,6 +2953,19 @@ const GYUpdate = {
         { headers: token ? { Authorization: 'Bearer ' + token } : {} },
       );
       if (!res.ok) throw new Error('HTTP ' + res.status);
+      // 桌面端（Tauri）里 <a download> 不一定生效：走本地命令落盘并拉起安装程序，
+      // 用户点一下就从「发现新版本」走到安装界面，不用自己去下载目录里找。
+      const tauri = window.__TAURI__ && window.__TAURI__.core;
+      if (tauri && typeof tauri.invoke === 'function') {
+        const buf = await res.arrayBuffer();
+        if (hint) hint.textContent = '下载完成，正在启动安装…';
+        await tauri.invoke('install_update', {
+          data: Array.from(new Uint8Array(buf)),
+          name: a.name || 'gy-music-setup.exe',
+        });
+        if (hint) hint.textContent = '已启动安装程序';
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const el = document.createElement('a');

@@ -70,6 +70,13 @@ func (a *App) handleFavorites(w http.ResponseWriter, r *http.Request) {
 	limit := clampLimit(atoiOr(r.URL.Query().Get("limit"), 0), 500, 2000)
 	user := nameOf(r)
 
+	// 本地曲库未开放时，本地收藏也不该露出来——里面全是数据库里的文件路径信息。
+	// 在线收藏走 /favorites/online，不受影响。
+	if !a.canReadLibrary(r) {
+		writeJSON(w, 200, map[string]any{"items": []FavoriteTrack{}, "total": 0, "libraryLocked": true})
+		return
+	}
+
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT `+trackSelect+`, f.created_at
 		FROM favorites f JOIN tracks t ON t.id = f.track_id
@@ -99,6 +106,10 @@ func (a *App) handleFavorites(w http.ResponseWriter, r *http.Request) {
 // handleFavoriteIDs 只回 id 列表：客户端进曲库时拿一次，
 // 之后点亮爱心不必为每首歌单独请求。
 func (a *App) handleFavoriteIDs(w http.ResponseWriter, r *http.Request) {
+	if !a.canReadLibrary(r) {
+		writeJSON(w, 200, map[string]any{"ids": []int64{}, "libraryLocked": true})
+		return
+	}
 	rows, err := a.db.QueryContext(r.Context(),
 		`SELECT track_id FROM favorites WHERE user_id = $1`, nameOf(r))
 	if err != nil {
@@ -186,6 +197,12 @@ func (a *App) handleReportPlay(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	limit := clampLimit(atoiOr(r.URL.Query().Get("limit"), 0), 50, 500)
+
+	// 同上：本地播放历史来自曲库，普通用户无权限时只给在线历史。
+	if !a.canReadLibrary(r) {
+		writeJSON(w, 200, map[string]any{"items": []HistoryTrack{}, "total": 0, "libraryLocked": true})
+		return
+	}
 
 	// DISTINCT ON 先按歌曲去重保留最近一次，再按时间倒序——
 	// 否则单曲循环一晚上，历史里就只剩这一首。

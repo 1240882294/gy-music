@@ -5,6 +5,7 @@ import { Offline } from './Offline';
 import {
   Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, GuessArtist,
   LyricLine, ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
+  PlaylistDetail, ExtPlaylistInfo, LibraryAccess, PlaylistOnlineItem,
   str, num, bool, fromOnlineSong
 } from './Models';
 
@@ -73,6 +74,13 @@ interface GuessResp {
 
 interface PlaylistListResp {
   items: Playlist[];
+}
+
+interface ImportPlaylistResp {
+  playlist: Playlist;
+  imported: number;
+  platform: string;
+  warning?: string;
 }
 
 interface DetailResp {
@@ -511,6 +519,42 @@ export class Api {
     const body: Record<string, number> = { 'trackId': trackId };
     await this.request('/api/v1/playlists/' + playlistId + '/items',
       http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  /** 歌单详情：本地曲目与在线曲目分两组返回，客户端自己决定怎么拼 */
+  async playlistDetail(id: number): Promise<PlaylistDetail> {
+    const text = await this.request('/api/v1/playlists/' + id, http.RequestMethod.GET, '');
+    return JSON.parse(text) as PlaylistDetail;
+  }
+
+  async addOnlineToPlaylist(playlistId: number, it: PlaylistOnlineItem): Promise<void> {
+    await this.request('/api/v1/playlists/' + playlistId + '/online-items',
+      http.RequestMethod.POST, JSON.stringify(it));
+  }
+
+  /**
+   * 外部歌单解析。
+   * 解析要回源到 QQ/酷狗/酷我，十秒级都正常，读超时给到 25 秒。
+   */
+  async importPreview(url: string): Promise<ExtPlaylistInfo> {
+    const body: Record<string, string> = { 'url': url };
+    const text = await this.request('/api/v1/import/preview', http.RequestMethod.POST,
+      JSON.stringify(body), '', 25000);
+    return JSON.parse(text) as ExtPlaylistInfo;
+  }
+
+  async importPlaylist(url: string, name: string): Promise<Playlist> {
+    const body: Record<string, string> = { 'url': url, 'name': name };
+    const text = await this.request('/api/v1/import/playlist', http.RequestMethod.POST,
+      JSON.stringify(body), '', 30000);
+    const r = JSON.parse(text) as ImportPlaylistResp;
+    return r.playlist;
+  }
+
+  /** 当前账号能不能看本地曲库（管理员恒 true） */
+  async libraryAccess(): Promise<LibraryAccess> {
+    const text = await this.request('/api/v1/system/library-access', http.RequestMethod.GET, '');
+    return JSON.parse(text) as LibraryAccess;
   }
 
   async trackDetail(id: number): Promise<TrackDetail | null> {

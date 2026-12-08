@@ -62,12 +62,16 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
 		return
 	}
+	access := a.libraryAccessInfo(r.Context(), u.Username, u.Role)
 	writeJSON(w, 200, map[string]any{
 		"token":       a.signToken(u.Username, u.Role),
 		"user":        u.Username,
 		"role":        u.Role,
 		"displayName": u.DisplayName,
 		"expiresIn":   int(tokenTTL.Seconds()),
+		// 客户端据此决定要不要画「本地曲库」入口，省得点进去看 403
+		"allowUserLibrary": access.AllowUserLibrary,
+		"canReadLibrary":   access.CanReadLibrary,
 	})
 }
 
@@ -314,15 +318,21 @@ func (a *App) handleSearch(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{}
 
 	if scope == "" || scope == "local" || scope == "all" {
-		items, total, err := a.listTracks(r.Context(), keyword, 20, 0)
-		if err != nil {
-			writeErr(w, 500, "db_error", err.Error())
-			return
+		if !a.canReadLibrary(r) {
+			// 普通用户无本地曲库权限：这一段直接给空，前端按「只搜在线」渲染，
+			// 比抛 403 好——搜歌是常用动作，不该整页失败。
+			resp["local"] = map[string]any{"items": []Track{}, "total": 0, "libraryLocked": true}
+		} else {
+			items, total, err := a.listTracks(r.Context(), keyword, 20, 0)
+			if err != nil {
+				writeErr(w, 500, "db_error", err.Error())
+				return
+			}
+			if items == nil {
+				items = []Track{}
+			}
+			resp["local"] = map[string]any{"items": items, "total": total}
 		}
-		if items == nil {
-			items = []Track{}
-		}
-		resp["local"] = map[string]any{"items": items, "total": total}
 	}
 
 	if scope == "" || scope == "online" || scope == "all" {

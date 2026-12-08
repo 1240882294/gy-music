@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.10.3"
+	version   = "0.10.16"
 	buildTime = "dev"
 )
 
@@ -44,6 +44,7 @@ type App struct {
 	sq   *SQMusic
 	scan *Scanner
 	lyr  *LyricIndex
+	acc  accessCache
 }
 
 // ---------------------------------------------------------------- router
@@ -261,6 +262,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ctxRole, role))
 	}
 
+	// 普通用户默认看不到本地曲库：整段挡在最前面，不依赖每个 handler 自己记得校验。
+	// 管理员永远放行；开关打开后普通用户也放行。
+	if !a.canReadLibrary(r) && isLibraryOnlyPath(r.URL.Path) {
+		writeErr(w, http.StatusForbidden, "library_locked", "本地曲库仅管理员可见")
+		return
+	}
+
 	defer func() { a.logRequest(r, time.Since(start)) }()
 
 	ctx := context.WithValue(r.Context(), paramsKey{}, params)
@@ -300,6 +308,14 @@ func (a *App) routes() *Router {
 	r.Handle("POST", "/api/v1/users", true, a.handleCreateUser)
 	r.Handle("PATCH", "/api/v1/users/{id}", true, a.handleUpdateUser)
 	r.Handle("DELETE", "/api/v1/users/{id}", true, a.handleDeleteUser)
+
+	// 曲库访问控制：管理员可在后台开关「普通用户能否查看本地曲库」
+	r.Handle("GET", "/api/v1/system/library-access", true, a.handleGetLibraryAccess)
+	r.Handle("PUT", "/api/v1/system/library-access", true, a.handleSetLibraryAccess)
+
+	// 外部歌单导入（QQ 音乐 / 酷狗 / 酷我 / 网易云分享链接）
+	r.Handle("POST", "/api/v1/import/preview", true, a.handleImportPreview)
+	r.Handle("POST", "/api/v1/import/playlist", true, a.handleImportPlaylist)
 
 	// 版本与更新
 	r.Handle("GET", "/api/v1/system/update/check", true, a.handleUpdateCheck)
@@ -344,6 +360,8 @@ func (a *App) routes() *Router {
 	r.Handle("DELETE", "/api/v1/playlists/{id}", true, a.handleDeletePlaylist)
 	r.Handle("POST", "/api/v1/playlists/{id}/items", true, a.handlePlaylistAdd)
 	r.Handle("DELETE", "/api/v1/playlists/{id}/items/{trackId}", true, a.handlePlaylistRemove)
+	r.Handle("POST", "/api/v1/playlists/{id}/online-items", true, a.handlePlaylistAddOnline)
+	r.Handle("DELETE", "/api/v1/playlists/{id}/online-items/{songId}", true, a.handlePlaylistRemoveOnline)
 	r.Handle("PUT", "/api/v1/playlists/{id}/order", true, a.handlePlaylistOrder)
 
 	// 收藏 / 播放历史 / 每日推荐

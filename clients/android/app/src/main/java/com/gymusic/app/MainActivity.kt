@@ -109,6 +109,7 @@ import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.Playlist
+import com.gymusic.app.data.PlaylistDetail
 import com.gymusic.app.data.RankData
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
@@ -264,6 +265,9 @@ private fun Root(controller: MediaController?) {
 
     // 0 曲库 / 1 喜欢 / 2 最近 / 3 推荐
     var tab by remember { mutableStateOf(0) }
+    // 普通用户默认看不到本地曲库：服务端返回 403，这里提前问一次，
+    // 免得曲库页先闪一堆「加载失败」再变空。
+    var libLocked by remember { mutableStateOf(false) }
     var favIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var favorites by remember { mutableStateOf<List<Track>>(emptyList()) }
     var history by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -579,10 +583,12 @@ private fun Root(controller: MediaController?) {
     fun retryOnline() {
         error = ""
         scope.launch {
-            runCatching { api.tracksAll() }.onSuccess { tracks = it }
-            reloadFavs()
-            runCatching { api.daily() }.onSuccess { daily = it }
-            runCatching { api.history() }.onSuccess { history = it }
+            if (!libLocked) {
+                runCatching { api.tracksAll() }.onSuccess { tracks = it }
+                reloadFavs()
+                runCatching { api.daily() }.onSuccess { daily = it }
+                runCatching { api.history() }.onSuccess { history = it }
+            }
             loadRank(rankBang)
             loadGuess()
         }
@@ -592,6 +598,24 @@ private fun Root(controller: MediaController?) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
         error = ""
+
+        // 先问权限：普通用户默认只能在线听歌。老服务端没有这个接口时按有权限处理，
+        // 保持与升级前一致。
+        val access = runCatching { api.libraryAccess() }.getOrNull()
+        val libOK = access?.canReadLibrary ?: true
+        libLocked = !libOK
+
+        if (!libOK) {
+            // 快照可能来自管理员账号，先清掉，别让普通用户看到别人的曲库
+            tracks = emptyList()
+            favorites = emptyList()
+            favIds = emptySet()
+            history = emptyList()
+            daily = emptyList()
+            loading = false
+            loadGuess()
+            return@LaunchedEffect
+        }
 
         // 先铺磁盘快照：断网时这就是全部内容，联网成功后再被新数据覆盖。
         // 顺序放在请求之前，是为了让"打开 App"第一帧就有东西，不是白屏等超时。
@@ -929,7 +953,7 @@ private fun Root(controller: MediaController?) {
             PlaylistsDialog(api, playlistTarget, onClose = {
                 showPlaylists = false
                 playlistTarget = null
-            })
+            }, onPlay = { t, l -> play(t, l) })
         }
         return
     }
@@ -1096,7 +1120,7 @@ private fun Root(controller: MediaController?) {
             },
         )
         if (showPlaylists) {
-            PlaylistsDialog(api, current, onClose = { showPlaylists = false })
+            PlaylistsDialog(api, current, onClose = { showPlaylists = false }, onPlay = { t, l -> play(t, l) })
         }
         return
     }
@@ -1274,7 +1298,12 @@ private fun Root(controller: MediaController?) {
                         onOpenMenu = { showMenu = true },
                     )
 
-                    1 -> LibraryPage(
+                    1 -> if (libLocked) {
+                        LibraryLockedPage(
+                            onSearch = { showSearch = true },
+                            onHome = { page = 0 },
+                        )
+                    } else LibraryPage(
                         tab = tab,
                         onTab = { tab = it },
                         counts = listOf(
@@ -1396,7 +1425,7 @@ private fun Root(controller: MediaController?) {
         LogsDialog(api, onClose = { showLogs = false })
     }
     if (showPlaylists) {
-        PlaylistsDialog(api, current, onClose = { showPlaylists = false })
+        PlaylistsDialog(api, current, onClose = { showPlaylists = false }, onPlay = { t, l -> play(t, l) })
     }
 }
 
@@ -2809,14 +2838,72 @@ private fun fmtMs(ms: Long): String {
  * 歌单放在弹窗里，而不是再加一个底部 tab：
  * 手机上第五个 tab 会把文字挤到换行，而"把当前这首收进歌单"本来就是低频动作。
  */
+/**
+ * 普通用户被关掉本地曲库时的曲库页。
+ *
+ * 不显示"空曲库"：那会让人以为是扫描失败或自己没歌，
+ * 说清楚"是权限"并给出仍能用的入口（搜索 / 榜单），比一个 403 友好得多。
+ */
 @Composable
-private fun PlaylistsDialog(api: Api, current: Track?, onClose: () -> Unit) {
+private fun LibraryLockedPage(onSearch: () -> Unit, onHome: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("🔒", fontSize = 34.sp)
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "本地曲库未对普通用户开放",
+            color = GYText,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "服务器上的音乐文件只有管理员能看。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，" +
+                "收藏与播放记录都记在你自己的账号下。",
+            color = GYDim,
+            fontSize = 12.sp,
+            lineHeight = 19.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = onSearch,
+                colors = ButtonDefaults.buttonColors(containerColor = GYPrimary),
+            ) {
+                Text("去搜歌", color = Color.White, fontSize = 13.sp)
+            }
+            TextButton(onClick = onHome) {
+                Text("回首页看榜单", color = GYPrimary, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsDialog(
+    api: Api,
+    current: Track?,
+    onClose: () -> Unit,
+    onPlay: (Track, List<Track>) -> Unit = { _, _ -> },
+) {
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var name by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
+    // 导入外部歌单：输入区内嵌，不再套一层 Dialog
+    var showImport by remember { mutableStateOf(false) }
+    var importUrl by remember { mutableStateOf("") }
+    var importMsg by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    // 点开某个歌单后，整个面板换成它的曲目
+    var detail by remember { mutableStateOf<PlaylistDetail?>(null) }
+    var detailLoading by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
@@ -2828,83 +2915,228 @@ private fun PlaylistsDialog(api: Api, current: Track?, onClose: () -> Unit) {
         }
     }
 
+    fun openDetail(p: Playlist) {
+        scope.launch {
+            detailLoading = true
+            runCatching { api.playlistDetail(p.id) }
+                .onSuccess { detail = it }
+                .onFailure { msg = it.message ?: "打开歌单失败" }
+            detailLoading = false
+        }
+    }
+
     LaunchedEffect(Unit) { reload() }
 
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Text("歌单", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
-                DimText(
-                    if (current != null) "当前歌曲：${current.title}" else "先播放一首歌，再把它收进歌单",
-                    12,
-                )
-                Spacer(Modifier.height(12.dp))
+                val d = detail
+                if (d != null) {
+                    /* ---------------- 歌单详情 ---------------- */
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { detail = null },
+                            contentPadding = PaddingValues(0.dp),
+                        ) { Text("‹ 返回", color = GYDim, fontSize = 13.sp) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                d.playlist.name,
+                                color = GYText,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            DimText(
+                                "${d.playlist.trackCount} 首" +
+                                    if (d.playlist.origin.isNotBlank()) " · 外部导入" else "",
+                                11,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        placeholder = { Text("新歌单名", color = GYDim, fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        enabled = !busy && name.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                runCatching { api.createPlaylist(name.trim()) }
-                                    .onSuccess {
-                                        msg = "已新建「${it.name}」"
-                                        name = ""
-                                        reload()
+                    val merged = d.items + d.onlineItems.map { it.toTrack() }
+                    when {
+                        detailLoading -> Box(
+                            Modifier.fillMaxWidth().height(160.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { CircularProgressIndicator(color = GYPrimary) }
+
+                        merged.isEmpty() -> Box(
+                            Modifier.fillMaxWidth().height(140.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("这个歌单还没有歌", color = GYDim, fontSize = 13.sp)
+                        }
+
+                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                            items(merged, key = { it.id }) { t ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPlay(t, merged) }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(t.title, color = GYText, fontSize = 14.sp, maxLines = 1)
+                                        DimText(
+                                            t.artist + if (t.online) " · 在线" else "",
+                                            11,
+                                        )
                                     }
-                                    .onFailure { msg = it.message ?: "新建失败" }
-                                busy = false
-                            }
-                        },
-                    ) { Text("新建", color = GYPrimary) }
-                }
-
-                if (msg.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    DimText(msg, 11)
-                }
-                Spacer(Modifier.height(8.dp))
-
-                when {
-                    loading -> Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = GYPrimary)
-                    }
-
-                    list.isEmpty() -> Box(Modifier.fillMaxWidth().height(130.dp), contentAlignment = Alignment.Center) {
-                        Text("还没有歌单\n在上面输入名字就能建一个", color = GYDim, fontSize = 13.sp)
-                    }
-
-                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                        items(list, key = { it.id }) { p ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(p.name, color = GYText, fontSize = 14.sp, maxLines = 1)
-                                    DimText("${p.trackCount} 首", 11)
+                                    Text(t.durationLabel, color = GYDim, fontSize = 10.sp)
                                 }
-                                if (current != null) {
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching { api.addToPlaylist(p.id, current.id) }
-                                                    .onSuccess {
-                                                        msg = "已加入「${p.name}」"
+                            }
+                        }
+                    }
+                } else {
+                    /* ---------------- 歌单列表 ---------------- */
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "歌单",
+                            color = GYText,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (current == null) {
+                            TextButton(onClick = {
+                                showImport = !showImport
+                                importMsg = ""
+                            }) { Text("⤓ 导入", color = GYPrimary, fontSize = 13.sp) }
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    DimText(
+                        if (current != null) "当前歌曲：${current.title}"
+                        else "点歌单可以看里面的歌；也能从 QQ / 酷狗 / 酷我 / 网易云导入",
+                        12,
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    if (showImport) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = importUrl,
+                                onValueChange = { importUrl = it },
+                                placeholder = { Text("粘贴歌单分享链接", color = GYDim, fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                enabled = !importing && importUrl.isNotBlank(),
+                                onClick = {
+                                    val link = importUrl.trim()
+                                    scope.launch {
+                                        importing = true
+                                        importMsg = "正在解析…"
+                                        runCatching { api.importPreview(link) }
+                                            .onSuccess { pv ->
+                                                importMsg = "已解析「${pv.name}」${pv.count} 首，正在创建歌单…"
+                                                runCatching { api.importPlaylist(link) }
+                                                    .onSuccess { (pl, n) ->
+                                                        importMsg = "已导入「${pl.name}」$n 首"
+                                                        importUrl = ""
+                                                        showImport = false
                                                         reload()
+                                                        openDetail(pl)
                                                     }
-                                                    .onFailure { msg = it.message ?: "加入失败" }
+                                                    .onFailure { importMsg = it.message ?: "导入失败" }
                                             }
-                                        },
-                                    ) { Text("加入", color = GYPrimary, fontSize = 13.sp) }
+                                            .onFailure { importMsg = it.message ?: "解析失败" }
+                                        importing = false
+                                    }
+                                },
+                            ) { Text(if (importing) "…" else "导入", color = GYPrimary, fontSize = 13.sp) }
+                        }
+                        if (importMsg.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            DimText(importMsg, 11)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            placeholder = { Text("新歌单名", color = GYDim, fontSize = 13.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            enabled = !busy && name.isNotBlank(),
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    runCatching { api.createPlaylist(name.trim()) }
+                                        .onSuccess {
+                                            msg = "已新建「${it.name}」"
+                                            name = ""
+                                            reload()
+                                        }
+                                        .onFailure { msg = it.message ?: "新建失败" }
+                                    busy = false
+                                }
+                            },
+                        ) { Text("新建", color = GYPrimary) }
+                    }
+
+                    if (msg.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        DimText(msg, 11)
+                    }
+                    Spacer(Modifier.height(8.dp))
+
+                    when {
+                        loading -> Box(
+                            Modifier.fillMaxWidth().height(150.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { CircularProgressIndicator(color = GYPrimary) }
+
+                        list.isEmpty() -> Box(
+                            Modifier.fillMaxWidth().height(130.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("还没有歌单\n在上面输入名字就能建一个", color = GYDim, fontSize = 13.sp)
+                        }
+
+                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                            items(list, key = { it.id }) { p ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { if (current == null) openDetail(p) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(p.name, color = GYText, fontSize = 14.sp, maxLines = 1)
+                                            if (p.origin.isNotBlank()) {
+                                                Text("  外部", color = GYPrimary, fontSize = 9.sp)
+                                            }
+                                        }
+                                        DimText("${p.trackCount} 首", 11)
+                                    }
+                                    if (current != null) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    runCatching { api.addToPlaylist(p.id, current.id) }
+                                                        .onSuccess {
+                                                            msg = "已加入「${p.name}」"
+                                                            reload()
+                                                        }
+                                                        .onFailure { msg = it.message ?: "加入失败" }
+                                                }
+                                            },
+                                        ) { Text("加入", color = GYPrimary, fontSize = 13.sp) }
+                                    } else {
+                                        Text("›", color = GYDim, fontSize = 15.sp)
+                                    }
                                 }
                             }
                         }

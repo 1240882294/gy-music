@@ -82,7 +82,8 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 	limit := clampLimit(atoiOr(q.Get("limit"), 0), 40, 100)
 	force := q.Get("refresh") == "1"
 
-	snap, warn, err := a.guessSnapshot(r.Context(), nameOf(r), limit, force)
+	libOK := a.canReadLibrary(r)
+	snap, warn, err := a.guessSnapshot(r.Context(), nameOf(r), limit, force, libOK)
 	if err != nil {
 		writeErr(w, 502, "guess_unavailable", err.Error())
 		return
@@ -90,41 +91,55 @@ func (a *App) handleGuess(w http.ResponseWriter, r *http.Request) {
 
 	// 拷贝一份再改：snap 和缓存共用底层数组，直接截断会改坏快照
 	items := append([]GuessSong(nil), snap.Items...)
+	if !libOK {
+		// 快照可能是在开关打开时算的（里面带本地歌），这里再兜一刀：
+		// 权限是现算的，缓存不能把旧权限带出去。
+		kept := items[:0]
+		for _, it := range items {
+			if it.Kind != "local" {
+				kept = append(kept, it)
+			}
+		}
+		items = kept
+	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
 	// 有些在线推荐其实曲库里早就下载过，标成 local 让客户端直接播本地那份，
 	// 省一次回源，也避免同一首歌在「已下载」和「在线」之间反复横跳。
-	probe := make([]OnlineSong, 0, len(items))
-	idx := make([]int, 0, len(items))
-	for i, it := range items {
-		if it.Kind == "online" {
-			probe = append(probe, OnlineSong{Title: it.Title, Artist: it.Artist})
-			idx = append(idx, i)
+	// 普通用户看不到本地库，这一步要整段跳过，否则会把推荐项又变回 local。
+	if libOK {
+		probe := make([]OnlineSong, 0, len(items))
+		idx := make([]int, 0, len(items))
+		for i, it := range items {
+			if it.Kind == "online" {
+				probe = append(probe, OnlineSong{Title: it.Title, Artist: it.Artist})
+				idx = append(idx, i)
+			}
 		}
-	}
-	a.markOwned(r.Context(), probe)
-	locals := make([]int64, 0, len(idx))
-	for j, i := range idx {
-		if probe[j].Owned && probe[j].LocalID > 0 {
-			items[i].Kind = "local"
-			items[i].LocalID = probe[j].LocalID
-			items[i].Format = ""
-			items[i].HasCover = false
-			items[i].Source = ""
-			items[i].SongID = ""
-			items[i].Quality = ""
-			items[i].CoverURL = ""
-			locals = append(locals, probe[j].LocalID)
+		a.markOwned(r.Context(), probe)
+		locals := make([]int64, 0, len(idx))
+		for j, i := range idx {
+			if probe[j].Owned && probe[j].LocalID > 0 {
+				items[i].Kind = "local"
+				items[i].LocalID = probe[j].LocalID
+				items[i].Format = ""
+				items[i].HasCover = false
+				items[i].Source = ""
+				items[i].SongID = ""
+				items[i].Quality = ""
+				items[i].CoverURL = ""
+				locals = append(locals, probe[j].LocalID)
+			}
 		}
-	}
-	// 换成本地条目后要补回文件信息，否则前端显示不出格式、
-	// 也会因为 hasCover=false 而以为没有封面。
-	for id, brief := range a.trackBriefs(r.Context(), locals) {
-		for i := range items {
-			if items[i].Kind == "local" && items[i].LocalID == id {
-				items[i].Format = brief.format
-				items[i].HasCover = brief.hasCover
+		// 换成本地条目后要补回文件信息，否则前端显示不出格式、
+		// 也会因为 hasCover=false 而以为没有封面。
+		for id, brief := range a.trackBriefs(r.Context(), locals) {
+			for i := range items {
+				if items[i].Kind == "local" && items[i].LocalID == id {
+					items[i].Format = brief.format
+					items[i].HasCover = brief.hasCover
+				}
 			}
 		}
 	}
@@ -209,7 +224,7 @@ func guessLock(user string) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-func (a *App) guessSnapshot(ctx context.Context, user string, limit int, force bool) (guessSnapshot, string, error) {
+func (a *App) guessSnapshot(ctx context.Context, user string, limit int, force bool, libraryOK bool) (guessSnapshot, string, error) {
 	cached, hasCache := a.loadGuess(ctx, user)
 	if !force && hasCache && time.Since(cached.FetchedAt) < guessTTL {
 		return cached, "", nil
@@ -233,7 +248,7 @@ func (a *App) guessSnapshot(ctx context.Context, user string, limit int, force b
 	if limit > n {
 		n = limit
 	}
-	fresh, err := a.buildGuess(bctx, user, n)
+	fresh, err := a.buildGuess(bctx, user, n, libraryOK)
 	if err != nil {
 		if hasCache {
 			log.Printf("guess %s 重算失败，继续用旧的: %v", user, err)
@@ -329,7 +344,11 @@ func (a *App) refreshDueGuess(ctx context.Context) {
 			return
 		}
 		bctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		s, err := a.buildGuess(bctx, u, guessBuildCount)
+		// 预热时按这个用户真实权限算，避免把本地歌写进普通用户的快照
+		role := ""
+		_ = a.db.QueryRowContext(ctx, `SELECT role FROM users WHERE username = $1`, u).Scan(&role)
+		libOK := role == "admin" || a.userLibraryAllowed(ctx)
+		s, err := a.buildGuess(bctx, u, guessBuildCount, libOK)
 		cancel()
 		if err != nil {
 			log.Printf("guess %s 预热失败: %v", u, err)
@@ -514,7 +533,7 @@ func (a *App) loadTaste(ctx context.Context, user string) (taste, error) {
 
 // ---------------------------------------------------------------- 生成
 
-func (a *App) buildGuess(ctx context.Context, user string, limit int) (guessSnapshot, error) {
+func (a *App) buildGuess(ctx context.Context, user string, limit int, libraryOK bool) (guessSnapshot, error) {
 	t, err := a.loadTaste(ctx, user)
 	if err != nil {
 		return guessSnapshot{}, err
@@ -539,7 +558,7 @@ func (a *App) buildGuess(ctx context.Context, user string, limit int) (guessSnap
 
 	// 一个偏好都没有：新账号或刚装好 App。给点能听的，别给空白页。
 	if len(t.artists) == 0 {
-		snap.Items = a.coldStartGuess(ctx, limit)
+		snap.Items = a.coldStartGuess(ctx, limit, libraryOK)
 		return snap, nil
 	}
 
@@ -561,7 +580,9 @@ func (a *App) buildGuess(ctx context.Context, user string, limit int) (guessSnap
 	var wg sync.WaitGroup
 	for i, ar := range seeds {
 		buckets[i].seed = ar
-		buckets[i].local = a.localCandidates(ctx, ar.Name, t.heardLocal, 4)
+		if libraryOK {
+			buckets[i].local = a.localCandidates(ctx, ar.Name, t.heardLocal, 4)
+		}
 
 		if !onlineOK {
 			continue
@@ -591,7 +612,8 @@ func (a *App) buildGuess(ctx context.Context, user string, limit int) (guessSnap
 	snap.Items = mergeGuess(buckets, limit)
 
 	// 还不够就用曲库里「最久没听」的补满：至少不让首页空着。
-	if len(snap.Items) < limit {
+	// 无本地曲库权限时跳过这一段：补进来的本地歌对普通用户是"点不开的死链"。
+	if libraryOK && len(snap.Items) < limit {
 		seen := map[string]bool{}
 		for _, s := range snap.Items {
 			seen[guessKey(s.Title, s.Artist)] = true
@@ -768,13 +790,19 @@ func (a *App) onlineCandidates(ctx context.Context, artist string, heard map[str
 
 // coldStartGuess 没有口味数据时的兜底：曲库最新入库的一批，
 // 不够再拿榜单缓存里的热门补上。
-func (a *App) coldStartGuess(ctx context.Context, limit int) []GuessSong {
-	out := a.localCandidates(ctx, "", map[int64]bool{}, limit)
-	for i := range out {
-		out[i].Reason = "最近入库"
+func (a *App) coldStartGuess(ctx context.Context, limit int, libraryOK bool) []GuessSong {
+	var out []GuessSong
+	if libraryOK {
+		out = a.localCandidates(ctx, "", map[int64]bool{}, limit)
+		for i := range out {
+			out[i].Reason = "最近入库"
+		}
+		if len(out) >= limit {
+			return out
+		}
 	}
-	if len(out) >= limit {
-		return out
+	if out == nil {
+		out = []GuessSong{}
 	}
 
 	var raw []byte

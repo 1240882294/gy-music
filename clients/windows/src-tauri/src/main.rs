@@ -30,11 +30,53 @@ fn is_lan(host: String) -> bool {
         })
 }
 
+/// 把前端下载好的安装包落盘并直接启动。
+///
+/// 桌面端没有浏览器的"下载完成后点一下"这套流程：WebView 里的 <a download>
+/// 有的版本直接不生效。所以走一条本地命令——写到临时目录，再拉起安装程序。
+/// 安装包很小（2MB 级），走 IPC 传字节比在 Rust 侧再加一个 HTTP 客户端省事。
+#[tauri::command]
+fn install_update(data: Vec<u8>, name: String) -> Result<String, String> {
+    if data.is_empty() {
+        return Err("安装包是空的".into());
+    }
+    let mut dir = std::env::temp_dir();
+    dir.push("gy-music-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    // 文件名来自服务端清单，只留安全字符，别让它跳出临时目录
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let file = if safe.is_empty() {
+        "gy-music-setup.exe".to_string()
+    } else {
+        safe
+    };
+    let path = dir.join(file);
+    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new(&path)
+            .spawn()
+            .map_err(|e| format!("启动安装程序失败：{e}"))?;
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_version, is_lan])
+        .invoke_handler(tauri::generate_handler![app_version, is_lan, install_update])
         .setup(|app| {
             // 单实例：第二次启动只聚焦已有窗口，避免出现两个播放器抢音频设备
             #[cfg(desktop)]

@@ -9,14 +9,27 @@ import { Offline } from '../common/Offline';
 import {
   Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, LyricLine,
   ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
+  ExtPlaylistInfo, PlaylistOnlineItem, fromPlaylistOnline,
   str, num, bool, online, trackKey, fromOnlineSong, fromGuessSong,
   fmtDuration, fmtSize, qualityLabel, sampleRateLabel, greeting, relTime
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.15';
+const APP_VERSION: string = '0.10.16';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.16',
+    date: '2026-12-08',
+    title: '外部歌单导入，普通用户改为仅在线听歌',
+    notes: [
+      '「我的歌单」里新增「导入」：粘贴 QQ 音乐 / 酷狗 / 酷我 / 网易云的分享链接就能建单',
+      '导入的歌单存在服务端，三端同步；点一首就直接播放，不用先下载',
+      '普通用户默认看不到本地曲库，曲库页会说明原因并给出搜索、榜单入口',
+      '在线搜索、榜单、猜你想听、导入的歌单与收藏全部照常可用',
+      '管理员可在后台「用户」页打开「允许普通用户查看本地曲库」'
+    ]
+  },
   {
     version: '0.10.15',
     date: '2026-12-08',
@@ -216,6 +229,18 @@ struct Index {
   /** 读过的曲目详情缓存，同一首来回切不重复请求 */
   private infoCache: Map<number, TrackDetail> = new Map();
   @State playlistTarget: Track | null = null;
+
+  // ---------------- 歌单导入与详情 ----------------
+  /** 普通用户被关掉本地曲库时，整个「曲库」页换成提示，不再请求 */
+  @State libLocked: boolean = false;
+  @State showImport: boolean = false;
+  @State importUrl: string = '';
+  @State importBusy: boolean = false;
+  @State importHint: string = '';
+  /** 非空表示正打开某个歌单的详情 */
+  @State plDetail: Playlist | null = null;
+  @State plTracks: Track[] = [];
+  @State plLoading: boolean = false;
 
   // ---------------- 播放 ----------------
   @State queue: Track[] = [];
@@ -446,31 +471,55 @@ struct Index {
     this.loadGuess(false);
     this.loadOnlineFavs();
 
+    /*
+     * 先问一次权限：普通用户默认看不到本地曲库。
+     * 这一步要在拉曲库之前，否则会先吃一串 403，页面上全是「加载失败」。
+     * 猜你想听不用等这里 —— 它靠在线历史也能算。
+     */
+    let libOK = true;
+    try {
+      const acc = await this.api.libraryAccess();
+      libOK = acc.canReadLibrary;
+      this.libLocked = !libOK;
+    } catch (e) {
+      // 老服务端没有这个接口：按有权限处理，行为与升级前一致
+      this.libLocked = false;
+    }
+
     let firstErr = '';
-    try {
-      this.tracks = await this.api.tracks(500);
-    } catch (e) {
-      if (firstErr.length === 0) firstErr = (e as Error).message;
-    }
-    try {
-      this.daily = await this.api.daily(30);
-    } catch (e) {
-      if (firstErr.length === 0) firstErr = (e as Error).message;
-    }
-    try {
-      this.favorites = await this.api.favorites(500);
-    } catch (e) {
-      if (firstErr.length === 0) firstErr = (e as Error).message;
-    }
-    try {
-      this.favIds = await this.api.favoriteIds();
-    } catch (e) {
-      if (firstErr.length === 0) firstErr = (e as Error).message;
-    }
-    try {
-      this.history = await this.api.history(60);
-    } catch (e) {
-      if (firstErr.length === 0) firstErr = (e as Error).message;
+    if (libOK) {
+      try {
+        this.tracks = await this.api.tracks(500);
+      } catch (e) {
+        if (firstErr.length === 0) firstErr = (e as Error).message;
+      }
+      try {
+        this.daily = await this.api.daily(30);
+      } catch (e) {
+        if (firstErr.length === 0) firstErr = (e as Error).message;
+      }
+      try {
+        this.favorites = await this.api.favorites(500);
+      } catch (e) {
+        if (firstErr.length === 0) firstErr = (e as Error).message;
+      }
+      try {
+        this.favIds = await this.api.favoriteIds();
+      } catch (e) {
+        if (firstErr.length === 0) firstErr = (e as Error).message;
+      }
+      try {
+        this.history = await this.api.history(60);
+      } catch (e) {
+        if (firstErr.length === 0) firstErr = (e as Error).message;
+      }
+    } else {
+      // 空间要清干净：快照里还留着上次（可能是管理员）看过的曲库
+      this.tracks = [];
+      this.daily = [];
+      this.favorites = [];
+      this.favIds = [];
+      this.history = [];
     }
 
     this.msg = firstErr;
@@ -538,6 +587,53 @@ struct Index {
     } catch (e) {
       // 歌单拉不到不影响首页
     }
+  }
+
+  /** 打开歌单：本地曲目在前，在线曲目在后，统一成 Track 以便直接播 */
+  async openPlaylist(p: Playlist): Promise<void> {
+    this.plDetail = p;
+    this.plTracks = [];
+    this.plLoading = true;
+    try {
+      const d = await this.api.playlistDetail(p.id);
+      this.plDetail = d.playlist;
+      const merged: Track[] = [];
+      const local: Track[] = d.items === undefined ? [] : d.items;
+      for (let i = 0; i < local.length; i++) merged.push(local[i]);
+      const onlines: PlaylistOnlineItem[] = d.onlineItems === undefined ? [] : d.onlineItems;
+      for (let i = 0; i < onlines.length; i++) merged.push(fromPlaylistOnline(onlines[i]));
+      this.plTracks = merged;
+    } catch (e) {
+      promptAction.showToast({ message: (e as Error).message });
+    }
+    this.plLoading = false;
+  }
+
+  /**
+   * 导入外部歌单：先预览（拿到歌单名和曲目数），再让服务端落库。
+   * 预览失败就不建单，避免"导入成功但里面是空的"。
+   */
+  async doImport(): Promise<void> {
+    const u = this.importUrl.trim();
+    if (u.length === 0) {
+      this.importHint = '先粘贴歌单分享链接';
+      return;
+    }
+    this.importBusy = true;
+    this.importHint = '正在解析…';
+    try {
+      const pl: ExtPlaylistInfo = await this.api.importPreview(u);
+      this.importHint = '已解析「' + pl.name + '」' + pl.count + ' 首，正在创建歌单…';
+      const created = await this.api.importPlaylist(u, '');
+      await this.loadPlaylists();
+      this.showImport = false;
+      this.importUrl = '';
+      promptAction.showToast({ message: '已导入「' + created.name + '」' + created.trackCount + ' 首' });
+      this.openPlaylist(created);
+    } catch (e) {
+      this.importHint = (e as Error).message;
+    }
+    this.importBusy = false;
   }
 
   async loadOnlineFavs(): Promise<void> {
@@ -672,6 +768,14 @@ struct Index {
     if (this.showPlaylists || this.showAddTo) {
       this.showPlaylists = false;
       this.showAddTo = false;
+      return true;
+    }
+    if (this.showImport) {
+      this.showImport = false;
+      return true;
+    }
+    if (this.plDetail !== null) {
+      this.plDetail = null;
       return true;
     }
     if (this.showSettings) {
@@ -2223,44 +2327,83 @@ struct Index {
   @Builder
   LibraryPage() {
     Column() {
-      this.PageTitle('曲库', this.tracks.length + ' 首曲目')
-      Row({ space: 8 }) {
-        this.TabChip('曲库', 0)
-        this.TabChip('喜欢', 1)
-        this.TabChip('最近', 2)
-        this.TabChip('推荐', 3)
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, bottom: 8 })
+      this.PageTitle('曲库', this.libLocked ? '当前账号仅在线听歌' : this.tracks.length + ' 首曲目')
 
-      Scroll() {
-        Column() {
-          if (this.tab === 0) {
-            ForEach(this.tracks, (t: Track) => {
-              this.TrackRow(t, this.tracks)
-            }, (t: Track) => trackKey(t))
-          } else if (this.tab === 1) {
-            if (this.favorites.length === 0) {
-              this.Empty('还没有喜欢的歌\n在播放页点 ♡ 就能收藏')
-            }
-            ForEach(this.favorites, (t: Track) => {
-              this.TrackRow(t, this.favorites)
-            }, (t: Track) => trackKey(t))
-          } else if (this.tab === 2) {
-            ForEach(this.history, (t: Track) => {
-              this.TrackRow(t, this.history)
-            }, (t: Track) => trackKey(t))
-          } else {
-            ForEach(this.daily, (t: Track) => {
-              this.TrackRow(t, this.daily)
-            }, (t: Track) => trackKey(t))
+      if (this.libLocked) {
+        Column({ space: 12 }) {
+          Text('🔒').fontSize(30)
+          Text('本地曲库未对普通用户开放')
+            .fontSize(14)
+            .fontColor('#ECECF1')
+          Text('服务器上的音乐文件只有管理员能看。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，收藏与播放记录也都记在你自己的账号下。')
+            .fontSize(11.5)
+            .fontColor('#8B8B98')
+            .lineHeight(18)
+            .textAlign(TextAlign.Center)
+          Row({ space: 10 }) {
+            Text('去搜歌')
+              .fontSize(12)
+              .fontColor('#0B0B10')
+              .backgroundColor('#C4B5FD')
+              .borderRadius(16)
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .onClick(() => {
+                this.showSearch = true;
+              })
+            Text('看榜单')
+              .fontSize(12)
+              .fontColor('#C4B5FD')
+              .border({ width: 1, color: '#55C4B5FD' })
+              .borderRadius(16)
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .onClick(() => {
+                this.page = 'home';
+              })
           }
-          Blank().height(16)
+          .margin({ top: 4 })
         }
         .width('100%')
+        .padding({ left: 28, right: 28, top: 40 })
+        .alignItems(HorizontalAlign.Center)
+      } else {
+        Row({ space: 8 }) {
+          this.TabChip('曲库', 0)
+          this.TabChip('喜欢', 1)
+          this.TabChip('最近', 2)
+          this.TabChip('推荐', 3)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 8 })
+
+        Scroll() {
+          Column() {
+            if (this.tab === 0) {
+              ForEach(this.tracks, (t: Track) => {
+                this.TrackRow(t, this.tracks)
+              }, (t: Track) => trackKey(t))
+            } else if (this.tab === 1) {
+              if (this.favorites.length === 0) {
+                this.Empty('还没有喜欢的歌\n在播放页点 ♡ 就能收藏')
+              }
+              ForEach(this.favorites, (t: Track) => {
+                this.TrackRow(t, this.favorites)
+              }, (t: Track) => trackKey(t))
+            } else if (this.tab === 2) {
+              ForEach(this.history, (t: Track) => {
+                this.TrackRow(t, this.history)
+              }, (t: Track) => trackKey(t))
+            } else {
+              ForEach(this.daily, (t: Track) => {
+                this.TrackRow(t, this.daily)
+              }, (t: Track) => trackKey(t))
+            }
+            Blank().height(16)
+          }
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
       }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
     }
     .width('100%')
     .layoutWeight(1)
@@ -3812,6 +3955,19 @@ struct Index {
             .fontWeight(FontWeight.Medium)
             .fontColor('#ECECF1')
             .layoutWeight(1)
+          if (!this.showAddTo) {
+            Text('⤓ 导入')
+              .fontSize(12)
+              .fontColor('#C4B5FD')
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(12)
+              .backgroundColor('#16C4B5FD')
+              .margin({ right: 6 })
+              .onClick(() => {
+                this.importHint = '';
+                this.showImport = true;
+              })
+          }
           Text('✕')
             .fontSize(15)
             .fontColor('#8B8B98')
@@ -3855,6 +4011,9 @@ struct Index {
               .onClick(() => {
                 if (this.showAddTo) {
                   this.addToPlaylist(p);
+                } else {
+                  this.showPlaylists = false;
+                  this.openPlaylist(p);
                 }
               })
             }, (p: Playlist) => String(p.id))
@@ -3887,6 +4046,196 @@ struct Index {
       .backgroundColor('#121218')
       .borderRadius({ topLeft: 24, topRight: 24 })
       .position({ x: 0, y: '62%' })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // ---------------------------------------------------------------- 导入外部歌单
+
+  @Builder
+  ImportSheet() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#8C000000')
+        .onClick(() => {
+          this.showImport = false;
+        })
+      Column({ space: 10 }) {
+        Row() {
+          Text('导入外部歌单')
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ECECF1')
+            .layoutWeight(1)
+          Text('✕')
+            .fontSize(15)
+            .fontColor('#8B8B98')
+            .padding(6)
+            .onClick(() => {
+              this.showImport = false;
+            })
+        }
+        .width('100%')
+        .padding({ bottom: 2 })
+
+        Text('支持 QQ 音乐、酷狗、酷我、网易云。把「分享 → 复制链接」的整段文案粘进来就行，链接前后带文字也没关系。')
+          .fontSize(11)
+          .fontColor('#8B8B98')
+          .lineHeight(17)
+          .width('100%')
+
+        TextArea({ text: this.importUrl, placeholder: '粘贴歌单分享链接' })
+          .fontSize(12)
+          .fontColor('#ECECF1')
+          .backgroundColor('#1A1A22')
+          .borderRadius(10)
+          .height(72)
+          .width('100%')
+          .onChange((v: string) => {
+            this.importUrl = v;
+          })
+
+        if (this.importHint.length > 0) {
+          Text(this.importHint)
+            .fontSize(11)
+            .fontColor('#C4B5FD')
+            .lineHeight(16)
+            .width('100%')
+        }
+
+        Button(this.importBusy ? '导入中…' : '开始导入')
+          .width('100%')
+          .height(42)
+          .fontSize(14)
+          .fontColor('#0B0B10')
+          .backgroundColor('#C4B5FD')
+          .enabled(!this.importBusy)
+          .onClick(() => {
+            this.doImport();
+          })
+        Blank().height(2)
+      }
+      .width('100%')
+      .padding(18)
+      .backgroundColor('#121218')
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .position({ x: 0, y: '40%' })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // ---------------------------------------------------------------- 歌单详情
+
+  @Builder
+  PlaylistDetailSheet() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#8C000000')
+        .onClick(() => {
+          this.plDetail = null;
+        })
+      Column() {
+        Row() {
+          Column({ space: 2 }) {
+            Text(this.plDetail !== null ? this.plDetail.name : '')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#ECECF1')
+              .maxLines(1)
+            Text((this.plDetail !== null ? this.plDetail.trackCount : 0) + ' 首' +
+              (this.plDetail !== null && this.plDetail.origin !== undefined &&
+                this.plDetail.origin.length > 0 ? ' · 外部导入' : ''))
+              .fontSize(10.5)
+              .fontColor('#8B8B98')
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          if (this.plTracks.length > 0) {
+            Text('▶ 全部')
+              .fontSize(11)
+              .fontColor('#C4B5FD')
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(12)
+              .backgroundColor('#16C4B5FD')
+              .margin({ right: 6 })
+              .onClick(() => {
+                this.playTrack(this.plTracks[0], this.plTracks);
+              })
+          }
+          Text('✕')
+            .fontSize(15)
+            .fontColor('#8B8B98')
+            .padding(6)
+            .onClick(() => {
+              this.plDetail = null;
+            })
+        }
+        .width('100%')
+        .padding({ bottom: 8 })
+
+        if (this.plLoading) {
+          Row() {
+            LoadingProgress().width(22).height(22).color('#C4B5FD')
+            Text('加载中…').fontSize(12).fontColor('#8B8B98').margin({ left: 8 })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .height(90)
+        } else if (this.plTracks.length === 0) {
+          Text('这个歌单还没有歌')
+            .fontSize(12)
+            .fontColor('#6B6B78')
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: 30, bottom: 30 })
+        } else {
+          Scroll() {
+            Column() {
+              ForEach(this.plTracks, (t: Track) => {
+                Row({ space: 10 }) {
+                  this.Cover(t, 40)
+                  Column({ space: 2 }) {
+                    Text(t.title)
+                      .fontSize(13.5)
+                      .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#A78BFA' : '#ECECF1')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(t.artist)
+                      .fontSize(10)
+                      .fontColor('#8B8B98')
+                      .maxLines(1)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                  Text(this.fmt(t.durationMs)).fontSize(10).fontColor('#6B6B78')
+                }
+                .width('100%')
+                .padding({ top: 8, bottom: 8 })
+                .onClick(() => {
+                  // 歌单里点一首就直接放，不用再进详情页
+                  this.playTrack(t, this.plTracks);
+                })
+              }, (t: Track) => trackKey(t))
+              Blank().height(10)
+            }
+            .width('100%')
+          }
+          .constraintSize({ maxHeight: 400 })
+          .scrollBar(BarState.Off)
+        }
+      }
+      .width('100%')
+      .padding(18)
+      .backgroundColor('#121218')
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .position({ x: 0, y: '32%' })
     }
     .width('100%')
     .height('100%')
@@ -4330,6 +4679,12 @@ struct Index {
         }
         if (this.showPlaylists || this.showAddTo) {
           this.PlaylistsSheet()
+        }
+        if (this.showImport) {
+          this.ImportSheet()
+        }
+        if (this.plDetail !== null) {
+          this.PlaylistDetailSheet()
         }
         if (this.showMenu) {
           this.MenuDrawer()

@@ -85,8 +85,15 @@ class Api {
         body: JSONObject? = null,
         auth: Boolean = true,
         base: String = Store.server,
+        /** 大于 0 时用更长的读超时。外部歌单导入要回源到各平台，十几秒很正常 */
+        readSec: Int = 0,
     ): String {
         if (base.isBlank()) throw IllegalStateException("还没有配置服务器地址")
+        val client = if (readSec > 0) {
+            http.newBuilder().readTimeout(readSec.toLong(), TimeUnit.SECONDS).build()
+        } else {
+            http
+        }
         val r = Request.Builder().url(base.trimEnd('/') + path)
         if (auth) {
             if (Store.token.isBlank()) throw IllegalStateException("未登录")
@@ -97,7 +104,7 @@ class Api {
             else -> r.method(method, (body?.toString() ?: "{}").toRequestBody("application/json".toMediaType()))
         }
         try {
-            http.newCall(r.build()).execute().use { resp ->
+            client.newCall(r.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val msg = runCatching { JSONObject(text).optString("message") }
@@ -395,6 +402,9 @@ class Api {
                         trackCount = p.optInt("trackCount"),
                         durationMs = p.optLong("durationMs"),
                         coverTrackId = p.optLong("coverTrackId"),
+                        origin = p.optString("origin"),
+                        cover = p.optString("cover"),
+                        onlineCount = p.optInt("onlineCount"),
                     ),
                 )
             }
@@ -416,6 +426,96 @@ class Api {
         val body = JSONObject().put("trackId", trackId)
         request("/api/v1/playlists/$playlistId/items", "POST", body)
         true
+    }
+
+    // ---------------------------------------------------------------- 歌单详情 / 导入
+
+    private fun parsePlaylist(p: JSONObject): Playlist = Playlist(
+        id = p.optLong("id"),
+        name = p.optString("name"),
+        trackCount = p.optInt("trackCount"),
+        durationMs = p.optLong("durationMs"),
+        coverTrackId = p.optLong("coverTrackId"),
+        origin = p.optString("origin"),
+        cover = p.optString("cover"),
+        onlineCount = p.optInt("onlineCount"),
+    )
+
+    /** 歌单详情：本地曲目与在线曲目分两组，客户端自己拼列表 */
+    suspend fun playlistDetail(id: Long): PlaylistDetail = withContext(Dispatchers.IO) {
+        val text = request("/api/v1/playlists/$id")
+        val o = JSONObject(text)
+        val pl = o.optJSONObject("playlist")?.let { parsePlaylist(it) }
+            ?: Playlist(id, "歌单", 0, 0)
+        val online = buildList {
+            val arr = o.optJSONArray("onlineItems")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val t = arr.getJSONObject(i)
+                    add(
+                        PlaylistOnlineItem(
+                            source = t.optString("source"),
+                            songId = t.optString("songId"),
+                            title = t.optString("title"),
+                            artist = t.optString("artist"),
+                            album = t.optString("album"),
+                            cover = t.optString("cover"),
+                            durationMs = t.optLong("durationMs"),
+                            quality = t.optString("quality"),
+                        ),
+                    )
+                }
+            }
+        }
+        PlaylistDetail(pl, parseTracks(text), online)
+    }
+
+    suspend fun addOnlineToPlaylist(playlistId: Long, it: PlaylistOnlineItem): Boolean =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("source", it.source)
+                .put("songId", it.songId)
+                .put("title", it.title)
+                .put("artist", it.artist)
+                .put("album", it.album)
+                .put("cover", it.cover)
+                .put("durationMs", it.durationMs)
+                .put("quality", it.quality)
+            request("/api/v1/playlists/$playlistId/online-items", "POST", body)
+            true
+        }
+
+    /** 外部歌单预览。回源各平台可能十几秒，读超时单独放宽 */
+    suspend fun importPreview(url: String): ExtPlaylistInfo = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("url", url)
+        val o = JSONObject(request("/api/v1/import/preview", "POST", body, readSec = 30))
+        ExtPlaylistInfo(
+            platform = o.optString("platform"),
+            platformName = o.optString("platformName"),
+            name = o.optString("name"),
+            count = o.optInt("count"),
+            warning = o.optString("warning"),
+        )
+    }
+
+    /** 导入并落库，返回 (歌单, 实际导入首数) */
+    suspend fun importPlaylist(url: String, name: String = ""): Pair<Playlist, Int> =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("url", url)
+            if (name.isNotBlank()) body.put("name", name)
+            val o = JSONObject(request("/api/v1/import/playlist", "POST", body, readSec = 40))
+            val pl = o.optJSONObject("playlist")?.let { parsePlaylist(it) }
+                ?: Playlist(0, "歌单", 0, 0)
+            pl to o.optInt("imported")
+        }
+
+    suspend fun libraryAccess(): LibraryAccess = withContext(Dispatchers.IO) {
+        val o = JSONObject(request("/api/v1/system/library-access"))
+        LibraryAccess(
+            allowUserLibrary = o.optBoolean("allowUserLibrary"),
+            isAdmin = o.optBoolean("isAdmin"),
+            canReadLibrary = o.optBoolean("canReadLibrary"),
+        )
     }
 
     suspend fun lyrics(id: Long): List<LyricLine> = withContext(Dispatchers.IO) {

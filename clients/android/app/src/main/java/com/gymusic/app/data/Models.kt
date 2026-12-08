@@ -84,6 +84,59 @@ data class Playlist(
     val trackCount: Int,
     val durationMs: Long,
     val coverTrackId: Long = 0,
+    /** 非空表示从外部平台导入：qq / kg / kw / wy */
+    val origin: String = "",
+    val cover: String = "",
+    val onlineCount: Int = 0,
+)
+
+/** 歌单里的一条在线曲目，与服务端 playlist_online_items 对齐。 */
+data class PlaylistOnlineItem(
+    val source: String,
+    val songId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val cover: String,
+    val durationMs: Long,
+    val quality: String,
+) {
+    /** id 规则与 OnlineSong.toTrack 一致：负哈希，避免和本地曲库撞号。 */
+    fun toTrack(): Track = Track(
+        id = -(kotlin.math.abs("$source:$songId".hashCode().toLong()) % 1_000_000_000L) - 1L,
+        title = title,
+        artist = artist,
+        album = album,
+        format = "在线",
+        durationMs = durationMs.toInt(),
+        hasCover = cover.isNotBlank(),
+        onlineSource = source,
+        onlineId = songId,
+        onlineQuality = quality,
+        coverUrl = cover,
+    )
+}
+
+data class PlaylistDetail(
+    val playlist: Playlist,
+    val items: List<Track>,
+    val onlineItems: List<PlaylistOnlineItem>,
+)
+
+/** 外部歌单解析结果（预览用） */
+data class ExtPlaylistInfo(
+    val platform: String,
+    val platformName: String,
+    val name: String,
+    val count: Int,
+    val warning: String = "",
+)
+
+/** 当前账号对本地曲库的可见性。管理员恒为 true。 */
+data class LibraryAccess(
+    val allowUserLibrary: Boolean,
+    val isAdmin: Boolean,
+    val canReadLibrary: Boolean,
 )
 
 /** 插件（在线音源）的一个来源，enabled 表示是否参与搜索。 */
