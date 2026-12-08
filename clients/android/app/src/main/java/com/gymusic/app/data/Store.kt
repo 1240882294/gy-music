@@ -3,6 +3,14 @@ package com.gymusic.app.data
 import android.content.Context
 import android.content.SharedPreferences
 
+/**
+ * 出厂内置的服务器地址。
+ *
+ * 装完就能用，不必先问用户「服务器地址是多少」；用户改过之后以本地保存的为准，
+ * 所以这里只是「没填过时的兜底」，不是写死的唯一入口。
+ */
+const val DEFAULT_SERVER = "https://gy.jypp.top:6433"
+
 /** 本地配置：服务器地址、token、账号。三端字段保持一致。 */
 object Store {
     private lateinit var sp: SharedPreferences
@@ -12,11 +20,12 @@ object Store {
     }
 
     var server: String
-        get() = sp.getString("server", "") ?: ""
+        // 老装机、用户手动清空，都会落到默认地址，不会变成"未连接"
+        get() = (sp.getString("server", "") ?: "").ifBlank { DEFAULT_SERVER }
         set(v) = sp.edit().putString("server", v).apply()
 
     var candidates: String
-        get() = sp.getString("candidates", "") ?: ""
+        get() = (sp.getString("candidates", "") ?: "").ifBlank { DEFAULT_SERVER }
         set(v) = sp.edit().putString("candidates", v).apply()
 
     var token: String

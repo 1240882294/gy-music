@@ -119,6 +119,9 @@ export interface OnlineSearchResult {
   note: string;
 }
 
+/** 出厂内置服务器：装完即用，用户在设置里改过之后以本地保存的为准。 */
+export const DEFAULT_SERVER: string = 'https://gy.jypp.top:6433';
+
 /**
  * 鸿蒙端 API。选路逻辑与 Android / 桌面端一致：并发探测 /healthz，取最快。
  *
@@ -126,7 +129,7 @@ export interface OnlineSearchResult {
  * 网络失败时把上一次的原文读回来——这样断网不是"白屏"，而是"停在昨天"。
  */
 export class Api {
-  base: string = '';
+  base: string = DEFAULT_SERVER;
   token: string = '';
   user: string = '';
   role: string = 'user';
@@ -139,6 +142,9 @@ export class Api {
     this.cache = cache;
     this.store = await preferences.getPreferences(ctx, 'gymusic');
     this.base = await this.get('server', '');
+    if (this.base.length === 0) {
+      this.base = DEFAULT_SERVER;
+    }
     this.token = await this.get('token', '');
     this.user = await this.get('user', '');
   }

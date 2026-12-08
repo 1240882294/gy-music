@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
 import {
-  Api, OnlineSearchResult
+  Api, OnlineSearchResult, DEFAULT_SERVER
 } from '../common/Api';
 import { Player } from '../common/Player';
 import { Store, QueueState } from '../common/Store';
@@ -15,9 +15,20 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.16';
+const APP_VERSION: string = '0.10.17';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.17',
+    date: '2026-12-08',
+    title: '内置服务器地址，装完即用',
+    notes: [
+      '安装后默认连 https://gy.jypp.top:6433，不用再手填服务器地址',
+      '连接页自动预填，只要输入账号密码',
+      '之前保存过其他地址的仍然用原来的，不会被覆盖',
+      '设置页可以随时改地址，改完整理重连'
+    ]
+  },
   {
     version: '0.10.16',
     date: '2026-12-08',
@@ -200,7 +211,7 @@ struct Index {
   @State busy: boolean = false;
   @State msg: string = '';
 
-  @State serverInput: string = '';
+  @State serverInput: string = DEFAULT_SERVER;
   @State userInput: string = 'admin';
   @State passInput: string = '';
 
@@ -362,6 +373,10 @@ struct Index {
     this.cache.init(ctx).then(() => {
       this.refreshCacheStats();
       this.api.init(ctx, this.cache).then(() => {
+        // 老用户存过的地址优先，没存过就是内置的公网地址
+        if (this.api.base.length > 0) {
+          this.serverInput = this.api.base;
+        }
         this.store.init(ctx).then(() => {
           this.lyricOffset = this.store.lyricOffset;
           this.searchHist = this.store.searchHistory();
@@ -648,17 +663,15 @@ struct Index {
   @State onlineFavSongs: OnlineSong[] = [];
 
   async connect(): Promise<void> {
-    const raw = this.serverInput.trim();
-    if (raw.length === 0) {
-      this.msg = '请填写服务器地址';
-      return;
-    }
+    const raw = this.serverInput.trim().length > 0 ? this.serverInput.trim() : DEFAULT_SERVER;
     this.busy = true;
     this.msg = '探测中…';
     try {
       const list: string[] = raw.split(',');
       const best = await this.api.pick(list);
       await this.api.saveServer(best);
+      // 探测可能把地址规范化（去掉末尾斜杠），输入框同步，避免显示与实连不一致
+      this.serverInput = best;
       this.msg = '登录中…';
       await this.api.login(this.userInput, this.passInput);
       this.connected = true;
@@ -4571,7 +4584,7 @@ struct Index {
       Text('连上你自己的音乐库').fontSize(11.5).fontColor('#8B8B98')
 
       Column({ space: 10 }) {
-        TextInput({ text: this.serverInput, placeholder: '服务器地址，如 http://192.168.1.10:8080' })
+        TextInput({ text: this.serverInput, placeholder: DEFAULT_SERVER })
           .placeholderColor('#5C5C68')
           .fontColor('#ECECF1')
           .fontSize(13)

@@ -9,6 +9,12 @@
  */
 
 const GY = (() => {
+  /**
+   * 出厂内置服务器。Windows / 网页端装好就能连，不必先问用户地址；
+   * 用户在设置里改过之后以本地保存的为准，这里只是没填过时的兜底。
+   */
+  const DEFAULT_SERVER = 'https://gy.jypp.top:6433';
+
   const KEY = {
     server: 'gy.server',
     token: 'gy.token',
@@ -57,12 +63,16 @@ const GY = (() => {
     }
     let list = [];
     try { list = JSON.parse(store.get(KEY.candidates, '[]')); } catch {}
+    if (!Array.isArray(list)) list = [];
+    // 内置地址一并参与探测：老用户存过内网就仍走内网，没存过就直接用公网
+    if (!list.includes(DEFAULT_SERVER)) list.push(DEFAULT_SERVER);
     const hit = await pickServer(list);
     if (hit) {
       store.set(KEY.server, hit.base);
       return hit.base;
     }
-    return '';
+    // 探测都失败也返回内置地址：让请求报真实错误，而不是「还没配置服务器」
+    return DEFAULT_SERVER;
   }
 
   /* ---------------- 请求 ---------------- */
@@ -246,8 +256,9 @@ const GY = (() => {
   return {
     store, KEY,
     probe, pickServer, resolveServer,
+    DEFAULT_SERVER,
     setBase: (b) => { base = b; store.set(KEY.server, b); },
-    getBase: () => base || store.get(KEY.server),
+    getBase: () => base || store.get(KEY.server) || DEFAULT_SERVER,
     setCandidates: (list) => store.set(KEY.candidates, JSON.stringify(list)),
     isAdmin: () => (store.get('gy.role') || 'user') === 'admin',
     request, login, relogin,

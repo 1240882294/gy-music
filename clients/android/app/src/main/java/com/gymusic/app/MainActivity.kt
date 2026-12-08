@@ -103,6 +103,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.gymusic.app.data.Api
 import com.gymusic.app.data.AudioStore
+import com.gymusic.app.data.DEFAULT_SERVER
 import com.gymusic.app.data.GuessData
 import com.gymusic.app.data.GuessSong
 import com.gymusic.app.data.Logs
@@ -2184,7 +2185,7 @@ private fun MineRow(
 @Composable
 private fun ConnectScreen(api: Api, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var server by remember { mutableStateOf(Store.candidates.lineSequence().firstOrNull() ?: "") }
+    var server by remember { mutableStateOf(Store.server.ifBlank { DEFAULT_SERVER }) }
     var user by remember { mutableStateOf(Store.user.ifBlank { "admin" }) }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -2203,7 +2204,7 @@ private fun ConnectScreen(api: Api, onDone: () -> Unit) {
             value = server,
             onValueChange = { server = it },
             label = { Text("服务器地址") },
-            placeholder = { Text("http://192.168.1.20:8080") },
+            placeholder = { Text(DEFAULT_SERVER) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

@@ -386,7 +386,9 @@
         <h2 class="sec-title">关于与更新</h2>
         <div class="list-group">
           <div class="list-row"><span>应用版本</span><b id="about-version">—</b></div>
-          <div class="list-row"><span>服务端</span><b class="dim" id="about-server">—</b></div>
+          <div class="list-row" id="row-server" onclick="GYUpdate.editServer()">
+            <span>服务端</span><b class="dim" id="about-server">—</b>
+          </div>
           <div class="list-row" id="row-check-update" onclick="GYUpdate.check(true)">
             <span>检查更新</span><span class="dim" id="update-hint">›</span>
           </div>
@@ -574,7 +576,7 @@
     <h3>连接服务器</h3>
     <p class="dim small">填局域网地址也行，填公网地址也行。客户端会并发探测，自动挑最快的那条。</p>
     <label class="fld"><span>服务器地址</span>
-      <input id="c-base" placeholder="http://192.168.1.20:8080">
+      <input id="c-base" placeholder="https://gy.jypp.top:6433">
     </label>
     <label class="fld"><span>用户名</span><input id="c-user" value="admin"></label>
     <label class="fld"><span>密码</span><input id="c-pass" type="password"></label>

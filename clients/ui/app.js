@@ -2433,8 +2433,9 @@ function parseDur(label) {
 const GYConnect = {
   open() {
     document.getElementById('conn-modal').classList.remove('hidden');
-    const saved = GY.store.get('gy.lastBase', '');
-    if (saved) document.getElementById('c-base').value = saved;
+    // 内置地址直接预填，用户只需输账号密码
+    const saved = GY.store.get('gy.lastBase', '') || GY.getBase() || GY.DEFAULT_SERVER;
+    document.getElementById('c-base').value = saved;
     document.getElementById('c-user').value = GY.store.get(GY.KEY.user, 'admin');
   },
   close() {
@@ -2827,7 +2828,7 @@ const GYLogs = {
 
 /* ---------------- 版本与更新 ---------------- */
 
-const GY_VERSION = '0.10.16';
+const GY_VERSION = '0.10.17';
 
 /**
  * 版本与更新。
@@ -2845,6 +2846,24 @@ const GYUpdate = {
     if (/Android/i.test(ua)) return { platform: 'android', arch: 'universal' };
     if (/Macintosh|Mac OS X/i.test(ua)) return { platform: 'windows', arch: 'x64' };
     return { platform: 'windows', arch: 'x64' };
+  },
+
+  /** 改服务器地址：内置了默认值，但换自建服务器时得能改，不能让地址写死。 */
+  editServer() {
+    const cur = GY.getBase() || GY.DEFAULT_SERVER;
+    const v = window.prompt('服务器地址（http:// 或 https:// 开头）', cur);
+    if (v === null) return;
+    const next = v.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(next)) {
+      alert('地址要以 http:// 或 https:// 开头');
+      return;
+    }
+    GY.setBase(next);
+    this.renderBasics();
+    if (typeof updateConnLabel === 'function') updateConnLabel('已切换 · 重新连接中');
+    // 换服务器等于换账号体系，旧 token 不再可信，回登录页重来
+    GY.store.del(GY.KEY.token);
+    setTimeout(() => location.reload(), 300);
   },
 
   renderBasics() {
