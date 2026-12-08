@@ -74,8 +74,13 @@
         </div>
 
         <section class="block">
-          <div class="block-head"><h2>猜你喜欢</h2><a class="more" data-nav="mine">查看全部</a></div>
+          <div class="block-head">
+            <h2>猜你想听</h2>
+            <span class="dim small" id="guess-sub">本地曲库和在线收听一起算</span>
+            <a class="more" id="guess-refresh">换一批</a>
+          </div>
           <div class="rail-scroll" id="guess-row"></div>
+          <p class="footnote dim hidden" id="guess-note"></p>
         </section>
 
         <section class="block">
@@ -93,6 +98,16 @@
             </div>
             <div class="daily-list" id="daily-list"></div>
           </div>
+        </section>
+
+        <section class="block">
+          <div class="block-head">
+            <h2 id="hotrank-title">热曲榜</h2>
+            <span class="dim small" id="hotrank-sub">每周自动更新</span>
+            <a class="more" id="hotrank-refresh">立即刷新</a>
+          </div>
+          <div class="rank-chips" id="hotrank-chips"></div>
+          <div class="rank-list" id="hotrank-list"></div>
         </section>
 
         <section class="block">
@@ -150,6 +165,11 @@
 
         <div id="search-body">
           <p class="search-hint" id="search-hint">输入关键词，标题、歌手、专辑、流派都能搜。</p>
+        </div>
+
+        <div id="online-sec" class="hidden">
+          <div class="block-head"><h2>在线音源</h2><span class="dim small" id="online-note"></span></div>
+          <div class="rank-list" id="online-list"></div>
         </div>
       </section>
 
@@ -390,9 +410,19 @@
           <div class="list-row"><span>退出登录</span><span class="dim">›</span></div>
         </div>
 
+        <h2 class="sec-title">离线与缓存</h2>
+        <div class="list-group">
+          <div class="list-row"><span>界面数据快照</span><b class="dim" id="snap-size">—</b></div>
+          <div class="list-row"><span>播放队列</span><b class="dim" id="queue-size">—</b></div>
+          <div class="list-row" id="row-clear-snap" onclick="Snap.confirmClear()">
+            <span>清理界面快照</span><span class="dim">›</span>
+          </div>
+        </div>
+        <p class="footnote dim">快照让断网时列表、榜单、猜你想听仍然可见；清理后下次联网会重建。</p>
+
         <h2 class="sec-title">播放</h2>
         <div class="list-group">
-          <div class="list-row"><span>流式音质</span><b>原始</b></div>
+          <div class="list-row" id="row-quality" onclick="cycleQuality()" style="cursor:pointer"><span>在线音质</span><b id="quality-label">原始</b></div>
           <div class="list-row"><span>弱网自动降码率</span><span class="dim">开</span></div>
           <div class="list-row"><span>离线缓存上限</span><b>8 GB</b></div>
         </div>
@@ -403,10 +433,28 @@
 
     <!-- 桌面右侧栏 -->
     <aside class="side" id="side-panel">
-      <div class="side-tabs"><b>正在播放</b><span class="dim">队列</span></div>
-      <div class="side-cover" id="side-cover"></div>
-      <div class="side-meta"><b id="side-title">还没有播放</b><span class="dim" id="side-artist">选一首歌开始</span></div>
-      <div class="side-lyric" id="side-lyric"><div>选一首歌，这里会跟着歌词滚动。</div></div>
+      <div class="side-tabs">
+        <b class="on" data-sidetab="now">正在播放</b>
+        <span data-sidetab="detail" id="side-tab-detail">歌曲详情</span>
+      </div>
+      <div id="side-now">
+        <div class="side-cover" id="side-cover"></div>
+        <div class="side-meta"><b id="side-title">还没有播放</b><span class="dim" id="side-artist">选一首歌开始</span></div>
+        <div class="side-lyric" id="side-lyric"><div>选一首歌，这里会跟着歌词滚动。</div></div>
+      </div>
+      <div id="side-detail" class="hidden">
+        <div class="detail-cover" id="detail-cover"></div>
+        <div class="detail-meta">
+          <b id="detail-title">未选择歌曲</b>
+          <span class="dim" id="detail-artist">点列表里的歌，这里显示它的全部信息</span>
+        </div>
+        <div class="detail-actions">
+          <button class="btn-line" id="detail-play">播放</button>
+          <button class="btn-line" id="detail-fav">喜欢</button>
+          <button class="btn-line" id="detail-add">加入歌单</button>
+        </div>
+        <div class="detail-rows" id="detail-rows"></div>
+      </div>
     </aside>
 
     <!-- 迷你播放条 -->

@@ -1,51 +1,12 @@
 import { http } from '@kit.NetworkKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
-
-export interface Track {
-  id: number;
-  title: string;
-  artist: string;
-  album: string;
-  genre?: string;
-  year?: number;
-  format: string;
-  durationMs: number;
-  hasCover: boolean;
-  playedAt?: string;
-}
-
-export interface LyricLine {
-  timeMs: number;
-  text: string;
-}
-
-export interface UpdateAsset {
-  platform: string;
-  arch: string;
-  name: string;
-  url: string;
-  size: number;
-  sha256: string;
-}
-
-export interface ChangelogEntry {
-  version: string;
-  date: string;
-  title: string;
-  notes: string[];
-}
-
-export interface UpdateInfo {
-  current: string;
-  latest: string;
-  hasUpdate: boolean;
-  mandatory: boolean;
-  notes: string;
-  assets: UpdateAsset[];
-  sources: string[];
-  error: string;
-}
+import { Offline } from './Offline';
+import {
+  Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, GuessArtist,
+  LyricLine, ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
+  str, num, bool, fromOnlineSong
+} from './Models';
 
 interface LoginResp {
   token: string;
@@ -78,18 +39,95 @@ interface LoginReq {
   password: string;
 }
 
+interface OnlineSearchResp {
+  items: OnlineSong[];
+  note?: string;
+}
+
+interface RankResp {
+  name: string;
+  pub: string;
+  items: OnlineSong[];
+  bangs: RankBoard[];
+  updatedAt?: string;
+  nextAt?: string;
+  refreshed?: boolean;
+  stale?: boolean;
+  warning?: string;
+}
+
+interface GuessResp {
+  items: GuessSong[];
+  artists: GuessArtist[];
+  localPlays?: number;
+  onlinePlays?: number;
+  favorites?: number;
+  updatedAt?: string;
+  nextAt?: string;
+  refreshed?: boolean;
+  stale?: boolean;
+  warning?: string;
+  note?: string;
+}
+
+interface PlaylistListResp {
+  items: Playlist[];
+}
+
+interface DetailResp {
+  id: number;
+  title: string;
+  artist: string;
+  album: string;
+  genre?: string;
+  format: string;
+  durationMs: number;
+  sizeBytes: number;
+  fileName: string;
+  filePath: string;
+  bitrateKbps: number;
+  sampleRateHz: number;
+  channels: number;
+  bitDepth: number;
+  year: number;
+  trackNo: number;
+}
+
+interface OnlineFavReq {
+  source: string;
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  cover: string;
+  durationMs: number;
+  quality: string;
+}
+
+/** 搜索一次的结果：在线结果 + 服务端给的提示语 */
+export interface OnlineSearchResult {
+  items: OnlineSong[];
+  note: string;
+}
+
 /**
- * 鸿蒙端 API。选路逻辑与 Android / 桌面端一致：
- * 并发探测 /healthz，取最快，缓存，失败再重探。
+ * 鸿蒙端 API。选路逻辑与 Android / 桌面端一致：并发探测 /healthz，取最快。
+ *
+ * 所有列表接口都带一个 cacheKey：成功就把原文存进离线快照，
+ * 网络失败时把上一次的原文读回来——这样断网不是"白屏"，而是"停在昨天"。
  */
 export class Api {
   base: string = '';
   token: string = '';
   user: string = '';
   role: string = 'user';
+  /** 最近一次请求是否走了离线快照 */
+  offline: boolean = false;
   private store: preferences.Preferences | null = null;
+  private cache: Offline | null = null;
 
-  async init(ctx: common.UIAbilityContext): Promise<void> {
+  async init(ctx: common.UIAbilityContext, cache: Offline): Promise<void> {
+    this.cache = cache;
     this.store = await preferences.getPreferences(ctx, 'gymusic');
     this.base = await this.get('server', '');
     this.token = await this.get('token', '');
@@ -118,17 +156,17 @@ export class Api {
     await this.put('token', '');
   }
 
-  private async request(path: string, method: http.RequestMethod, body: string): Promise<string> {
+  private async request(path: string, method: http.RequestMethod, body: string,
+    cacheKey: string = ''): Promise<string> {
     if (this.base.length === 0) {
       throw new Error('还没有配置服务器地址');
     }
     const req = http.createHttp();
-    const header: Record<string, string> = {
-      'Content-Type': 'application/json'
-    };
+    const header: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.token.length > 0) {
       header['Authorization'] = 'Bearer ' + this.token;
     }
+    let text = '';
     try {
       const resp = await req.request(this.base + path, {
         method: method,
@@ -137,8 +175,12 @@ export class Api {
         connectTimeout: 8000,
         readTimeout: 15000
       });
-      const text = resp.result as string;
+      text = resp.result as string;
       if (resp.responseCode >= 200 && resp.responseCode < 300) {
+        this.offline = false;
+        if (cacheKey.length > 0 && this.cache !== null) {
+          this.cache.put(cacheKey, text);
+        }
         return text;
       }
       let msg = 'HTTP ' + resp.responseCode;
@@ -149,6 +191,18 @@ export class Api {
         // 保持原始状态码
       }
       throw new Error(msg);
+    } catch (e) {
+      const err = e as Error;
+      const isHttp = err.message.indexOf('HTTP ') === 0;
+      if (!isHttp) {
+        this.offline = true;
+        if (cacheKey.length > 0 && this.cache !== null) {
+          const cached = this.cache.get(cacheKey);
+          if (cached.length > 0) return cached;
+        }
+        throw new Error('连接不上服务器');
+      }
+      throw err;
     } finally {
       req.destroy();
     }
@@ -205,8 +259,11 @@ export class Api {
     await this.put('user', r.user);
   }
 
+  /* ------------------------------------------------------------ 曲库 */
+
   async tracks(limit: number = 500): Promise<Track[]> {
-    const text = await this.request('/api/v1/library/tracks?limit=' + limit, http.RequestMethod.GET, '');
+    const text = await this.request('/api/v1/library/tracks?limit=' + limit,
+      http.RequestMethod.GET, '', 'tracks');
     const r = JSON.parse(text) as TrackListResp;
     return r.items === undefined ? [] : r.items;
   }
@@ -214,7 +271,7 @@ export class Api {
   async daily(limit: number = 30, refresh: number = 0): Promise<Track[]> {
     const extra = refresh > 0 ? '&refresh=' + refresh : '';
     const text = await this.request('/api/v1/recommend/daily?limit=' + limit + extra,
-      http.RequestMethod.GET, '');
+      http.RequestMethod.GET, '', 'daily');
     const r = JSON.parse(text) as TrackListResp;
     return r.items === undefined ? [] : r.items;
   }
@@ -227,13 +284,15 @@ export class Api {
   }
 
   async favorites(limit: number = 500): Promise<Track[]> {
-    const text = await this.request('/api/v1/favorites?limit=' + limit, http.RequestMethod.GET, '');
+    const text = await this.request('/api/v1/favorites?limit=' + limit,
+      http.RequestMethod.GET, '', 'favorites');
     const r = JSON.parse(text) as TrackListResp;
     return r.items === undefined ? [] : r.items;
   }
 
   async favoriteIds(): Promise<number[]> {
-    const text = await this.request('/api/v1/favorites/ids', http.RequestMethod.GET, '');
+    const text = await this.request('/api/v1/favorites/ids',
+      http.RequestMethod.GET, '', 'favids');
     const r = JSON.parse(text) as FavIdsResp;
     return r.ids === undefined ? [] : r.ids;
   }
@@ -244,12 +303,12 @@ export class Api {
   }
 
   async history(limit: number = 60): Promise<Track[]> {
-    const text = await this.request('/api/v1/history?limit=' + limit, http.RequestMethod.GET, '');
+    const text = await this.request('/api/v1/history?limit=' + limit,
+      http.RequestMethod.GET, '', 'history');
     const r = JSON.parse(text) as TrackListResp;
     return r.items === undefined ? [] : r.items;
   }
 
-  /** 起播时上报一条播放记录，服务端的「最近播放」和推荐都靠它。 */
   async reportPlay(id: number): Promise<void> {
     await this.request('/api/v1/history/' + id, http.RequestMethod.POST, '{}');
   }
@@ -268,26 +327,215 @@ export class Api {
     return r.lines === undefined ? [] : r.lines;
   }
 
-  /** current 传客户端自身版本，服务端据此判断是否有更新。 */
+  /* ------------------------------------------------------------ 榜单与猜你想听 */
+
+  async rank(bang: string = 'kw:16', limit: number = 30, refresh: boolean = false): Promise<RankData> {
+    const q = '/api/v1/plugins/sqmusic/rank?bang=' + encodeURIComponent(bang) +
+      '&limit=' + limit + (refresh ? '&refresh=1' : '');
+    const text = await this.request(q, http.RequestMethod.GET, '', 'rank_' + bang);
+    const r = JSON.parse(text) as RankResp;
+    const items: OnlineSong[] = r.items === undefined ? [] : r.items;
+    const bangs: RankBoard[] = r.bangs === undefined ? [] : r.bangs;
+    const d: RankData = {
+      name: str(r.name),
+      pub: str(r.pub),
+      items: items,
+      bangs: bangs,
+      updatedAt: str(r.updatedAt),
+      nextAt: str(r.nextAt),
+      refreshed: bool(r.refreshed),
+      stale: bool(r.stale),
+      warning: str(r.warning)
+    };
+    return d;
+  }
+
+  async guess(limit: number = 40, refresh: boolean = false): Promise<GuessData> {
+    const q = '/api/v1/recommend/guess?limit=' + limit + (refresh ? '&refresh=1' : '');
+    const text = await this.request(q, http.RequestMethod.GET, '', 'guess');
+    const r = JSON.parse(text) as GuessResp;
+    const d: GuessData = {
+      items: r.items === undefined ? [] : r.items,
+      artists: r.artists === undefined ? [] : r.artists,
+      localPlays: num(r.localPlays),
+      onlinePlays: num(r.onlinePlays),
+      favorites: num(r.favorites),
+      updatedAt: str(r.updatedAt),
+      nextAt: str(r.nextAt),
+      refreshed: bool(r.refreshed),
+      stale: bool(r.stale),
+      warning: str(r.warning),
+      note: str(r.note)
+    };
+    return d;
+  }
+
+  /* ------------------------------------------------------------ 在线音源 */
+
+  async onlineSearch(q: string, limit: number = 20, source: string = ''): Promise<OnlineSearchResult> {
+    let path = '/api/v1/plugins/sqmusic/search?q=' + encodeURIComponent(q) + '&limit=' + limit;
+    if (source.length > 0) path += '&source=' + encodeURIComponent(source);
+    const text = await this.request(path, http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as OnlineSearchResp;
+    const res: OnlineSearchResult = {
+      items: r.items === undefined ? [] : r.items,
+      note: str(r.note)
+    };
+    return res;
+  }
+
+  async reportOnlinePlay(t: Track): Promise<void> {
+    if (t.onlineId === undefined) return;
+    const body: Record<string, string> = {
+      'source': str(t.onlineSource),
+      'songId': str(t.onlineId),
+      'title': t.title,
+      'artist': t.artist,
+      'album': t.album,
+      'cover': str(t.coverUrl),
+      'durationMs': String(t.durationMs),
+      'quality': str(t.onlineQuality)
+    };
+    await this.request('/api/v1/history/online', http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  async onlineFavorites(): Promise<OnlineSong[]> {
+    const text = await this.request('/api/v1/favorites/online',
+      http.RequestMethod.GET, '', 'online_favs');
+    const raw = JSON.parse(text) as Record<string, Object>;
+    const items = raw['items'] as OnlineSong[];
+    return items === undefined || items === null ? [] : items;
+  }
+
+  async onlineFavAdd(t: Track): Promise<void> {
+    const body: OnlineFavReq = {
+      source: str(t.onlineSource),
+      id: str(t.onlineId),
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      cover: str(t.coverUrl),
+      durationMs: t.durationMs,
+      quality: str(t.onlineQuality)
+    };
+    await this.request('/api/v1/favorites/online', http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  async onlineFavRemove(source: string, id: string): Promise<void> {
+    const body: Record<string, string> = { 'source': source, 'id': id };
+    await this.request('/api/v1/favorites/online/remove', http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  /** 把在线歌提交给服务器入库（真正下载到服务器曲库） */
+  async onlineDownload(t: Track): Promise<string> {
+    const body: Record<string, string> = {
+      'source': str(t.onlineSource),
+      'id': str(t.onlineId),
+      'title': t.title,
+      'artist': t.artist,
+      'album': t.album,
+      'quality': str(t.onlineQuality),
+      'qualities': '[]',
+      'pref': ''
+    };
+    const text = await this.request('/api/v1/plugins/sqmusic/download',
+      http.RequestMethod.POST, JSON.stringify(body));
+    const o = JSON.parse(text) as Record<string, string>;
+    const q = o['quality'];
+    return q === undefined ? str(t.onlineQuality) : q;
+  }
+
+  /* ------------------------------------------------------------ 歌单与详情 */
+
+  async playlists(): Promise<Playlist[]> {
+    const text = await this.request('/api/v1/playlists', http.RequestMethod.GET, '', 'playlists');
+    const r = JSON.parse(text) as PlaylistListResp;
+    return r.items === undefined ? [] : r.items;
+  }
+
+  async createPlaylist(name: string): Promise<Playlist> {
+    const body: Record<string, string> = { 'name': name };
+    const text = await this.request('/api/v1/playlists', http.RequestMethod.POST, JSON.stringify(body));
+    return JSON.parse(text) as Playlist;
+  }
+
+  async addToPlaylist(playlistId: number, trackId: number): Promise<void> {
+    const body: Record<string, number> = { 'trackId': trackId };
+    await this.request('/api/v1/playlists/' + playlistId + '/items',
+      http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  async trackDetail(id: number): Promise<TrackDetail | null> {
+    try {
+      const text = await this.request('/api/v1/library/tracks/' + id, http.RequestMethod.GET, '');
+      return JSON.parse(text) as DetailResp;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /* ------------------------------------------------------------ 版本 */
+
   async checkUpdate(current: string): Promise<UpdateInfo> {
     const text = await this.request(
       '/api/v1/system/update/check?current=' + encodeURIComponent(current) + '&platform=harmony',
       http.RequestMethod.GET, '');
-    return JSON.parse(text) as UpdateInfo;
+    const r = JSON.parse(text) as UpdateInfo;
+    return r;
   }
 
   async changelog(): Promise<ChangelogEntry[]> {
-    const text = await this.request('/api/v1/system/changelog', http.RequestMethod.GET, '');
+    const text = await this.request('/api/v1/system/changelog',
+      http.RequestMethod.GET, '', 'changelog');
     const r = JSON.parse(text) as ChangelogResp;
     return r.history === undefined ? [] : r.history;
   }
 
-  streamUrl(id: number): string {
-    // AVPlayer 不能自定义请求头，走 query token（服务端只对 stream/cover 放开）
+  /* ------------------------------------------------------------ 播放地址 */
+
+  private streamToken(): string {
+    return this.token.length > 0 ? '&token=' + encodeURIComponent(this.token) : '';
+  }
+
+  /** 本地歌走 /stream/{id}，在线歌走插件代理（直链有防盗链，必须服务端转） */
+  streamUrl(t: Track): string {
+    if (t.onlineId !== undefined && t.onlineId.length > 0) {
+      const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
+        '&id=' + encodeURIComponent(str(t.onlineId)) +
+        '&quality=' + encodeURIComponent(str(t.onlineQuality)) +
+        '&title=' + encodeURIComponent(t.title) +
+        '&artist=' + encodeURIComponent(t.artist);
+      return this.base + '/api/v1/plugins/sqmusic/stream?' + q + this.streamToken();
+    }
+    return this.streamUrlById(t.id);
+  }
+
+  streamUrlById(id: number): string {
     return this.base + '/api/v1/stream/' + id + '?token=' + encodeURIComponent(this.token);
+  }
+
+  streamUrlPlain(id: number): string {
+    return this.base + '/api/v1/stream/' + id + '?token=' + encodeURIComponent(this.token);
+  }
+
+  coverOf(t: Track): string {
+    const cu = str(t.coverUrl);
+    if (cu.length > 0) return cu;
+    if (t.hasCover) return this.coverUrl(t.id);
+    return '';
   }
 
   coverUrl(id: number): string {
     return this.base + '/api/v1/cover/' + id + '?token=' + encodeURIComponent(this.token);
+  }
+
+  /** 在线歌自己带封面 URL；本地歌走 /cover/{id}，返回值与 coverOf 相同 */
+  onlineCover(s: OnlineSong): string {
+    return str(s.cover);
+  }
+
+  /** 供页面把 OnlineSong 统一包成 Track */
+  asTrack(s: OnlineSong): Track {
+    return fromOnlineSong(s);
   }
 }
