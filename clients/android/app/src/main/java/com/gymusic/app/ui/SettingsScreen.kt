@@ -70,6 +70,56 @@ fun appVersionCode(ctx: Context): Long = runCatching {
     else @Suppress("DEPRECATION") info.versionCode.toLong()
 }.getOrDefault(0L)
 
+/** 内置的更新日志：构建时从 services/server/changelog.json 拷进 assets。 */
+private fun bundledChangelog(ctx: Context): List<ChangelogEntry> = runCatching {
+    val text = ctx.assets.open("changelog.json").bufferedReader().use { it.readText() }
+    val arr = org.json.JSONObject(text).optJSONArray("history") ?: return emptyList()
+    buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val notes = mutableListOf<String>()
+            o.optJSONArray("notes")?.let { ns ->
+                for (j in 0 until ns.length()) notes.add(ns.getString(j))
+            }
+            add(
+                ChangelogEntry(
+                    version = o.optString("version"),
+                    date = o.optString("date"),
+                    title = o.optString("title"),
+                    notes = notes,
+                ),
+            )
+        }
+    }
+}.getOrDefault(emptyList())
+
+/** 版本号比较：逐段按数字比，段数不同时缺的补 0（0.10.4 与 0.10.40 不能按字符串比）。 */
+private fun compareVersions(a: String, b: String): Int {
+    val pa = a.split('.').map { it.toIntOrNull() ?: 0 }
+    val pb = b.split('.').map { it.toIntOrNull() ?: 0 }
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val d = pa.getOrElse(i) { 0 } - pb.getOrElse(i) { 0 }
+        if (d != 0) return d
+    }
+    return 0
+}
+
+/**
+ * 服务端与内置日志合并：按版本去重，同版本以服务端为准（文案可能热修过），
+ * 服务端缺的版本用内置那份补齐，最后按版本从新到旧排。
+ */
+private fun mergeChangelog(
+    server: List<ChangelogEntry>,
+    local: List<ChangelogEntry>,
+): List<ChangelogEntry> {
+    if (server.isEmpty()) return local
+    if (local.isEmpty()) return server
+    val byVersion = LinkedHashMap<String, ChangelogEntry>()
+    for (e in local) byVersion[e.version] = e
+    for (e in server) byVersion[e.version] = e
+    return byVersion.values.sortedWith { x, y -> compareVersions(y.version, x.version) }
+}
+
 private fun fmtSize(bytes: Long): String = when {
     bytes <= 0 -> "0 B"
     bytes < 1024 * 1024 -> "${bytes / 1024} KB"
@@ -182,7 +232,12 @@ fun SettingsScreen(
         }.getOrDefault(0L)
         // 更新历史与检查并发，谁先回来先显示，别让用户盯着转圈
         launch {
-            history = runCatching { api.changelog() }.getOrDefault(emptyList())
+            // 服务端可能还停在旧版本（自建部署常常只升客户端），条目会比客户端旧。
+            // 内置那份是构建时从同一份 changelog.json 拷进来的，两边取并集才不会有断层。
+            val local = bundledChangelog(ctx)
+            val server = runCatching { api.changelog() }.getOrDefault(emptyList())
+            val merged = mergeChangelog(server, local)
+            if (merged.isNotEmpty()) history = merged
         }
         refresh()
     }

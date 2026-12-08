@@ -11,8 +11,8 @@ android {
         applicationId = "com.gymusic.app"
         minSdk = 26          // 26+ 才稳定支持 MediaSession 的前台服务与通知样式
         targetSdk = 34
-        versionCode = 51
-        versionName = "0.10.41"
+        versionCode = 52
+        versionName = "0.10.42"
     }
 
     // 固定调试证书：仓库里自带一份，保证每次 CI 打出来的包签名一致，
@@ -77,3 +77,17 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 }
+
+/**
+ * 更新日志的本地副本。
+ *
+ * 「更新内容」原本只从服务端 changelog 接口取，服务端还停在旧版本时（自建部署很常见，
+ * 升客户端不一定会升服务端），客户端就会把比自己还旧的日志当成全部，新版本一条都看不到。
+ * 源文件只有 services/server/changelog.json 一份，构建时拷进 assets 当兜底，
+ * 服务端有同版本条目时以服务端为准（文案可能被热修）。
+ */
+val syncChangelog by tasks.registering(Copy::class) {
+    from(rootProject.file("../../services/server/changelog.json"))
+    into("src/main/assets")
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncChangelog) }

@@ -19,6 +19,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# 更新日志只维护 services/server/changelog.json 一份，客户端常量由它生成。
+# 放进构建流程，免得改完日志忘了同步、客户端又落后一版。
+python3 ../../scripts/gen-changelog-ets.py
+
 SDK="${DEVECO_SDK_HOME:-/opt/ohos-sdk/linux}"
 NODE_BIN="${NODE_BIN:-/root/.nvm/versions/node/v22.22.3/bin/node}"
 HVIGOR="${HVIGOR_JS:-/root/.nvm/versions/node/v22.22.3/lib/node_modules/@ohos/hvigor/bin/hvigor.js}"

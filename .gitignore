@@ -26,3 +26,6 @@ deploy-out/
 # Go 本地编译产物
 core-api
 services/server/core-api
+
+# 构建时从 services/server/changelog.json 拷入，不单独维护
+clients/android/app/src/main/assets/changelog.json
