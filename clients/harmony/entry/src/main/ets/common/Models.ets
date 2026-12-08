@@ -208,6 +208,13 @@ export interface TrackDetail {
   trackNo: number;
 }
 
+/** 在线流的格式与体积：服务端探一次直链响应头才有，探测失败时字段为 0/空。 */
+export interface OnlineMediaInfo {
+  format: string;
+  sizeBytes: number;
+  bitrateKbps: number;
+}
+
 /** 本地音频缓存条目：播放过的在线歌存一份，断网还能放。 */
 export interface CachedAudio {
   key: string;

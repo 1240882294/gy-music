@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.10.35"
+	version   = "0.10.36"
 	buildTime = "dev"
 )
 
@@ -301,6 +301,7 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/plugins/sqmusic/search", true, a.handleOnlineSearch)
 	r.Handle("POST", "/api/v1/plugins/sqmusic/download", true, a.handleOnlineDownload)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/stream", true, a.handleOnlineStream)
+	r.Handle("GET", "/api/v1/plugins/sqmusic/probe", true, a.handleOnlineProbe)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/lyric", true, a.handleOnlineLyric)
 
 	// 用户（多账号与角色）
@@ -358,6 +359,8 @@ func (a *App) routes() *Router {
 	r.Handle("POST", "/api/v1/playlists", true, a.handleCreatePlaylist)
 	r.Handle("GET", "/api/v1/playlists/{id}", true, a.handlePlaylistDetail)
 	r.Handle("PATCH", "/api/v1/playlists/{id}", true, a.handleUpdatePlaylist)
+	// 鸿蒙的 http.RequestMethod 没有 PATCH，改名走 PUT，同一个处理器
+	r.Handle("PUT", "/api/v1/playlists/{id}", true, a.handleUpdatePlaylist)
 	r.Handle("DELETE", "/api/v1/playlists/{id}", true, a.handleDeletePlaylist)
 	r.Handle("POST", "/api/v1/playlists/{id}/items", true, a.handlePlaylistAdd)
 	r.Handle("DELETE", "/api/v1/playlists/{id}/items/{trackId}", true, a.handlePlaylistRemove)

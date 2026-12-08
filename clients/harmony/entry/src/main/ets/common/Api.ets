@@ -6,6 +6,7 @@ import {
   Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, GuessArtist,
   LyricLine, ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
   PlaylistDetail, ExtPlaylistInfo, LibraryAccess, PlaylistOnlineItem,
+  OnlineMediaInfo,
   str, num, bool, fromOnlineSong
 } from './Models';
 
@@ -535,6 +536,35 @@ export class Api {
   /** 删歌单：只删歌单本身，子表由服务端 CASCADE，曲库文件不动 */
   async deletePlaylist(playlistId: number): Promise<void> {
     await this.request('/api/v1/playlists/' + playlistId, http.RequestMethod.DELETE, '');
+  }
+
+  /**
+   * 改歌单名。
+   * 鸿蒙的 RequestMethod 没有 PATCH，服务端对同一个处理器同时开了 PUT。
+   */
+  async renamePlaylist(playlistId: number, name: string): Promise<string> {
+    const body: Record<string, string> = { 'name': name };
+    const text = await this.request('/api/v1/playlists/' + playlistId,
+      http.RequestMethod.PUT, JSON.stringify(body));
+    const o = JSON.parse(text) as Playlist;
+    return o.name === undefined ? name : o.name;
+  }
+
+  /**
+   * 在线歌的格式与体积（播放页信息行用）。
+   * 探测失败就抛；调用方吞掉即可，这一行是装饰信息，不该挡住播放。
+   */
+  async onlineMediaInfo(t: Track): Promise<OnlineMediaInfo> {
+    const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
+      '&id=' + encodeURIComponent(str(t.onlineId)) +
+      '&quality=' + encodeURIComponent(str(t.onlineQuality)) +
+      '&pref=' +
+      '&duration=' + t.durationMs +
+      '&title=' + encodeURIComponent(str(t.title)) +
+      '&artist=' + encodeURIComponent(str(t.artist));
+    const text = await this.request('/api/v1/plugins/sqmusic/probe?' + q,
+      http.RequestMethod.GET, '', '', 8000);
+    return JSON.parse(text) as OnlineMediaInfo;
   }
 
   /** 歌单详情：本地曲目与在线曲目分两组返回，客户端自己决定怎么拼 */

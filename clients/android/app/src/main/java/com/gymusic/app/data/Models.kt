@@ -370,3 +370,22 @@ data class TrackDetail(
         }
 }
 
+/**
+ * 在线流的格式与体积。
+ *
+ * 服务端拿到直链后探一次响应头得出；搜索接口本身不带这些。
+ * 探测失败时字段留空，播放页就只显示平台与码率，不影响播放。
+ */
+data class OnlineMediaInfo(
+    val format: String = "",
+    val sizeBytes: Long = 0,
+    val bitrateKbps: Int = 0,
+) {
+    val sizeLabel: String
+        get() = when {
+            sizeBytes <= 0 -> ""
+            sizeBytes < 1024 * 1024 -> "${sizeBytes / 1024} KB"
+            else -> String.format("%.1f MB", sizeBytes / 1024.0 / 1024.0)
+        }
+}
+

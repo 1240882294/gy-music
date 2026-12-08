@@ -121,6 +121,7 @@ import com.gymusic.app.data.GuessSong
 import com.gymusic.app.data.Logs
 import com.gymusic.app.data.LyricLine
 import com.gymusic.app.data.OnlineSong
+import com.gymusic.app.data.OnlineMediaInfo
 import com.gymusic.app.data.Playlist
 import com.gymusic.app.data.PlaylistDetail
 import com.gymusic.app.data.RankData
@@ -1684,6 +1685,18 @@ private fun Root(controller: MediaController?) {
                                     .onFailure { error = "打开歌单失败：${it.message}" }
                             }
                         },
+                        onRenamePlaylist = { p, name ->
+                            scope.launch {
+                                runCatching { api.renamePlaylist(p.id, name) }
+                                    .onSuccess { saved ->
+                                        myPlaylists = myPlaylists.map {
+                                            if (it.id == p.id) it.copy(name = saved) else it
+                                        }
+                                        error = "已改名为《$saved》"
+                                    }
+                                    .onFailure { error = "改名失败：" + (it.message ?: "网络异常") }
+                            }
+                        },
                         onDeletePlaylist = { p ->
                             scope.launch {
                                 runCatching { api.deletePlaylist(p.id) }
@@ -2409,11 +2422,13 @@ private fun MinePage(
     onImport: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onPlayPlaylist: (Playlist) -> Unit,
+    onRenamePlaylist: (Playlist, String) -> Unit,
     onDeletePlaylist: (Playlist) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val greeting = remember { greetingText() }
     var pendingDel by remember { mutableStateOf<Playlist?>(null) }
+    var renaming by remember { mutableStateOf<Playlist?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -2567,30 +2582,86 @@ private fun MinePage(
         )
     }
 
-    // 长按歌单 → 确认后删除。只删歌单本身，曲库里的歌和手机上的文件都不动。
+    // 长按歌单 → 改名或删除。删除只删歌单本身，曲库里的歌和手机上的文件都不动。
     pendingDel?.let { p ->
         AlertDialog(
             onDismissRequest = { pendingDel = null },
             containerColor = Color(0xFF16161E),
-            title = { Text("删除歌单", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("歌单 · ${p.name}", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "《${p.name}》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。",
+                    "删除后《${p.name}》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。",
                     color = Color.White.copy(alpha = 0.62f),
                     fontSize = 12.5.sp,
                     lineHeight = 19.sp,
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeletePlaylist(p)
-                    pendingDel = null
-                }) {
-                    Text("删除", color = Color(0xFFFF6B6B), fontSize = 13.5.sp)
+                // 两个动作放在同一侧：改名在前、删除在后，删除保持红色警示
+                Row {
+                    TextButton(onClick = {
+                        renaming = p
+                        pendingDel = null
+                    }) {
+                        Text("修改名字", color = GYPrimary, fontSize = 13.5.sp)
+                    }
+                    TextButton(onClick = {
+                        onDeletePlaylist(p)
+                        pendingDel = null
+                    }) {
+                        Text("删除", color = Color(0xFFFF6B6B), fontSize = 13.5.sp)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDel = null }) {
+                    Text("取消", color = GYDim, fontSize = 13.5.sp)
+                }
+            },
+        )
+    }
+
+    // 改名的输入框。名字上限和服务端一致（40 个字），空名直接禁用保存。
+    renaming?.let { p ->
+        var name by remember(p.id) { mutableStateOf(p.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            containerColor = Color(0xFF16161E),
+            title = { Text("修改歌单名", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { if (it.length <= 40) name = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "最多 40 个字，重名会提示",
+                        color = Color.White.copy(alpha = 0.38f),
+                        fontSize = 10.5.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val next = name.trim()
+                        if (next.isNotEmpty()) onRenamePlaylist(p, next)
+                        renaming = null
+                    },
+                    enabled = name.trim().isNotEmpty() && name.trim() != p.name,
+                ) {
+                    Text(
+                        "保存",
+                        color = if (name.trim().isNotEmpty() && name.trim() != p.name) GYPrimary else GYDim,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) {
                     Text("取消", color = GYDim, fontSize = 13.5.sp)
                 }
             },
@@ -2815,12 +2886,22 @@ private fun NowPlayingScreen(
     var showSleep by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     // 进度条下方那行「MP3 · 320 kbps · 44.1 kHz」。
-    // 本地歌的技术信息要服务端读一次音频头；在线歌只有音源与码率枚举。
+    // 本地歌的技术信息要服务端读一次音频头；在线歌的音源与码率在 Track 里，
+    // 格式和体积是服务端探一次直链响应头才有的（见 sqonline/probe）。
     var detail by remember(track.id) { mutableStateOf<TrackDetail?>(null) }
+    var onlineInfo by remember(track.id, track.onlineQuality) {
+        mutableStateOf<OnlineMediaInfo?>(null)
+    }
     LaunchedEffect(track.id) {
         detail = null
         if (!track.online) {
             detail = runCatching { api.trackDetail(track.id) }.getOrNull()
+        }
+    }
+    LaunchedEffect(track.id, track.onlineQuality) {
+        onlineInfo = null
+        if (track.online) {
+            onlineInfo = runCatching { api.onlineMediaInfo(track) }.getOrNull()
         }
     }
     // 在线歌的封面兜底：热榜/歌单条目偶尔只带 songId 不带图，
@@ -3143,7 +3224,7 @@ private fun NowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    infoLineOf(track, detail),
+                    infoLineOf(track, detail, onlineInfo),
                     color = Color.White.copy(alpha = 0.42f),
                     fontSize = 9.5.sp,
                     maxLines = 1,
@@ -3523,12 +3604,19 @@ private fun qualityTextOf(t: Track): String {
 /**
  * 进度条下面那行技术信息。
  *
- * 在线歌回答「这是从哪拉的、什么码率」；本地歌回答「什么格式、多少码率、多大」，
- * 码率/采样率/位深要服务端读音频头，读不到就少显示几段，不写「—」占位。
+ * 在线歌回答「从哪拉的、什么码率、什么格式、多大」；本地歌回答
+ * 「什么格式、多少码率、多大」，码率/采样率/位深要服务端读音频头，
+ * 读不到就少显示几段，不写「—」占位。
  */
-private fun infoLineOf(t: Track, d: TrackDetail?): String {
+private fun infoLineOf(t: Track, d: TrackDetail?, probe: OnlineMediaInfo? = null): String {
     if (t.online) {
-        return listOf(platformName(t.onlineSource), "在线流", qualityTextOf(t)).joinToString(" · ")
+        val parts = mutableListOf(platformName(t.onlineSource), "在线流", qualityTextOf(t))
+        // 码率后面接格式和体积，和本地歌的排列顺序保持一致
+        probe?.let {
+            if (it.format.isNotBlank()) parts += it.format.uppercase()
+            if (it.sizeLabel.isNotBlank()) parts += it.sizeLabel
+        }
+        return parts.joinToString(" · ")
     }
     val parts = mutableListOf<String>()
     if (t.format.isNotBlank()) parts += t.format.uppercase()

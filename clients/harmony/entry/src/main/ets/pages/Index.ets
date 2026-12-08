@@ -10,12 +10,13 @@ import {
   Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, LyricLine,
   ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
   ExtPlaylistInfo, PlaylistOnlineItem, fromPlaylistOnline,
+  OnlineMediaInfo,
   str, num, bool, online, trackKey, fromOnlineSong, fromGuessSong,
   fmtDuration, fmtSize, qualityLabel, sampleRateLabel, greeting, relTime
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.35';
+const APP_VERSION: string = '0.10.36';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -292,11 +293,16 @@ struct Index {
   @State detailInfo: TrackDetail | null = null;
   /** 播放页那条技术信息（本地歌要现读文件头才知道码率） */
   @State nowInfo: TrackDetail | null = null;
+  /** 在线歌的格式与体积：服务端探一次直链响应头才有 */
+  @State nowProbe: OnlineMediaInfo | null = null;
   /** 当前在线音质的可读名，切完立刻回显，不用等重新解析 */
   @State nowQuality: string = '';
   /** 读过的曲目详情缓存，同一首来回切不重复请求 */
   private infoCache: Map<number, TrackDetail> = new Map();
   @State playlistTarget: Track | null = null;
+  /** 正在改名的歌单；非空时弹出改名输入框 */
+  @State renameTarget: Playlist | null = null;
+  @State renameText: string = '';
 
   // ---------------- 歌单导入与详情 ----------------
   /** 普通用户被关掉本地曲库时，整个「曲库」页换成提示，不再请求 */
@@ -1079,20 +1085,45 @@ struct Index {
     return t;
   }
 
-  /** 长按歌单 → 确认后删。只删歌单本身，曲库和本地文件都不动 */
-  confirmDeletePlaylist(p: Playlist): void {
+  /** 长按歌单 → 改名或删除。删除只删歌单本身，曲库和本地文件都不动 */
+  askPlaylistAction(p: Playlist): void {
     promptAction.showDialog({
-      title: '删除歌单',
-      message: '《' + p.name + '》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。',
+      title: '歌单 · ' + p.name,
+      message: '可以改个名字，或把这个歌单从列表里删掉。删除不会动曲库里的歌和手机上的文件。',
       buttons: [
         { text: '取消', color: '#8B8B98' },
+        { text: '修改名字', color: '#C4B5FD' },
         { text: '删除', color: '#F2657A' }
       ]
     }).then((r: promptAction.ShowDialogSuccessResponse) => {
       if (r.index === 1) {
+        this.renameText = p.name;
+        this.renameTarget = p;
+      } else if (r.index === 2) {
         this.removePlaylist(p);
       }
     }).catch(() => {});
+  }
+
+  /** 改名：空名和原名直接关掉，服务端会拒重名并回错误信息 */
+  submitRename(): void {
+    const p = this.renameTarget;
+    if (p === null) return;
+    const name = this.renameText.trim();
+    if (name.length === 0 || name === p.name) {
+      this.renameTarget = null;
+      return;
+    }
+    this.api.renamePlaylist(p.id, name).then((saved: string) => {
+      this.renameTarget = null;
+      this.loadPlaylists();
+      if (this.plDetail !== null && this.plDetail.id === p.id) {
+        this.plDetail.name = saved;
+      }
+      promptAction.showToast({ message: '已改名为《' + saved + '》' });
+    }).catch((e: Error) => {
+      promptAction.showToast({ message: '改名失败：' + e.message });
+    });
   }
 
   removePlaylist(p: Playlist): void {
@@ -1728,8 +1759,17 @@ struct Index {
     const t = this.current;
     if (t === null) return '';
     if (online(t)) {
-      // 在线歌：平台 + 在线流 + 当前音质，够回答「这是从哪拉的」
-      return this.platformName(str(t.onlineSource)) + ' · 在线流 · ' + this.qualityTextOf(t);
+      // 在线歌：平台 + 在线流 + 当前音质 + 格式 + 体积
+      const parts: string[] = [
+        this.platformName(str(t.onlineSource)), '在线流', this.qualityTextOf(t)
+      ];
+      const p = this.nowProbe;
+      if (p !== null) {
+        const f = str(p.format).toUpperCase();
+        if (f.length > 0) parts.push(f);
+        if (p.sizeBytes > 0) parts.push(fmtSize(p.sizeBytes));
+      }
+      return parts.join(' · ');
     }
     const parts: string[] = [];
     const fmt = t.format.length > 0 ? t.format.toUpperCase() : '';
@@ -1747,11 +1787,23 @@ struct Index {
 
   /**
    * 读这首歌的技术信息。
-   * 在线歌不需要：平台和音质都在 Track 里，服务端也没法探别人的流。
+   * 本地歌读文件头；在线歌的格式和体积让服务端探一次直链响应头，
+   * 探不到就少显示两段——这行是装饰信息，不能挡住播放。
    */
   loadNowInfo(t: Track): void {
     this.nowInfo = null;
-    if (online(t)) return;
+    this.nowProbe = null;
+    if (online(t)) {
+      const key = trackKey(t) + '|' + str(t.onlineQuality);
+      this.api.onlineMediaInfo(t).then((p: OnlineMediaInfo) => {
+        if (this.current !== null && trackKey(this.current) + '|' + str(this.current.onlineQuality) === key) {
+          this.nowProbe = p;
+        }
+      }).catch(() => {
+        // 老服务端没有 probe 接口：只显示平台和码率，不影响播放
+      });
+      return;
+    }
     const hit = this.infoCache.get(t.id);
     if (hit !== undefined) {
       this.nowInfo = hit;
@@ -2960,7 +3012,7 @@ struct Index {
     })
     .gesture(LongPressGesture({ repeat: false, duration: 450 })
       .onAction(() => {
-        this.confirmDeletePlaylist(p);
+        this.askPlaylistAction(p);
       }))
   }
 
@@ -4538,7 +4590,7 @@ struct Index {
               .gesture(LongPressGesture({ repeat: false, duration: 500 })
                 .onAction(() => {
                   if (!this.showAddTo) {
-                    this.confirmDeletePlaylist(p);
+                    this.askPlaylistAction(p);
                   }
                 }))
             }
@@ -5080,6 +5132,66 @@ struct Index {
     promptAction.showToast({ message: '在线音质已设为「' + QUALITIES[i] + '」' });
   }
 
+  // ---------------------------------------------------------------- 改名
+
+  /** 改名面板：居中的小卡片，和系统弹窗的层级保持一致 */
+  @Builder
+  RenameSheet() {
+    Column({ space: 12 }) {
+      Text('修改歌单名')
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#ECECF1')
+        .width('100%')
+        .textAlign(TextAlign.Start)
+      TextInput({ text: this.renameText, placeholder: '歌单名' })
+        .fontSize(13)
+        .fontColor('#ECECF1')
+        .placeholderColor('#6B6B78')
+        .backgroundColor('#10FFFFFF')
+        .borderRadius(12)
+        .maxLength(40)
+        .onChange((v: string) => {
+          this.renameText = v;
+        })
+      Text('最多 40 个字，重名会提示')
+        .fontSize(10)
+        .fontColor('#8B8B98')
+        .width('100%')
+        .textAlign(TextAlign.Start)
+      Row({ space: 10 }) {
+        Text('取消')
+          .fontSize(13)
+          .fontColor('#8B8B98')
+          .layoutWeight(1)
+          .height(38)
+          .textAlign(TextAlign.Center)
+          .borderRadius(19)
+          .backgroundColor('#10FFFFFF')
+          .onClick(() => {
+            this.renameTarget = null;
+          })
+        Text('保存')
+          .fontSize(13)
+          .fontColor(this.renameText.trim().length > 0 ? '#FFFFFF' : '#6B6B78')
+          .layoutWeight(1)
+          .height(38)
+          .textAlign(TextAlign.Center)
+          .borderRadius(19)
+          .backgroundColor(this.renameText.trim().length > 0 ? '#7C5CE0' : '#22FFFFFF')
+          .onClick(() => {
+            this.submitRename();
+          })
+      }
+      .width('100%')
+      .padding({ top: 2 })
+    }
+    .width('86%')
+    .padding(18)
+    .backgroundColor('#16161E')
+    .borderRadius(20)
+  }
+
   // ---------------------------------------------------------------- 睡眠
 
   @Builder
@@ -5242,6 +5354,21 @@ struct Index {
         }
         if (this.showMenu) {
           this.MenuDrawer()
+        }
+
+        if (this.renameTarget !== null) {
+          Column() {
+            Blank().layoutWeight(1).onClick(() => {
+              this.renameTarget = null;
+            })
+            this.RenameSheet()
+            Blank().layoutWeight(1).onClick(() => {
+              this.renameTarget = null;
+            })
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#99000000')
         }
 
       }

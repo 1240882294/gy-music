@@ -428,6 +428,37 @@ class Api {
         true
     }
 
+    /** 改名。服务端会拒空名和重名，错误信息原样抛给界面。 */
+    suspend fun renamePlaylist(id: Long, name: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("name", name)
+        val o = JSONObject(request("/api/v1/playlists/$id", "PATCH", body))
+        o.optString("name", name)
+    }
+
+    /**
+     * 在线歌的格式与体积：播放页信息行用。
+     *
+     * 探测失败返回 null 就够了——这一行是装饰信息，不能因为它挡住播放。
+     */
+    suspend fun onlineMediaInfo(t: Track): OnlineMediaInfo? = withContext(Dispatchers.IO) {
+        val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
+            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8") +
+            "&quality=" + URLEncoder.encode(t.onlineQuality, "UTF-8") +
+            "&pref=" + URLEncoder.encode(Store.onlineQuality, "UTF-8") +
+            "&duration=${t.durationMs}" +
+            "&title=" + URLEncoder.encode(t.title, "UTF-8") +
+            "&artist=" + URLEncoder.encode(t.artist, "UTF-8")
+        val text = runCatching {
+            request("/api/v1/plugins/sqmusic/probe?$q", readSec = 8)
+        }.getOrNull() ?: return@withContext null
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        OnlineMediaInfo(
+            format = o.optString("format"),
+            sizeBytes = o.optLong("sizeBytes"),
+            bitrateKbps = o.optInt("bitrateKbps"),
+        )
+    }
+
     suspend fun addToPlaylist(playlistId: Long, trackId: Long): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("trackId", trackId)
         request("/api/v1/playlists/$playlistId/items", "POST", body)
