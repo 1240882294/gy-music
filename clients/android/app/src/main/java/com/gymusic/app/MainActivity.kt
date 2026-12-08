@@ -661,6 +661,24 @@ private fun Root(controller: MediaController?) {
                 )
             }
         }
+
+        // 冷启动没连上：界面已由上面的快照撑住，后台每分钟探一次，
+        // 连上就停，用户不用手动点重试。只在这次冷启动里跑，成功后不再循环。
+        if (api.offline || error.isNotBlank()) {
+            scope.launch {
+                var tries = 0
+                while (tries < 30) {
+                    delay(60_000)
+                    tries += 1
+                    val ok = runCatching { api.probe(Store.server) }.getOrNull() != null
+                    if (ok) {
+                        Logs.add("offline", "第 $tries 次重连成功")
+                        retryOnline()
+                        break
+                    }
+                }
+            }
+        }
     }
 
     // 榜单跟着当前选中的榜走；服务端一周只回源一次，这里几乎不产生外部请求
@@ -2185,8 +2203,8 @@ private fun MineRow(
 @Composable
 private fun ConnectScreen(api: Api, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var server by remember { mutableStateOf(Store.server.ifBlank { DEFAULT_SERVER }) }
-    var user by remember { mutableStateOf(Store.user.ifBlank { "admin" }) }
+    // 地址内置且不展示；账号不预填，避免所有人都从 admin 开始猜
+    var user by remember { mutableStateOf(Store.user) }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
@@ -2200,15 +2218,6 @@ private fun ConnectScreen(api: Api, onDone: () -> Unit) {
         DimText("连接你的自托管音乐库", 13)
         Spacer(Modifier.height(28.dp))
 
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text("服务器地址") },
-            placeholder = { Text(DEFAULT_SERVER) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = user,
             onValueChange = { user = it },
@@ -2238,10 +2247,9 @@ private fun ConnectScreen(api: Api, onDone: () -> Unit) {
                     busy = true
                     msg = "探测服务器…"
                     try {
-                        // 允许用户填多个地址（每行一个），并发探测取最快
-                        val list = server.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                        Store.candidates = list.joinToString("\n")
-                        val hit = api.pickServer(list) ?: throw IllegalStateException("连不上，检查地址与端口")
+                        // 地址内置且不暴露给用户，直接用保存的/默认的那条
+                        val list = listOf(Store.server.ifBlank { DEFAULT_SERVER })
+                        val hit = api.pickServer(list) ?: throw IllegalStateException("连不上服务器，请检查网络")
                         Store.server = hit.first
                         msg = "已连接 · ${hit.second}ms，登录中…"
                         api.login(user, pass)
@@ -2699,16 +2707,20 @@ private fun NowPlayingScreen(
             )
             Spacer(Modifier.width(8.dp))
             Pill("加入歌单", on = false, onClick = onAdd)
-            Spacer(Modifier.width(8.dp))
-            Pill(
-                when {
-                    downloading -> "下载中…"
-                    downloaded -> "已下载"
-                    else -> "下载"
-                },
-                on = downloaded || downloading,
-                onClick = onDownload,
-            )
+            // 下载只给管理员：普通用户不能在服务器曲库里留副本，
+            // 手机上的缓存走「设置 → 缓存」，不在这里给入口。
+            if (Store.role == "admin") {
+                Spacer(Modifier.width(8.dp))
+                Pill(
+                    when {
+                        downloading -> "下载中…"
+                        downloaded -> "已下载"
+                        else -> "下载"
+                    },
+                    on = downloaded || downloading,
+                    onClick = onDownload,
+                )
+            }
         }
     }
 

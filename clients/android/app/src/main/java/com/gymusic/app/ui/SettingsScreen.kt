@@ -99,6 +99,7 @@ fun SettingsScreen(
     var checking by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf<UpdateInfo?>(null) }
     var history by remember { mutableStateOf<List<ChangelogEntry>>(emptyList()) }
+    var showAllHistory by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
@@ -400,9 +401,10 @@ fun SettingsScreen(
             }
 
             // ---------------- 更新内容 ----------------
+            // 默认只摊开最新一版；往回翻是低频动作，不该一进设置就铺一长溜。
             if (history.isNotEmpty()) {
                 item { SectionTitle("更新内容", "${history.size} 个版本") }
-                items(history, key = { it.version }) { h ->
+                items(if (showAllHistory) history else history.take(1), key = { it.version }) { h ->
                     val open = openVersion == h.version
                     Column(
                         Modifier
@@ -436,6 +438,20 @@ fun SettingsScreen(
                         }
                     }
                 }
+                if (history.size > 1) {
+                    item {
+                        TextButton(
+                            onClick = { showAllHistory = !showAllHistory },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (showAllHistory) "收起更新记录" else "查看全部 ${history.size} 个版本",
+                                color = GYDim,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
             }
 
             // ---------------- 连接与账号 ----------------
@@ -447,7 +463,6 @@ fun SettingsScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(GYCard),
                 ) {
-                    SettingRow("服务器", Store.server.ifBlank { "未连接" })
                     SettingRow("账号", Store.displayName.ifBlank { Store.user.ifBlank { "未登录" } })
                     SettingRow("角色", if (Store.role == "admin") "管理员" else "普通用户")
                 }
@@ -573,7 +588,6 @@ fun SettingsScreen(
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
                     SettingRow("已缓存音频", AudioStore.fmtSize(audioCacheBytes))
-                    SettingRow("已下载到本地", "$dlCount 首 · ${AudioStore.fmtSize(dlBytes)}")
                     // 离线数据是另一套账：它是断网时首页还能用的全部依据，
                     // 所以界面上单独列出来，并写明"清音频不会动它"。
                     SettingRow(
@@ -653,109 +667,6 @@ fun SettingsScreen(
                         lineHeight = 15.sp,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                     )
-                }
-            }
-
-            // ---------------- 我的下载 ----------------
-            item {
-                SectionTitle(
-                    "我的下载与缓存",
-                    if (localSongs.isEmpty()) "暂无" else "${localSongs.size} 首 · ${fmtSize(localSongs.sumOf { it.size })}",
-                )
-            }
-            item {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(GYCard),
-                ) {
-                    if (localSongs.isEmpty()) {
-                        Text(
-                            "还没有下载过歌曲。播放页点「下载」会存到本地，在线歌听一遍也会自动缓存一份。",
-                            color = Color.White.copy(alpha = 0.34f),
-                            fontSize = 11.5.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        )
-                    } else {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "点歌名直接播放，右侧可单首删除",
-                                color = Color.White.copy(alpha = 0.30f),
-                                fontSize = 10.5.sp,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "全部删除",
-                                color = Color(0xFFF2657A),
-                                fontSize = 11.5.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable {
-                                        scope.launch {
-                                            // 列表已经把两处合并了，清理也要一起清，
-                                            // 否则点完「全部删除」还剩一半，像没生效
-                                            withContext(Dispatchers.IO) {
-                                                AudioStore.clearDownloads()
-                                                AudioStore.clearCache()
-                                            }
-                                            storeTick += 1
-                                        }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                            )
-                        }
-                        localSongs.take(200).forEach { song ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPlay(song.track); onBack() }
-                                    .padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        song.track.title.ifBlank { "未知歌曲" },
-                                        color = if (song.track.title.isBlank()) Color.White.copy(alpha = 0.55f) else GYText,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        listOfNotNull(
-                                            song.track.artist.ifBlank {
-                                                if (song.track.title.isNotBlank()) "未知歌手" else null
-                                            },
-                                            fmtSize(song.size),
-                                            if (song.cached) "缓存" else "已下载",
-                                        ).joinToString(" · "),
-                                        color = Color.White.copy(alpha = 0.32f),
-                                        fontSize = 10.5.sp,
-                                    )
-                                }
-                                Text(
-                                    "✕",
-                                    color = Color.White.copy(alpha = 0.35f),
-                                    fontSize = 13.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .clickable {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) { AudioStore.deleteFile(song.file) }
-                                                storeTick += 1
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                    }
                 }
             }
 

@@ -15,9 +15,19 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.17';
+const APP_VERSION: string = '0.10.18';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.18',
+    date: '2026-12-08',
+    title: '隐私与体验调整',
+    notes: [
+      '服务器地址不再显示在登录页与设置里',
+      '普通用户不再出现下载入口，缓存只看容量、一键清除',
+      '更新记录默认折叠，只露最新一版'
+    ]
+  },
   {
     version: '0.10.17',
     date: '2026-12-08',
@@ -212,7 +222,9 @@ struct Index {
   @State msg: string = '';
 
   @State serverInput: string = DEFAULT_SERVER;
-  @State userInput: string = 'admin';
+  /** 更新日志默认只露最新一版，展开才铺全部 */
+  @State logOpen: boolean = false;
+  @State userInput: string = '';
   @State passInput: string = '';
 
   // ---------------- 页面 ----------------
@@ -424,6 +436,8 @@ struct Index {
           if (this.api.token.length > 0 && this.api.base.length > 0) {
             this.connected = true;
             this.loadAll();
+            // 冷启动没连上就每分钟探一次，连上就停；只这一次，不做常驻轮询
+            this.startReconnect();
           }
         });
       });
@@ -433,8 +447,40 @@ struct Index {
 
   aboutToDisappear(): void {
     if (this.searchTimer >= 0) clearTimeout(this.searchTimer);
+    if (this.retryTimer >= 0) {
+      clearInterval(this.retryTimer);
+      this.retryTimer = -1;
+    }
     if (this.sleepTimer >= 0) clearInterval(this.sleepTimer);
     this.player.stop();
+  }
+
+  /**
+   * 冷启动断网时的自动重连：本地缓存先顶上，每分钟探一次，
+   * 连上就重新拉一遍数据并停表。不是常驻轮询，连上后不再重复。
+   */
+  private retryTimer: number = -1;
+
+  startReconnect(): void {
+    if (this.retryTimer >= 0) {
+      return;
+    }
+    this.retryTimer = setInterval(async () => {
+      if (this.retryTimer < 0) {
+        return;
+      }
+      if (!this.offline) {
+        clearInterval(this.retryTimer);
+        this.retryTimer = -1;
+        return;
+      }
+      const ms = await this.api.probe(this.api.base);
+      if (ms >= 0) {
+        clearInterval(this.retryTimer);
+        this.retryTimer = -1;
+        await this.loadAll();
+      }
+    }, 60000);
   }
 
   /** 系统返回键也走同一套逐层返回，不再一按就退出 */
@@ -663,15 +709,13 @@ struct Index {
   @State onlineFavSongs: OnlineSong[] = [];
 
   async connect(): Promise<void> {
-    const raw = this.serverInput.trim().length > 0 ? this.serverInput.trim() : DEFAULT_SERVER;
+    const raw = DEFAULT_SERVER;
     this.busy = true;
     this.msg = '探测中…';
     try {
       const list: string[] = raw.split(',');
       const best = await this.api.pick(list);
       await this.api.saveServer(best);
-      // 探测可能把地址规范化（去掉末尾斜杠），输入框同步，避免显示与实连不一致
-      this.serverInput = best;
       this.msg = '登录中…';
       await this.api.login(this.userInput, this.passInput);
       this.connected = true;
@@ -2518,7 +2562,7 @@ struct Index {
                   .fontSize(16)
                   .fontColor('#ECECF1')
                   .fontWeight(FontWeight.Medium)
-                Text(this.api.base.replace('https://', '').replace('http://', ''))
+                Text(this.api.user.length > 0 ? '个人收藏与歌单' : '未登录')
                   .fontSize(10.5)
                   .fontColor('#8B8B98')
                   .maxLines(1)
@@ -2559,7 +2603,7 @@ struct Index {
                 this.page = 'library';
                 this.tab = 2;
               })
-              this.MineRow('⇩', '下载与缓存', this.audioCount + ' 首 · ' + fmtSize(this.audioBytes), () => {
+              this.MineRow('⇩', '缓存', fmtSize(this.audioBytes), () => {
                 this.showSettings = true;
               })
               this.MineRow('⚙', '设置', '服务器 / 音质 / 更新', () => {
@@ -4330,7 +4374,6 @@ struct Index {
 
           // 连接
           this.SettingsCard('连接', [
-            '服务器：' + this.api.base,
             '账号：' + (this.api.user.length > 0 ? this.api.user : '—'),
             '状态：' + (this.offline ? '离线（用缓存）' : '在线')
           ])
@@ -4386,7 +4429,7 @@ struct Index {
             Row() {
               Column({ space: 3 }) {
                 Text('音频缓存').fontSize(13).fontColor('#ECECF1')
-                Text(this.audioCount + ' 首 · ' + fmtSize(this.audioBytes) + '（断网可播）')
+                Text(fmtSize(this.audioBytes) + '（断网可播）')
                   .fontSize(10)
                   .fontColor('#8B8B98')
               }
@@ -4421,8 +4464,20 @@ struct Index {
 
           // 更新内容
           Column({ space: 10 }) {
-            Text('更新内容').fontSize(12).fontColor('#8B8B98').width('100%')
-            ForEach(this.clHistory, (c: ChangelogEntry) => {
+            Row() {
+              Text('更新内容').fontSize(12).fontColor('#8B8B98')
+              Blank()
+              if (this.clHistory.length > 1) {
+                Text(this.logOpen ? '收起' : '全部 ' + this.clHistory.length + ' 个版本')
+                  .fontSize(11)
+                  .fontColor('#8B8B98')
+                  .onClick(() => {
+                    this.logOpen = !this.logOpen;
+                  })
+              }
+            }
+            .width('100%')
+            ForEach(this.logOpen ? this.clHistory : this.clHistory.slice(0, 1), (c: ChangelogEntry) => {
               Column({ space: 4 }) {
                 Row({ space: 8 }) {
                   Text('v' + c.version).fontSize(12).fontColor('#A78BFA')
@@ -4584,16 +4639,6 @@ struct Index {
       Text('连上你自己的音乐库').fontSize(11.5).fontColor('#8B8B98')
 
       Column({ space: 10 }) {
-        TextInput({ text: this.serverInput, placeholder: DEFAULT_SERVER })
-          .placeholderColor('#5C5C68')
-          .fontColor('#ECECF1')
-          .fontSize(13)
-          .backgroundColor('#0DFFFFFF')
-          .borderRadius(14)
-          .padding(14)
-          .onChange((v: string) => {
-            this.serverInput = v;
-          })
         TextInput({ text: this.userInput, placeholder: '用户名' })
           .placeholderColor('#5C5C68')
           .fontColor('#ECECF1')

@@ -2433,21 +2433,18 @@ function parseDur(label) {
 const GYConnect = {
   open() {
     document.getElementById('conn-modal').classList.remove('hidden');
-    // 内置地址直接预填，用户只需输账号密码
-    const saved = GY.store.get('gy.lastBase', '') || GY.getBase() || GY.DEFAULT_SERVER;
-    document.getElementById('c-base').value = saved;
     document.getElementById('c-user').value = GY.store.get(GY.KEY.user, 'admin');
   },
   close() {
     document.getElementById('conn-modal').classList.add('hidden');
   },
   async submit() {
-    const base = document.getElementById('c-base').value.trim().replace(/\/$/, '');
+    // 地址内置且不展示，连接弹窗只问账号密码
+    const base = GY.getBase() || GY.DEFAULT_SERVER;
     const user = document.getElementById('c-user').value.trim();
     const pass = document.getElementById('c-pass').value;
     const msg = document.getElementById('c-msg');
     msg.textContent = '连接中…';
-    if (!/^https?:\/\//.test(base)) { msg.textContent = '地址要以 http:// 或 https:// 开头'; return; }
 
     GY.setCandidates([base]);
     const hit = await GY.pickServer([base], 3000);
@@ -2475,6 +2472,22 @@ function updateConnLabel(text) {
 }
 
 /* ---------------- 启动 ---------------- */
+
+/** 冷启动没连上：本地快照先顶上，每分钟静默探一次，连上就停。 */
+let reconnectTimer = null;
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setInterval(async () => {
+    const base = GY.getBase() || GY.DEFAULT_SERVER;
+    const hit = await GY.probe(base, 3000);
+    if (hit) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+      setOffline(false);
+      await bootstrap();
+    }
+  }, 60000);
+}
 
 async function bootstrap() {
   const base = GY.getBase();
@@ -2535,6 +2548,7 @@ async function bootstrap() {
     Guess.load(false);
     HotRank.load(false);
     Snap.paintStats();
+    scheduleReconnect();
     console.warn(e);
   }
 }
@@ -2828,7 +2842,7 @@ const GYLogs = {
 
 /* ---------------- 版本与更新 ---------------- */
 
-const GY_VERSION = '0.10.17';
+const GY_VERSION = '0.10.18';
 
 /**
  * 版本与更新。
@@ -2839,6 +2853,7 @@ const GY_VERSION = '0.10.17';
 const GYUpdate = {
   info: null,
   history: [],
+  showAll: false,
   downloading: false,
 
   platform() {
@@ -2896,7 +2911,9 @@ const GYUpdate = {
         box.innerHTML = '<p class="dim small" style="padding:8px 2px">暂无更新记录</p>';
         return;
       }
-      box.innerHTML = this.history.map((h, i) => `
+      // 默认只摊开最新一版，其余折叠在「查看全部」后面
+      const list = this.showAll ? this.history : this.history.slice(0, 1);
+      box.innerHTML = list.map((h, i) => `
         <div class="cg-item" data-cg="${i}">
           <div class="cg-head">
             <span class="cg-ver">v${esc(h.version)}</span>
@@ -2906,7 +2923,17 @@ const GYUpdate = {
           <ul class="cg-notes ${i === 0 ? '' : 'hidden'}">
             ${(h.notes || []).map((x) => `<li>${esc(x)}</li>`).join('')}
           </ul>
-        </div>`).join('');
+        </div>`).join('') + (this.history.length > 1
+          ? `<button class="ghost-btn" id="cg-more" style="width:100%;margin-top:8px">${
+              this.showAll ? '收起更新记录' : `查看全部 ${this.history.length} 个版本`}</button>`
+          : '');
+      const more = document.getElementById('cg-more');
+      if (more) {
+        more.onclick = () => {
+          this.showAll = !this.showAll;
+          this.loadChangelog();
+        };
+      }
     } catch (e) {
       box.innerHTML = '<p class="dim small" style="padding:8px 2px">更新记录加载失败</p>';
     }
