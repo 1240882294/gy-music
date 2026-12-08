@@ -55,6 +55,7 @@ import com.gymusic.app.data.DiskReport
 import com.gymusic.app.data.DownloadTask
 import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.PluginInfo
+import com.gymusic.app.data.Store
 import com.gymusic.app.data.RankData
 import com.gymusic.app.data.Track
 import kotlinx.coroutines.delay
@@ -607,6 +608,8 @@ fun PluginsPage(
                         song = song,
                         downloading = k in busy,
                         downloaded = k in done,
+                        // 普通用户只能在线听，不能把音源落盘到服务器曲库
+                        canDownload = Store.role == "admin",
                         onPlay = { onPlayOnline(song.toTrack()) },
                         onDownload = {
                             if (k in busy || k in done) return@OnlineRow
@@ -723,6 +726,7 @@ private fun OnlineRow(
     song: OnlineSong,
     downloading: Boolean,
     downloaded: Boolean,
+    canDownload: Boolean,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
 ) {
@@ -789,6 +793,7 @@ private fun OnlineRow(
                 modifier = Modifier.size(18.dp),
             )
         }
+        if (canDownload) {
         Spacer(Modifier.width(6.dp))
 
         // 下载
@@ -822,6 +827,7 @@ private fun OnlineRow(
                     modifier = Modifier.size(17.dp),
                 )
             }
+        }
         }
     }
 }

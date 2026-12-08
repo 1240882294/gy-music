@@ -2433,7 +2433,7 @@ function parseDur(label) {
 const GYConnect = {
   open() {
     document.getElementById('conn-modal').classList.remove('hidden');
-    document.getElementById('c-user').value = GY.store.get(GY.KEY.user, 'admin');
+    document.getElementById('c-user').value = GY.store.get(GY.KEY.user, '');
   },
   close() {
     document.getElementById('conn-modal').classList.add('hidden');
