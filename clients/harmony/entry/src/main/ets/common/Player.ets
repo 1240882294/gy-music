@@ -8,12 +8,13 @@ const TAG = 'GYPlayer';
 /**
  * 播放内核。
  *
- * AVPlayer 负责解码，AVSession 负责「系统层面认得你在放音乐」——
- * 有了它才有锁屏卡片、耳机线控、播放控制中心；
- * 没有它，应用一进后台就会被挂起，声音直接断。
+ * AVPlayer 是严格的状态机：idle → initialized → prepared → playing。
+ * 换歌时只能「reset 回 idle → 设 url → 等 initialized 自动 prepare →
+ * 等 prepared 再 play」，任何一步早调都会抛
+ * “The current state is idle. Play operation only supports prepared/paused/completed”，
+ * 结果就是 UI 换了歌名、声音还在放上一首。
  *
- * 进度条用 500ms 轮询读 currentTime：比 timeUpdate 回调更可控，
- * 暂停、拖动、切歌时都不会残留一个跑飞的位置。
+ * 所以这里把所有异步动作都挂到 stateChange 上，外部只表达意图（wantPlay / wantSeek）。
  */
 export class Player {
   private player: media.AVPlayer | null = null;
@@ -22,9 +23,19 @@ export class Player {
   private tick: number = -1;
   private speedValue: number = 1;
 
+  /** 已请求播放：等 prepared 后自动起播 */
+  private wantPlay: boolean = false;
+  /** 起播后要跳到的位置（断点续播、恢复进度） */
+  private wantSeek: number = 0;
+  private metaTitle: string = '';
+  private metaArtist: string = '';
+  private metaId: string = '';
+
   onPlayingChange: (playing: boolean) => void = (playing: boolean) => {};
   onFinish: () => void = () => {};
   onProgress: (posMs: number, durMs: number) => void = (posMs: number, durMs: number) => {};
+  /** 起播失败（文件损坏、音源 502 等），给页面一个提示的机会 */
+  onError: (message: string) => void = (message: string) => {};
 
   async init(ctx: common.UIAbilityContext): Promise<void> {
     try {
@@ -33,34 +44,26 @@ export class Player {
       await this.session.activate();
 
       this.player.on('stateChange', (state: media.AVPlayerState) => {
-        if (state === 'initialized') {
-          this.player?.prepare();
-        } else if (state === 'prepared') {
-          // 换曲后把倍速补回去，否则第二首开始又变回 1.0
-          if (this.speedValue !== 1) {
-            this.player?.setSpeed(this.speedValue);
-          }
-        } else if (state === 'playing') {
-          this.onPlayingChange(true);
-        } else if (state === 'paused') {
-          this.onPlayingChange(false);
-        } else if (state === 'completed') {
-          this.onPlayingChange(false);
-          this.onFinish();
-        }
+        this.handleState(state);
       });
 
       this.player.on('error', (err: Error) => {
         hilog.error(0x0000, TAG, 'player error: %{public}s', err.message);
+        this.wantPlay = false;
         this.onPlayingChange(false);
+        this.onError(err.message);
       });
 
       // 锁屏 / 耳机按键
       this.session.on('play', () => {
-        this.player?.play();
+        const p = this.player;
+        if (p !== null && (p.state === 'paused' || p.state === 'prepared' || p.state === 'completed')) {
+          p.play();
+        }
       });
       this.session.on('pause', () => {
-        this.player?.pause();
+        const p = this.player;
+        if (p !== null && p.state === 'playing') p.pause();
       });
 
       this.ready = true;
@@ -69,6 +72,65 @@ export class Player {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
       this.ready = false;
     }
+  }
+
+  private handleState(state: media.AVPlayerState): void {
+    const p = this.player;
+    if (p === null) return;
+
+    if (state === 'initialized') {
+      // 设完 url 才进这里，此时 prepare 才合法
+      p.prepare().then(() => {
+        // prepared 由 stateChange 统一处理，这里只兜住异常
+      }).catch((e: Error) => {
+        hilog.error(0x0000, TAG, 'prepare failed: %{public}s', e.message);
+        this.wantPlay = false;
+        this.onError(e.message);
+      });
+    } else if (state === 'prepared') {
+      if (this.speedValue !== 1) {
+        try {
+          p.setSpeed(this.speedValue);
+        } catch (e) {
+          hilog.warn(0x0000, TAG, 'setSpeed failed');
+        }
+      }
+      this.pushMetadata();
+      if (this.wantPlay) {
+        this.wantPlay = false;
+        p.play().then(() => {}).catch((e: Error) => {
+          hilog.error(0x0000, TAG, 'play failed: %{public}s', e.message);
+          this.onError(e.message);
+        });
+        if (this.wantSeek > 0) {
+          const at = this.wantSeek;
+          this.wantSeek = 0;
+          try {
+            p.seek(at);
+          } catch (e) {
+            hilog.warn(0x0000, TAG, 'seek after prepare failed');
+          }
+        }
+      }
+    } else if (state === 'playing') {
+      this.onPlayingChange(true);
+    } else if (state === 'paused') {
+      this.onPlayingChange(false);
+    } else if (state === 'completed') {
+      this.onPlayingChange(false);
+      this.onFinish();
+    }
+  }
+
+  private pushMetadata(): void {
+    if (this.session === null) return;
+    const meta: avSession.AVMetadata = {
+      assetId: this.metaId,
+      title: this.metaTitle,
+      artist: this.metaArtist,
+      album: 'GY Music'
+    };
+    this.session.setAVMetadata(meta).then(() => {}).catch(() => {});
   }
 
   private startTick(): void {
@@ -101,70 +163,114 @@ export class Player {
     return this.player === null ? 0 : this.player.duration;
   }
 
-  async play(url: string, title: string, artist: string, id: string): Promise<void> {
-    if (this.player === null) return;
-    // 同一首重复点：直接续播，不要重新 prepare（会从 0 开始，体验很差）
-    if (this.player.url === url && this.player.state === 'paused') {
-      await this.player.play();
+  get currentUrl(): string {
+    if (this.player === null) return '';
+    const u = this.player.url;
+    return u === undefined ? '' : u;
+  }
+
+  /**
+   * 切歌 / 起播。方法本身不等真正出声——出声由 prepared 回调触发，
+   * 这样既不会在 idle 状态调 play 报错，也不会因为网络慢卡住 UI。
+   */
+  async play(url: string, title: string, artist: string, id: string, startMs: number = 0): Promise<void> {
+    const p = this.player;
+    if (p === null) return;
+    if (url.length === 0) {
+      this.onError('播放地址为空');
       return;
     }
-    if (this.player.url === url && this.player.state === 'playing') {
-      return;
-    }
-    this.player.url = url;
-    try {
-      await this.player.prepare();
-    } catch (e) {
-      // stateChange 里的 prepare 可能已经先跑过，重复调用会报错，忽略即可
-    }
-    await this.player.play();
-    if (this.speedValue !== 1) {
-      try {
-        this.player.setSpeed(this.speedValue);
-      } catch (e) {
-        hilog.warn(0x0000, TAG, 'setSpeed failed: %{public}s', (e as Error).message);
+
+    this.metaTitle = title;
+    this.metaArtist = artist;
+    this.metaId = id;
+
+    const same = p.url === url;
+    if (same) {
+      if (p.state === 'playing') return;
+      if (p.state === 'paused') {
+        await p.play();
+        return;
+      }
+      if (p.state === 'prepared') {
+        if (startMs > 0) await p.seek(startMs);
+        await p.play();
+        return;
+      }
+      if (p.state === 'completed') {
+        await p.seek(0);
+        await p.play();
+        return;
+      }
+      if (p.state === 'initialized') {
+        // 正在准备同一首：只补一个意图，别重置
+        this.wantPlay = true;
+        if (startMs > 0) this.wantSeek = startMs;
+        return;
       }
     }
 
-    if (this.session !== null) {
-      const meta: avSession.AVMetadata = {
-        assetId: id,
-        title: title,
-        artist: artist,
-        album: 'GY Music'
-      };
-      await this.session.setAVMetadata(meta);
+    this.wantPlay = true;
+    this.wantSeek = startMs;
+    if (p.state !== 'idle') {
+      try {
+        await p.reset();
+      } catch (e) {
+        hilog.warn(0x0000, TAG, 'reset failed: %{public}s', (e as Error).message);
+      }
+    }
+    // idle 下设 url 是唯一合法入口，随后 stateChange 会走 initialized
+    try {
+      p.url = url;
+    } catch (e) {
+      this.onError('切换音源失败：' + (e as Error).message);
     }
   }
 
   async toggle(): Promise<void> {
-    if (this.player === null) return;
-    if (this.player.state === 'playing') {
-      await this.player.pause();
-    } else if (this.player.state === 'paused') {
-      await this.player.play();
+    const p = this.player;
+    if (p === null) return;
+    if (p.state === 'playing') {
+      await p.pause();
+    } else if (p.state === 'paused' || p.state === 'prepared' || p.state === 'completed') {
+      if (p.state === 'completed') await p.seek(0);
+      await p.play();
     }
+    // idle / initialized / preparing：还没准备好，交给 wantPlay，静默忽略
   }
 
   async pause(): Promise<void> {
-    if (this.player !== null && this.player.state === 'playing') {
-      await this.player.pause();
+    const p = this.player;
+    if (p !== null && p.state === 'playing') {
+      await p.pause();
     }
   }
 
   seek(ms: number): void {
-    if (this.player === null) return;
-    const target = Math.max(0, Math.min(ms, this.player.duration));
-    this.player.seek(target);
+    const p = this.player;
+    if (p === null) return;
+    if (p.state !== 'prepared' && p.state !== 'playing' && p.state !== 'paused' && p.state !== 'completed') {
+      this.wantSeek = ms;
+      return;
+    }
+    const target = Math.max(0, Math.min(ms, p.duration));
+    try {
+      p.seek(target);
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'seek failed');
+    }
   }
 
   setSpeed(speed: number): void {
     this.speedValue = speed;
-    if (this.player === null) return;
-    try {
-      this.player.setSpeed(speed);
-    } catch (e) {
-      hilog.warn(0x0000, TAG, 'setSpeed failed: %{public}s', (e as Error).message);
+    const p = this.player;
+    if (p === null) return;
+    if (p.state === 'prepared' || p.state === 'playing' || p.state === 'paused') {
+      try {
+        p.setSpeed(speed);
+      } catch (e) {
+        hilog.warn(0x0000, TAG, 'setSpeed failed');
+      }
     }
   }
 

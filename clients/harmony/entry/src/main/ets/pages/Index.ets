@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
+import { promptAction, window } from '@kit.ArkUI';
 import {
   Api, OnlineSearchResult
 } from '../common/Api';
@@ -14,9 +14,22 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.7';
+const APP_VERSION: string = '0.10.8';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.8',
+    date: '2026-12-08',
+    title: '修复播放错位、Dock 布局与歌词缺失',
+    notes: [
+      '播放内核改为严格按 AVPlayer 状态机起播：换歌先 reset 再 prepare，不再出现「点这首放那首」',
+      '在线歌的播放失败会明确提示原因，不再静默停留在上一首',
+      '歌词支持在线词库兜底：本地没有 lrc 或内嵌词时自动取在线词，纯文本词不做错误高亮',
+      'Dock 固定在底部并让开手势条：首页/曲库/我的不再把 Dock 挤出屏幕',
+      '播放页底部同步避让手势条，歌词区完整可见',
+      'Dock 的「我的」图标不再被渲染成彩色表情'
+    ]
+  },
   {
     version: '0.10.7',
     date: '2026-12-08',
@@ -115,6 +128,10 @@ struct Index {
   @State dragging: boolean = false;
   @State dragMs: number = 0;
   @State lyrics: LyricLine[] = [];
+  /** 底部手势条高度：Dock 得自己让开，否则圆形播放钮会被压掉一半 */
+  @State bottomInset: number = 0;
+  @State lyricHint: string = '';
+  private lyricKey: string = '';
   @State activeLyric: number = -1;
   @State lyricOffset: number = 0;
   @State shuffle: boolean = false;
@@ -179,6 +196,15 @@ struct Index {
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.ctx = ctx;
+    window.getLastWindow(ctx).then((w: window.Window) => {
+      try {
+        const area = w.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+        const h = px2vp(area.bottomRect.height);
+        this.bottomInset = h > 0 ? h : 0;
+      } catch (e) {
+        this.bottomInset = 0;
+      }
+    }).catch(() => {});
     this.cache.init(ctx).then(() => {
       this.refreshCacheStats();
       this.api.init(ctx, this.cache).then(() => {
@@ -194,6 +220,10 @@ struct Index {
         };
         this.player.onFinish = () => {
           this.onEnded();
+        };
+        this.player.onError = (m: string) => {
+          // 音源 502、缓存文件损坏都走这里，别让用户以为「点了没反应」
+          promptAction.showToast({ message: '播放失败：' + m });
         };
         this.player.onProgress = (pos: number, dur: number) => {
           if (!this.dragging) {
@@ -390,7 +420,7 @@ struct Index {
       this.posMs = s.posMs;
       this.durMs = s.queue[idx].durationMs;
       this.resumePos = s.posMs;
-      this.loadLyrics(s.queue[idx].id);
+      this.loadLyrics(s.queue[idx]);
     } else {
       this.current = s.queue[0];
     }
@@ -422,22 +452,13 @@ struct Index {
     this.durMs = t.durationMs;
     this.activeLyric = -1;
     this.lyrics = [];
-    this.loadLyrics(t.id);
+    this.loadLyrics(t);
     this.persistQueue();
-    try {
-      await this.player.play(this.urlOf(t), t.title, t.artist, trackKey(t));
-      if (startMs > 1000) this.player.seek(startMs);
-      this.afterPlay(t);
-    } catch (e) {
-      // 本地文件坏了：删掉它，回落在线的同一首
-      const p = this.cache.audioPath(t);
-      if (p.length > 0) {
-        this.player.play(this.api.streamUrl(t), t.title, t.artist, trackKey(t));
-        this.afterPlay(t);
-      } else {
-        promptAction.showToast({ message: (e as Error).message });
-      }
-    }
+
+    const local = this.cache.audioPath(t);
+    const url = local.length > 0 ? 'file://' + local : this.api.streamUrl(t);
+    await this.player.play(url, t.title, t.artist, trackKey(t), startMs);
+    this.afterPlay(t);
   }
 
   afterPlay(t: Track): void {
@@ -482,12 +503,35 @@ struct Index {
     this.showNow = true;
   }
 
-  async loadLyrics(id: number): Promise<void> {
-    try {
-      const lines = await this.api.lyrics(id);
-      this.lyrics = lines.slice();
-    } catch (e) {
-      this.lyrics = [];
+  /**
+   * 取词顺序：本地曲库的 lrc / 内嵌词 → 在线词库。
+   * 只查本地 id 的话，在线歌（负 id）永远查不到词，
+   * 本地歌没配 lrc 时也是空的。
+   */
+  async loadLyrics(t: Track): Promise<void> {
+    const key = trackKey(t);
+    this.lyricKey = key;
+    this.lyricHint = '';
+    let lines: LyricLine[] = [];
+    if (!online(t)) {
+      try {
+        lines = await this.api.lyrics(t.id);
+      } catch (e) {
+        lines = [];
+      }
+    }
+    if (lines.length === 0) {
+      try {
+        lines = await this.api.onlineLyrics(t);
+      } catch (e) {
+        lines = [];
+      }
+    }
+    // 期间又切歌了，别把上一首的词贴到这一首上
+    if (this.lyricKey !== key) return;
+    this.lyrics = lines.slice();
+    if (lines.length === 0) {
+      this.lyricHint = '这首暂时没有找到歌词';
     }
   }
 
@@ -551,9 +595,8 @@ struct Index {
       return;
     }
     if (this.repeatMode === 1 && this.current !== null) {
-      this.player.seek(0);
       this.player.play(this.urlOf(this.current), this.current.title,
-        this.current.artist, trackKey(this.current));
+        this.current.artist, trackKey(this.current), 0);
       return;
     }
     this.next(true);
@@ -894,6 +937,11 @@ struct Index {
 
   syncLyric(pos: number): void {
     if (this.lyrics.length === 0) return;
+    // timeMs 为 -1 是纯文本歌词（在线词库常见），没有时间轴就别高亮
+    if (this.lyrics[0].timeMs < 0) {
+      this.activeLyric = -1;
+      return;
+    }
     const p = pos + this.lyricOffset;
     let idx = -1;
     for (let i = 0; i < this.lyrics.length; i++) {
@@ -1569,7 +1617,7 @@ struct Index {
       .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
-    .height('100%')
+    .layoutWeight(1)
   }
 
   // ---------------------------------------------------------------- 曲库
@@ -1617,7 +1665,7 @@ struct Index {
       .scrollBar(BarState.Off)
     }
     .width('100%')
-    .height('100%')
+    .layoutWeight(1)
   }
 
   @Builder
@@ -1784,7 +1832,7 @@ struct Index {
       .scrollBar(BarState.Off)
     }
     .width('100%')
-    .height('100%')
+    .layoutWeight(1)
   }
 
   @Builder
@@ -1840,17 +1888,17 @@ struct Index {
       Row() {
         this.DockItem('首页', 'home', '⌂')
         this.DockItem('曲库', 'library', '♫')
-        this.DockItem('我的', 'mine', '☺')
+        this.DockItem('我的', 'mine', '◍')
       }
       .layoutWeight(1)
       .height(56)
       .borderRadius(28)
-      .backgroundColor('#12FFFFFF')
+      .backgroundColor('#1AFFFFFF')
       .margin({ left: 10 })
     }
     .width('100%')
-    .height(76)
-    .padding({ left: 16, right: 16, bottom: 8 })
+    .height(76 + this.bottomInset)
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 + this.bottomInset })
   }
 
   @Builder
@@ -2508,10 +2556,22 @@ struct Index {
             Scroll(this.lyricScroller) {
               Column({ space: 12 }) {
                 if (this.lyrics.length === 0) {
-                  Text('这首歌暂时没有歌词')
-                    .fontSize(12)
-                    .fontColor('#4C4C58')
-                    .padding(20)
+                  Column({ space: 10 }) {
+                    Text(this.lyricHint.length > 0 ? this.lyricHint : '正在找歌词…')
+                      .fontSize(12)
+                      .fontColor('#4C4C58')
+                      .textAlign(TextAlign.Center)
+                    Text('重新取词')
+                      .fontSize(12)
+                      .fontColor('#A78BFA')
+                      .padding({ left: 14, right: 14, top: 5, bottom: 5 })
+                      .borderRadius(14)
+                      .backgroundColor('#12FFFFFF')
+                      .onClick(() => {
+                        if (this.current !== null) this.loadLyrics(this.current);
+                      })
+                  }
+                  .padding({ top: 24, bottom: 24 })
                 }
                 ForEach(this.lyrics, (l: LyricLine, i: number) => {
                   Text(l.text.length > 0 ? l.text : '♪')
@@ -2580,6 +2640,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .padding({ bottom: this.bottomInset })
     .backgroundColor('#07070A')
   }
 

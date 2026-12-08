@@ -26,12 +26,12 @@
 
 ## 直接取未签名 HAP
 
-`安装包/` 与 Releases 里放了编译好的 `gy-music-0.10.7-harmony-unsigned.hap`，不需要装 DevEco：
+`安装包/` 与 Releases 里放了编译好的 `gy-music-0.10.8-harmony-unsigned.hap`，不需要装 DevEco：
 
 | 项 | 值 |
 |---|---|
 | bundleName | `com.gymusic.app` |
-| versionName / versionCode | `0.10.7` / `27` |
+| versionName / versionCode | `0.10.8` / `28` |
 | targetAPIVersion | 12 |
 | deviceTypes | `phone`、`tablet`、`2in1` |
 | 编译 SDK | OpenHarmony 5.0.0.71（API 12），`compileSdkType: OpenHarmony` |
@@ -142,7 +142,7 @@ harmony/
 
 ## 版本
 
-`0.10.7`，`bundleName` 为 `com.gymusic.app`。改 bundleName 后需要重新在 AGC 申请 profile。
+`0.10.8`，`bundleName` 为 `com.gymusic.app`。改 bundleName 后需要重新在 AGC 申请 profile。
 
 > 沙箱与 CI 里只有 OpenHarmony 5.0.0.71（API 12）SDK，所以产物的
 > `compileSdkType` 是 `OpenHarmony`。用你自己的华为证书签完后，多数 HarmonyOS 12

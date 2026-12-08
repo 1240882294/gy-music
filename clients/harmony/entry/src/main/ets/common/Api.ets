@@ -32,6 +32,7 @@ interface ChangelogResp {
 
 interface LyricResp {
   lines: LyricLine[];
+  hint?: string;
 }
 
 interface LoginReq {
@@ -325,6 +326,35 @@ export class Api {
     const text = await this.request('/api/v1/lyrics/' + id, http.RequestMethod.GET, '');
     const r = JSON.parse(text) as LyricResp;
     return r.lines === undefined ? [] : r.lines;
+  }
+
+  /**
+   * 在线歌词。本地歌没配 lrc、也没有内嵌词时用它兜底——
+   * 服务端三步取词（插件词库 → 歌曲详情 → 搜索），拿不到会带 hint 回来。
+   */
+  async onlineLyrics(t: Track): Promise<LyricLine[]> {
+    const q: string = '/api/v1/plugins/sqmusic/lyric?source=' + encodeURIComponent(str(t.onlineSource)) +
+      '&id=' + encodeURIComponent(str(t.onlineId)) +
+      '&title=' + encodeURIComponent(t.title) +
+      '&artist=' + encodeURIComponent(t.artist);
+    const text = await this.request(q, http.RequestMethod.GET, '');
+    const r = JSON.parse(text) as LyricResp;
+    return r.lines === undefined ? [] : r.lines;
+  }
+
+  /** 歌词为空时页面显示的说明，比干巴巴一句「没有歌词」有用 */
+  async lyricHint(t: Track): Promise<string> {
+    try {
+      const q: string = '/api/v1/plugins/sqmusic/lyric?source=' + encodeURIComponent(str(t.onlineSource)) +
+        '&id=' + encodeURIComponent(str(t.onlineId)) +
+        '&title=' + encodeURIComponent(t.title) +
+        '&artist=' + encodeURIComponent(t.artist);
+      const text = await this.request(q, http.RequestMethod.GET, '');
+      const r = JSON.parse(text) as LyricResp;
+      return str(r.hint);
+    } catch (e) {
+      return '';
+    }
   }
 
   /* ------------------------------------------------------------ 榜单与猜你想听 */
