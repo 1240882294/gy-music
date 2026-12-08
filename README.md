@@ -14,7 +14,7 @@
 |---|---|---|---|
 | Android | [`gy-music-0.10.35.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.35/gy-music-0.10.35.apk) | 13.1 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
 | Windows | [`GY-Music_0.10.35_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.35/GY-Music_0.10.35_x64-setup.exe) | 2.1 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-0.10.24-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.24/gy-music-0.10.24-harmony-unsigned.hap) | 490 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
+| HarmonyOS | [`gy-music-0.10.35-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.35/gy-music-0.10.35-harmony-unsigned.hap) | 515 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
 | HarmonyOS 源码 | [`gy-music-harmony-src-0.10.35.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.35/gy-music-harmony-src-0.10.35.zip) | 121 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
 | 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.35/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
