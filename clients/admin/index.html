@@ -162,6 +162,16 @@
           </div>
         </div>
       </div>
+      <!-- 后台镜像可能比 server 新，逐个授权是 0.10.21 的接口；旧服务端点了只会 404 -->
+      <div class="card" id="lib-stale" style="display:none;border-color:rgba(244,114,182,.35)">
+        <h3 style="margin:0 0 6px">服务端版本较旧：<span class="mono" id="lib-stale-ver">—</span></h3>
+        <p class="muted" style="margin:0 0 12px;line-height:1.7">
+          逐个授权需要服务端 <b>0.10.21</b> 及以上。当前服务端还是旧版，点下面的按钮会跳到
+          「版本与更新」触发一次拉取；容器重建约 10 秒，回来刷新即可看到授权按钮生效。
+          也可以直接在 NAS 上执行 <code>docker compose pull &amp;&amp; docker compose up -d</code>。
+        </p>
+        <button class="btn primary" onclick="App.nav('update')">去升级服务端</button>
+      </div>
       <div class="card">
         <table class="tbl">
           <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th><th>本地曲库</th><th style="width:150px"></th></tr></thead>

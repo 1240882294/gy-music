@@ -80,7 +80,7 @@ const App = {
     if (page === 'overview') this.loadOverview();
     if (page === 'library') this.loadTracks();
     if (page === 'plugins') this.loadPlugins();
-    if (page === 'users') { this.loadUsers(); this.loadLibraryAccess(); }
+    if (page === 'users') { this.loadUsers(); this.loadLibraryAccess(); this.checkLibCompat(); }
     if (page === 'downloads') this.loadDownloads();
     if (page === 'logs') this.loadLogs();
     if (page === 'settings') { this.loadSystemInfo(); this.loadNetwork(); }
@@ -352,6 +352,50 @@ const App = {
     }
   },
 
+  /**
+   * 后台和 server 是两个镜像，各自更新，允许一新一旧。
+   *
+   * 逐个授权是 0.10.21 才有的接口，旧服务端会回「no route for PUT …」。
+   * 那行字对使用者毫无意义，所以这里提前把版本摆出来，并给一个能点的升级入口。
+   */
+  verAtLeast(a, b) {
+    const pa = String(a || '').replace(/^v/, '').split('.');
+    const pb = String(b || '').replace(/^v/, '').split('.');
+    for (let i = 0; i < 3; i++) {
+      const x = parseInt(pa[i] || '0', 10) || 0;
+      const y = parseInt(pb[i] || '0', 10) || 0;
+      if (x > y) return true;
+      if (x < y) return false;
+    }
+    return true;
+  },
+
+  async checkLibCompat() {
+    const box = document.getElementById('lib-stale');
+    if (!box) return;
+    try {
+      const info = await this.api('/api/v1/system/info');
+      const cur = info.version || '';
+      const ok = this.verAtLeast(cur, '0.10.21');
+      box.style.display = ok ? 'none' : '';
+      if (!ok) {
+        const el = document.getElementById('lib-stale-ver');
+        if (el) el.textContent = 'v' + cur;
+      }
+    } catch {
+      // 探测失败就当没事，等用户真点的时候再兜
+    }
+  },
+
+  showLibStale(ver) {
+    const box = document.getElementById('lib-stale');
+    if (box) {
+      box.style.display = '';
+      const el = document.getElementById('lib-stale-ver');
+      if (el && ver) el.textContent = 'v' + ver;
+    }
+  },
+
   async setUserLibrary(id, allowed) {
     try {
       await this.api('/api/v1/users/' + id + '/library-access', {
@@ -362,6 +406,11 @@ const App = {
       this.loadUsers();
       this.loadLibraryAccess();
     } catch (err) {
+      if (/no route|not found|404/i.test(err.message || '')) {
+        this.showLibStale();
+        this.toast('服务端版本较旧，还不支持逐个授权；请先点上方「去升级服务端」', 'fail');
+        return;
+      }
       this.toast(err.message, 'fail');
     }
   },

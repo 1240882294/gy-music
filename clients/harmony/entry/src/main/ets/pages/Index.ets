@@ -15,9 +15,18 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.22';
+const APP_VERSION: string = '0.10.23';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.23',
+    date: '2026-12-08',
+    title: '服务端版本对齐',
+    notes: [
+      '后台可识别服务端版本，授权失败时给出升级入口',
+      '本版本客户端无界面变化，可跳过'
+    ]
+  },
   {
     version: '0.10.22',
     date: '2026-12-08',
