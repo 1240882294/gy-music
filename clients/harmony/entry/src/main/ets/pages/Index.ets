@@ -16,7 +16,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.36';
+const APP_VERSION: string = '0.10.37';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -1591,15 +1591,30 @@ struct Index {
     }
   }
 
+  /** 在线歌走 online-items，本地歌走 items：负 id 丢给本地接口只会回「trackId 必填」 */
+  async putTrackInPlaylist(plId: number, t: Track): Promise<void> {
+    if (online(t)) {
+      const item: PlaylistOnlineItem = {
+        source: str(t.onlineSource),
+        songId: str(t.onlineId),
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        cover: str(t.coverUrl),
+        durationMs: t.durationMs,
+        quality: str(t.onlineQuality)
+      };
+      await this.api.addOnlineToPlaylist(plId, item);
+    } else {
+      await this.api.addToPlaylist(plId, t.id);
+    }
+  }
+
   async addToPlaylist(pl: Playlist): Promise<void> {
     const t = this.playlistTarget;
     if (t === null) return;
-    if (online(t)) {
-      promptAction.showToast({ message: '在线歌曲请先入库再加入歌单' });
-      return;
-    }
     try {
-      await this.api.addToPlaylist(pl.id, t.id);
+      await this.putTrackInPlaylist(pl.id, t);
       promptAction.showToast({ message: '已加入「' + pl.name + '」' });
       this.showAddTo = false;
       this.showPlaylists = false;
@@ -4626,9 +4641,21 @@ struct Index {
       promptAction.showToast({ message: '先输入歌单名' });
       return;
     }
-    this.api.createPlaylist(name).then(() => {
+    this.api.createPlaylist(name).then((created: Playlist) => {
       this.newPlName = '';
-      this.loadPlaylists();
+      // 在「加入歌单」里新建，意图就是收进这个新歌单，建完顺手加进去
+      if (this.showAddTo && this.playlistTarget !== null) {
+        this.putTrackInPlaylist(created.id, this.playlistTarget).then(() => {
+          promptAction.showToast({ message: '已加入「' + created.name + '」' });
+          this.showAddTo = false;
+          this.showPlaylists = false;
+          this.loadPlaylists();
+        }).catch((e: Error) => {
+          promptAction.showToast({ message: e.message });
+        });
+      } else {
+        this.loadPlaylists();
+      }
     }).catch((e: Error) => {
       promptAction.showToast({ message: e.message });
     });

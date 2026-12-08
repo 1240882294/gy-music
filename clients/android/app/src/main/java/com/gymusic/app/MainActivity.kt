@@ -124,6 +124,7 @@ import com.gymusic.app.data.OnlineSong
 import com.gymusic.app.data.OnlineMediaInfo
 import com.gymusic.app.data.Playlist
 import com.gymusic.app.data.PlaylistDetail
+import com.gymusic.app.data.PlaylistOnlineItem
 import com.gymusic.app.data.RankData
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
@@ -3629,6 +3630,32 @@ private fun infoLineOf(t: Track, d: TrackDetail?, probe: OnlineMediaInfo? = null
     return if (parts.isEmpty()) "本地文件" else parts.joinToString(" · ")
 }
 
+/**
+ * 把一首歌收进歌单。
+ *
+ * 在线歌的 id 是负的，走本地条目接口服务端只会回「trackId 必填」，
+ * 必须单独存进 playlist_online_items；这也是播放页「加入」一直失败的原因。
+ */
+private suspend fun addTrackToPlaylist(api: Api, playlistId: Long, t: Track) {
+    if (t.online) {
+        api.addOnlineToPlaylist(
+            playlistId,
+            PlaylistOnlineItem(
+                source = t.onlineSource,
+                songId = t.onlineId,
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                cover = t.coverUrl,
+                durationMs = t.durationMs.toLong(),
+                quality = t.onlineQuality,
+            ),
+        )
+    } else {
+        api.addToPlaylist(playlistId, t.id)
+    }
+}
+
 /* ---------------------------------------------------------------- 歌单弹窗 */
 
 /**
@@ -3900,8 +3927,17 @@ private fun PlaylistsDialog(
                         scope.launch {
                             busy = true
                             runCatching { api.createPlaylist(name.trim()) }
-                                .onSuccess {
+                                .onSuccess { created ->
                                     name = ""
+                                    // 在「加入歌单」模式里新建，用户的意思就是「收进这个新歌单」，
+                                    // 建完顺手把当前这首放进去，不必再点一次「加入」
+                                    if (adding) {
+                                        current?.let { t ->
+                                            runCatching { addTrackToPlaylist(api, created.id, t) }
+                                                .onSuccess { msg = "已加入「${created.name}」" }
+                                                .onFailure { msg = it.message ?: "加入失败" }
+                                        }
+                                    }
                                     reload()
                                 }
                                 .onFailure { msg = it.message ?: "新建失败" }
@@ -3973,8 +4009,9 @@ private fun PlaylistsDialog(
                             if (adding) {
                                 TextButton(
                                     onClick = {
+                                        val t = current ?: return@TextButton
                                         scope.launch {
-                                            runCatching { api.addToPlaylist(p.id, current!!.id) }
+                                            runCatching { addTrackToPlaylist(api, p.id, t) }
                                                 .onSuccess {
                                                     msg = "已加入「${p.name}」"
                                                     reload()
