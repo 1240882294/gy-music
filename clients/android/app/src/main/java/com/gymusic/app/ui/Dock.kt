@@ -51,8 +51,8 @@ import androidx.compose.ui.unit.sp
 /**
  * 底部导航。
  *
- * 版式：首页 / 我的 分列两端，正在播的那颗圆钮正中间——一条胶囊，三等分，
- * 圆钮坐在中间那一格上。曲库不再占 tab（从「我的」的曲库数字格仍然能进）。
+ * 版式：正在播的圆钮独立站最左边、比胶囊略大；首页 / 我的 收进右边一颗胶囊。
+ * 曲库不再占 tab（从「我的」的曲库数字格仍然能进）。
  *
  * 圆钮里是正在播的封面，播放时像唱片一样慢慢转、暂停就停住当前角度：
  * 一眼就能分辨"在响"和"按了暂停"，不用再找一个三角形图标。
@@ -77,17 +77,27 @@ fun BottomDock(
     progress: Float,
     onOpenNow: () -> Unit,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp)
             .height(64.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 播放钮单独站最左边，比胶囊高一截，视觉上"浮"在旁边
+        PlayOrb(
+            title = nowTitle,
+            seed = nowSeed,
+            cover = nowCover,
+            playing = playing,
+            progress = progress,
+            onClick = onOpenNow,
+        )
+        Spacer(Modifier.width(10.dp))
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .height(58.dp)
                 .clip(RoundedCornerShape(29.dp))
                 .background(
@@ -99,23 +109,13 @@ fun BottomDock(
             val home = dockItems[0]
             val mine = dockItems[1]
             DockCell(home, page == home.page) { onSelect(home.page) }
-            // 中间这一格不画图标，留给浮在上面的播放圆钮
-            Spacer(Modifier.weight(1f))
             DockCell(mine, page == mine.page) { onSelect(mine.page) }
         }
-        PlayOrb(
-            title = nowTitle,
-            seed = nowSeed,
-            cover = nowCover,
-            playing = playing,
-            progress = progress,
-            onClick = onOpenNow,
-        )
     }
 }
 
 /**
- * 正中间那颗播放钮：黑胶盘底 + 封面 + 进度环。
+ * 最左边那颗播放钮：黑胶盘底 + 封面 + 进度环。
  *
  * 唱片的转动用 Animatable 而不是无限动画：暂停时组合里的 LaunchedEffect 被取消，
  * 角度就停在最后那一帧，再按播放从原处接着转——不是"暂停就归零重来"。
@@ -138,15 +138,15 @@ private fun PlayOrb(
             animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
         )
     }
-    val scale by animateFloatAsState(if (playing) 1f else 0.95f, label = "orbScale")
+    val scale by animateFloatAsState(if (playing) 1f else 0.96f, label = "orbScale")
     Box(
-        modifier = Modifier.size(58.dp).scale(scale),
+        modifier = Modifier.size(64.dp).scale(scale),
         contentAlignment = Alignment.Center,
     ) {
-        // 盘底：比胶囊高出一点点，看起来是"放"在上面，而不是嵌进一格
+        // 盘底：64dp，比 58dp 的胶囊高出一截，看起来是"站"在左边而不是嵌进一格
         Box(
             Modifier
-                .size(58.dp)
+                .size(64.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF12121A))
                 .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
@@ -154,14 +154,14 @@ private fun PlayOrb(
         if (title != null) {
             CircularProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.size(58.dp),
+                modifier = Modifier.size(64.dp),
                 color = if (playing) GYPrimary else GYPrimary.copy(alpha = 0.42f),
                 strokeWidth = 2.4.dp,
                 trackColor = Color.White.copy(alpha = 0.09f),
             )
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(52.dp)
                     .graphicsLayer { rotationZ = spin.value }
                     .clip(CircleShape)
                     .clickable(
@@ -171,7 +171,7 @@ private fun PlayOrb(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                CoverBox(title, 48, seed, cover, radius = 24)
+                CoverBox(title, 52, seed, cover, radius = 26)
                 // 一圈很淡的反光：圆形封面本身是对称的，光靠它转很难看出来，
                 // 拖一条高光随着转，肉眼才抓得住"它在转 / 它停住了"。
                 Box(
