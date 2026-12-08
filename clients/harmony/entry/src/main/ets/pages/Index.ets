@@ -16,7 +16,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.39';
+const APP_VERSION: string = '0.10.40';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -4865,7 +4865,7 @@ struct Index {
 
   /**
    * 歌单内搜索整屏页。
-   * 点结果就从**当前结果集**开始连播：搜出来通常就是想连着听这几首。
+   * 点结果和首页搜在线歌一样：插播进现有队列（播完接回原来那首）并打开播放页。
    */
   @Builder
   PlaylistSearchPage() {
@@ -5005,14 +5005,14 @@ struct Index {
               .height(56)
               .padding({ left: 10, right: 14 })
               .onClick(() => {
-                // 和首页搜索一致：点歌就播，并直接进播放页。
+                // 和首页搜在线歌完全一致：插播进现有队列（播完接回原来那首），
+                // 不新起队列；playInsert 内部会打开播放页。
                 // 歌单这几层浮层叠在播放页之上，得先全收起来，否则播放页被盖住。
-                this.playTrack(t, this.plSearchResults());
+                this.playInsert(t);
                 this.plSearch = false;
                 this.plQuery = '';
                 this.plDetail = null;
                 this.closePlaylists();
-                this.showNow = true;
               })
             }
           }, (t: Track) => trackKey(t))

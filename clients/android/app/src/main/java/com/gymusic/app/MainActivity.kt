@@ -1800,15 +1800,18 @@ private fun Root(controller: MediaController?) {
                 openPlaylistId = null
             },
             onPlay = { t, l -> play(t, l) },
-            // 歌单内搜索点歌：和首页搜索一样，播起来就直接进播放页。
+            // 歌单内搜索点歌：和首页搜在线歌完全一致——插播进现有队列（播完接回原来那首），
+            // 不新起队列，播起来就直接进播放页。
             // 歌单是 Dialog（独立窗口，永远盖在播放页之上），所以得先关掉再进。
-            onPlayOpenNow = { t, l ->
-                play(t, l)
-                showPlaylists = false
-                importOnOpen = false
-                openPlaylistId = null
-                playlistTarget = null
-                showNow = true
+            onPlayOpenNow = { t, _ ->
+                playAppend(t)
+                if (current?.id == t.id) {
+                    showPlaylists = false
+                    importOnOpen = false
+                    openPlaylistId = null
+                    playlistTarget = null
+                    showNow = true
+                }
             },
         )
     }
@@ -4263,7 +4266,8 @@ private fun PlaylistDetailPage(
  * 歌单内搜索（整屏）。
  *
  * 只过滤传进来的这一个歌单，不发请求：几百首在内存里过一遍比等网络快得多，
- * 断网也能用。点结果就从**当前结果集**开始连播，符合「搜出来就是想听这几首」。
+ * 断网也能用。点结果和首页搜在线歌一样：插进现有队列（播完接回原来那首），
+ * 并直接打开播放页——不新起队列，正在听的上下文不丢。
  */
 @Composable
 private fun PlaylistSearchPage(
