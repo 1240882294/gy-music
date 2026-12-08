@@ -72,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +91,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1681,11 +1683,14 @@ private fun Root(controller: MediaController?) {
                                     .onFailure { error = "打开歌单失败：${it.message}" }
                             }
                         },
-                        onPlayFavorites = {
-                            if (favorites.isEmpty()) {
-                                error = "还没有喜欢的歌，点歌单右侧的心形收藏几首吧"
-                            } else {
-                                play(favorites.first(), favorites)
+                        onDeletePlaylist = { p ->
+                            scope.launch {
+                                runCatching { api.deletePlaylist(p.id) }
+                                    .onSuccess {
+                                        myPlaylists = myPlaylists.filterNot { it.id == p.id }
+                                        error = "已删除歌单《${p.name}》"
+                                    }
+                                    .onFailure { error = "删除失败：" + (it.message ?: "网络异常") }
                             }
                         },
                     )
@@ -2382,7 +2387,9 @@ private fun OnlineSearchRow(
  *
  * 这里刻意不再有设置、插件、日志、退出这些运维入口——它们都在右滑菜单和设置页里，
  * 摆在「我的」只会把歌单挤到看不见的地方。现在的顺序是：
- *   欢迎卡（问候语 + 显示名）→ 四个可点的数字格 → 我喜欢的音乐 → 我创建的歌单。
+ *   欢迎卡（问候语 + 显示名）→ 四个可点的数字格 → 我创建的歌单。
+ * 「我喜欢的音乐」那张大卡去掉了：上面的「喜欢」数字格已经能进同一个地方，
+ * 同一件事摆两个入口只会让歌单往下沉。
  * 顶部不显示账号名，也不显示服务器地址：这两样都属于"连接信息"，不是身份。
  */
 @Composable
@@ -2401,10 +2408,11 @@ private fun MinePage(
     onImport: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onPlayPlaylist: (Playlist) -> Unit,
-    onPlayFavorites: () -> Unit,
+    onDeletePlaylist: (Playlist) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val greeting = remember { greetingText() }
+    var pendingDel by remember { mutableStateOf<Playlist?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
         PageHeader("我的")
@@ -2465,40 +2473,6 @@ private fun MinePage(
             MineStat(Icons.Rounded.Favorite, favCount, "喜欢", Modifier.weight(1f), onOpenFavorites)
             MineStat(Icons.Rounded.History, histCount, "最近", Modifier.weight(1f), onOpenHistory)
             MineStat(Icons.Rounded.QueueMusic, playlists.size, "歌单", Modifier.weight(1f), onOpenPlaylists)
-        }
-
-        // ---------------- 我喜欢的音乐 ----------------
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.04f))
-                .clickable { onOpenFavorites() }
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFFF472B6), Color(0xFF7C5CF5)))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Favorite,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("我喜欢的音乐", color = GYText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(2.dp))
-                Text("$favCount 首 · 换设备也同步", color = GYDim, fontSize = 10.5.sp)
-            }
-            if (favCount > 0) PlayCircle(onClick = onPlayFavorites)
         }
 
         // ---------------- 我创建的歌单 ----------------
@@ -2571,8 +2545,19 @@ private fun MinePage(
                     cover = playlistCover(p),
                     onOpen = { onOpenPlaylist(p) },
                     onPlay = { onPlayPlaylist(p) },
+                    onLongPress = { pendingDel = p },
                 )
             }
+        }
+
+        if (playlists.isNotEmpty()) {
+            Text(
+                "长按歌单可以删除",
+                color = Color(0xFF3E3E48),
+                fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                textAlign = TextAlign.Center,
+            )
         }
 
         Text(
@@ -2581,6 +2566,36 @@ private fun MinePage(
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 18.dp),
             textAlign = TextAlign.Center,
+        )
+    }
+
+    // 长按歌单 → 确认后删除。只删歌单本身，曲库里的歌和手机上的文件都不动。
+    pendingDel?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pendingDel = null },
+            containerColor = Color(0xFF16161E),
+            title = { Text("删除歌单", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "《${p.name}》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。",
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeletePlaylist(p)
+                    pendingDel = null
+                }) {
+                    Text("删除", color = Color(0xFFFF6B6B), fontSize = 13.5.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDel = null }) {
+                    Text("取消", color = GYDim, fontSize = 13.5.sp)
+                }
+            },
         )
     }
 }
@@ -2609,19 +2624,21 @@ private fun MineStat(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistRow(
     playlist: Playlist,
     cover: String?,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable { onOpen() }
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3247,6 +3264,27 @@ private fun NowPlayingScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
+                // 打开队列时，正在播的那首直接落在屏幕正中——不用再往下找。
+                // 先 scrollToItem 顶到顶部，等一帧拿到真实行高和视口高度，
+                // 再按「行中心到视口中心」的差值补一次，长歌名两行也不会偏。
+                val queueState = rememberLazyListState()
+                val activeIndex = queue.indexOfFirst { it.id == track.id }
+                LaunchedEffect(Unit) {
+                    if (activeIndex < 0) return@LaunchedEffect
+                    queueState.scrollToItem(activeIndex)
+                    // 首帧可能还没量完，最多等三帧把这一行等出来，别让定位失效
+                    var row = queueState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+                    var tries = 0
+                    while (row == null && tries < 3) {
+                        withFrameNanos { }
+                        row = queueState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+                        tries++
+                    }
+                    val vh = queueState.layoutInfo.viewportSize.height
+                    if (vh > 0 && row != null) {
+                        queueState.scrollBy(row.offset + row.size / 2f - vh / 2f)
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth().height(58.dp).padding(start = 4.dp, end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3276,6 +3314,7 @@ private fun NowPlayingScreen(
                 }
                 LazyColumn(
                     Modifier.fillMaxSize(),
+                    state = queueState,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     itemsIndexed(queue) { i, t ->

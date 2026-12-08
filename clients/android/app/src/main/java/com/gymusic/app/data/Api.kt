@@ -422,6 +422,12 @@ class Api {
         )
     }
 
+    /** 删除歌单。服务端只删这个歌单和它的条目，曲库里的歌不动。 */
+    suspend fun deletePlaylist(id: Long): Boolean = withContext(Dispatchers.IO) {
+        request("/api/v1/playlists/$id", "DELETE")
+        true
+    }
+
     suspend fun addToPlaylist(playlistId: Long, trackId: Long): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("trackId", trackId)
         request("/api/v1/playlists/$playlistId/items", "POST", body)
