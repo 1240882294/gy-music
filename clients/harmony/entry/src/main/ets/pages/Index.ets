@@ -14,9 +14,21 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.12';
+const APP_VERSION: string = '0.10.13';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.13',
+    date: '2026-12-08',
+    title: '媒体卡片恢复完整信息、播放页控制区贴底、榜单封面兜底',
+    notes: [
+      '媒体卡片恢复进度条、时间与上一首/下一首/播放键：重新推送 position 与 duration，缺了它们系统只画封面和歌名',
+      '注册「喜欢」回调，卡片上多一颗心形按钮，和播放页的收藏开关联动',
+      '播放页改为上下两段：封面区占满剩余空间，进度与控制固定在底部，播放键不再悬在屏幕中间',
+      '封面尺寸同时受屏高约束，矮屏不会把歌名挤出可视区',
+      '榜单封面增加客户端兜底：服务端没补到的，按歌名+歌手搜一次取图'
+    ]
+  },
   {
     version: '0.10.12',
     date: '2026-12-08',
@@ -186,6 +198,7 @@ struct Index {
   @State bottomInset: number = 0;
   /** 窗口宽度（vp），播放页封面按它算大小，宽屏/窄屏都不塌 */
   @State winW: number = 360;
+  @State winH: number = 780;
   @State lyricHint: string = '';
   private lyricKey: string = '';
   @State activeLyric: number = -1;
@@ -199,6 +212,12 @@ struct Index {
 
   // ---------------- 榜单 / 猜你想听 ----------------
   @State rank: RankData | null = null;
+  /**
+   * 榜单封面兜底：服务端补图依赖 SQMusic，老版本服务端还可能没这条路。
+   * 这里在客户端按「歌名 + 歌手」搜一次，把封面 URL 记下来。
+   * key 是 source:id，只存内存，切榜单自动失效重建。
+   */
+  @State rankCovers: Map<string, string> = new Map();
   @State rankLoading: boolean = false;
   @State rankRefreshing: boolean = false;
   @State rankBang: string = 'kw:16';
@@ -266,9 +285,14 @@ struct Index {
        */
       this.bottomInset = 0;
       try {
-        const ww = px2vp(w.getWindowProperties().windowRect.width);
+        const props = w.getWindowProperties();
+        const ww = px2vp(props.windowRect.width);
+        const hh = px2vp(props.windowRect.height);
         if (ww > 0) {
           this.winW = ww;
+        }
+        if (hh > 0) {
+          this.winH = hh;
         }
       } catch (e) {
         // 拿不到宽度就沿用默认值 360，不阻塞启动
@@ -300,6 +324,12 @@ struct Index {
             this.next(false);
           } else {
             this.prev();
+          }
+        };
+        // 卡片上的心形按钮：和播放页那颗心是同一个收藏开关
+        this.player.onToggleFavorite = (assetId: string) => {
+          if (this.current !== null) {
+            this.toggleFav(this.current);
           }
         };
         this.player.onProgress = (pos: number, dur: number) => {
@@ -863,6 +893,8 @@ struct Index {
       const data = await this.api.rank(this.rankBang, 30, refresh);
       this.rank = data;
       this.offline = this.api.offline;
+      // 不 await：补图慢一点没关系，先把榜单画出来
+      this.fillRankCovers();
     } catch (e) {
       if (this.rank === null) {
         promptAction.showToast({ message: '榜单：' + (e as Error).message });
@@ -1120,7 +1152,14 @@ struct Index {
 
   /** 播放页封面边长：占屏宽 60%，上限 300vp，小屏不溢出、宽屏不傻大 */
   cw(): number {
-    return Math.min(this.winW * 0.6, 300);
+    /*
+     * 宽屏按 60% 宽走，但也要看高度：底部固定区（进度+控制+工具栏）大约 190vp，
+     * 顶栏 54vp，再留 30vp 给歌名歌手，封面最多占剩下的部分。
+     * 只按宽度算的话，360×780 这种屏上封面会把标题顶出可视区。
+     */
+    const byW = this.winW * 0.6;
+    const byH = this.winH - 54 - 190 - 70;
+    return Math.max(120, Math.min(byW, byH, 300));
   }
 
   // ================================================================ 组件
@@ -1550,6 +1589,8 @@ struct Index {
               .padding({ top: 10, bottom: 14 })
               .onClick(() => {
                 this.rankExpanded = !this.rankExpanded;
+                // 展开后多出 22 首要显示，顺手把它们的封面也补上
+                if (this.rankExpanded) this.fillRankCovers();
               })
           }
         } else if (this.rankLoading) {
@@ -1574,6 +1615,86 @@ struct Index {
     return FALLBACK_BANGS;
   }
 
+  rankCoverOf(s: OnlineSong): string {
+    const c = str(s.cover);
+    if (c.length > 0) return c;
+    const hit = this.rankCovers.get(str(s.source) + ':' + str(s.id));
+    return hit === undefined ? '' : hit;
+  }
+
+  /**
+   * 榜单行的封面：优先用接口给的，没有就用客户端搜出来的那张，
+   * 都没有才退回「首字 + 渐变」的占位。
+   */
+  @Builder
+  RankCover(s: OnlineSong, size: number) {
+    Stack() {
+      if (this.rankCoverOf(s).length > 0) {
+        Image(this.rankCoverOf(s))
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(size * 0.14)
+      } else {
+        Column() {
+          Text(str(s.title).length > 0 ? str(s.title).substring(0, 1) : '♪')
+            .fontSize(size * 0.34)
+            .fontColor('#ECE8FF')
+            .fontWeight(FontWeight.Bold)
+        }
+        .width(size)
+        .height(size)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(size * 0.14)
+        .linearGradient({
+          angle: 135,
+          colors: [['#4B3E8A', 0.0], ['#1D1A2E', 1.0]]
+        })
+      }
+    }
+    .width(size)
+    .height(size)
+  }
+
+  /**
+   * 给榜单里没封面的歌补图。
+   * 只处理当前会显示的那些（展开前 8，展开后 30），每轮最多 12 首，
+   * 并发 3，搜不到就跳过——毕竟这只是封面，不该拖慢榜单。
+   */
+  async fillRankCovers(): Promise<void> {
+    const r = this.rank;
+    if (r === null) return;
+    const show = r.items.slice(0, this.rankExpanded ? 30 : 8);
+    const todo: OnlineSong[] = [];
+    for (const s of show) {
+      if (str(s.cover).length > 0) continue;
+      if (this.rankCovers.has(str(s.source) + ':' + str(s.id))) continue;
+      todo.push(s);
+      if (todo.length >= 12) break;
+    }
+    let i = 0;
+    const worker = async (): Promise<void> => {
+      while (i < todo.length) {
+        const s = todo[i];
+        i++;
+        try {
+          const list = await this.api.search(str(s.title) + ' ' + str(s.artist), 1);
+          if (list.length > 0) {
+            const u = str(list[0].coverUrl);
+            if (u.length > 0) {
+              const m = new Map(this.rankCovers);
+              m.set(str(s.source) + ':' + str(s.id), u);
+              this.rankCovers = m;
+            }
+          }
+        } catch (e) {
+          // 搜不到就算了，占位图也能看
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
   @Builder
   RankRow(i: number, s: OnlineSong) {
     Row({ space: 10 }) {
@@ -1582,7 +1703,7 @@ struct Index {
         .fontColor(i < 3 ? '#A78BFA' : '#6B6B78')
         .width(20)
         .textAlign(TextAlign.Center)
-      this.Cover(fromOnlineSong(s), 42)
+      this.RankCover(s, 42)
       Column({ space: 3 }) {
         Text(str(s.title))
           .fontSize(13.5)
@@ -2744,8 +2865,14 @@ struct Index {
   /** 播放页第 1 页：封面 + 信息 + 进度 + 控制 */
   @Builder
   NowCoverView() {
-    Scroll() {
-      Column() {
+    /*
+     * 上下两段：封面区占满剩余空间（矮屏可滚），进度与控制固定在底部。
+     * 之前整块内容都塞进一个居中的 Scroll，内容比视口短的时候
+     * 上下各留一半空白，播放键就被顶到屏幕中间去了。
+     */
+    Column() {
+      Scroll() {
+        Column() {
         Stack() {
           if (this.current !== null && this.coverOf(this.current).length > 0) {
             Image(this.coverOf(this.current))
@@ -2798,7 +2925,16 @@ struct Index {
           .textAlign(TextAlign.Center)
           .margin({ top: 6 })
           .padding({ left: 26, right: 26 })
+        }
+        .width('100%')
+        .padding({ top: 2, bottom: 6 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
 
+      Column() {
         // 进度
         Column() {
           Slider({
@@ -2973,16 +3109,12 @@ struct Index {
         .width('100%')
         .padding({ left: 16, right: 16, top: 8 })
 
-        Blank().height(12)
+        Blank().height(8)
       }
       .width('100%')
-      .constraintSize({ minHeight: '100%' })
-      .justifyContent(FlexAlign.Center)
     }
     .width('100%')
     .height('100%')
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
   }
 
   /** 播放页第 2 页：歌词 */

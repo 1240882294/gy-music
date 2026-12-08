@@ -44,6 +44,8 @@ export class Player {
   private metaId: string = '';
   private coverUrl: string = '';
   private coverPix: image.PixelMap | null = null;
+  /** 已推给系统的时长，变了才重推元数据，避免每首都打一次 */
+  private metaDuration: number = 0;
   /** 当前音源（http 地址或本地绝对路径），用于判断「是不是同一首」 */
   private curSource: string = '';
   /** 本地播放时打开的 fd，换歌前必须关掉，否则泄漏 */
@@ -56,6 +58,8 @@ export class Player {
   onError: (message: string) => void = (message: string) => {};
   /** 桌面卡片 / 锁屏 / 耳机线控上的「上一首」「下一首」 */
   onSkip: (forward: boolean) => void = (forward: boolean) => {};
+  /** 卡片上点了「喜欢」，交给页面去改收藏 */
+  onToggleFavorite: (assetId: string) => void = (assetId: string) => {};
 
   async init(ctx: common.UIAbilityContext): Promise<void> {
     this.ctx = ctx;
@@ -104,6 +108,10 @@ export class Player {
       });
       this.session.on('stop', () => {
         this.pause();
+      });
+      // 桌面/锁屏卡片上的心形按钮：注册了这个回调，系统才会把「喜欢」画出来
+      this.session.on('toggleFavorite', (assetId: string) => {
+        this.onToggleFavorite(assetId);
       });
 
       this.ready = true;
@@ -214,6 +222,14 @@ export class Player {
       artist: this.metaArtist,
       album: 'GY Music'
     };
+    /*
+     * duration 必须给，单位毫秒。卡片上的「03:45」总时长就是从这里取的；
+     * 不给的话有些机型会把进度条画成一条空槽，或者干脆把整块控制区收起来，
+     * 只留封面和歌名（上一版就是这样退化的）。
+     */
+    if (this.metaDuration > 0) {
+      meta.duration = this.metaDuration;
+    }
     if (this.coverPix !== null) {
       meta.mediaImage = this.coverPix;
     }
@@ -221,11 +237,11 @@ export class Player {
   }
 
   /**
-   * 推送播放状态。只给 state 与 speed，故意不给 position / bufferedTime：
-   * 系统的媒体卡片是「有进度数据才画进度条和时间」的，
-   * 一旦塞了 position，卡片上就会多出一条进度轨和 00:00 / 03:45 的时间，
-   * 而这三方应用改不了卡片模板，只能用「不提供进度」的方式让它不显示。
-   * 代价是卡片上不能拖进度，但卡片本身也没有拖动交互，无影响。
+   * 推送播放状态与进度。
+   *
+   * position / bufferedTime 一定要给：系统卡片只有在拿到进度数据时
+   * 才会展开成「封面 + 歌名 + 歌手 + 进度条 + 时间 + 控制键」的完整形态。
+   * 光给 state 时卡片会退化成只剩标题的一小块，连播放键都没有。
    */
   private pushState(): void {
     if (this.session === null) return;
@@ -239,9 +255,19 @@ export class Player {
     } else if (p.state === 'completed') {
       st = avSession.PlaybackState.PLAYBACK_STATE_COMPLETED;
     }
+    // 时长刚拿到（prepared 之后才有）时补推一次元数据，卡片才会显示总时长
+    if (p.duration > 0 && p.duration !== this.metaDuration) {
+      this.metaDuration = p.duration;
+      this.applyMeta();
+    }
     const state: avSession.AVPlaybackState = {
       state: st,
-      speed: this.speedValue
+      speed: this.speedValue,
+      position: {
+        elapsedTime: p.currentTime,
+        updateTime: Date.now()
+      },
+      bufferedTime: p.duration
     };
     this.session.setAVPlaybackState(state).then(() => {}).catch(() => {});
   }
@@ -291,8 +317,12 @@ export class Player {
       if (p === null) return;
       const st = p.state;
       if (st === 'playing' || st === 'paused' || st === 'prepared') {
-        // 卡片不再显示进度，所以每秒的 pushState 也一并去掉，只给 UI 刷进度
         this.onProgress(p.currentTime, p.duration);
+        this.tickCount++;
+        // 每 1s 给系统卡片推一次进度，卡片上的时间才会走
+        if (this.tickCount % 2 === 0) {
+          this.pushState();
+        }
       }
     }, 500);
   }
@@ -335,6 +365,8 @@ export class Player {
     this.metaTitle = title;
     this.metaArtist = artist;
     this.metaId = id;
+    // 时长是上一首的，先清零；prepared 之后拿到新时长再补推
+    this.metaDuration = 0;
     if (coverUrl !== this.coverUrl) {
       // 换歌先清掉旧封面，避免卡片上出现上一首的脸
       this.coverPix = null;
