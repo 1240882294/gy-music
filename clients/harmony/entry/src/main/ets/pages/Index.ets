@@ -16,7 +16,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.37';
+const APP_VERSION: string = '0.10.38';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -317,6 +317,9 @@ struct Index {
   @State plDetail: Playlist | null = null;
   @State plTracks: Track[] = [];
   @State plLoading: boolean = false;
+  /** 歌单内搜索：整屏页，只过滤当前歌单 */
+  @State plSearch: boolean = false;
+  @State plQuery: string = '';
 
   // ---------------- 播放 ----------------
   @State queue: Track[] = [];
@@ -749,6 +752,8 @@ struct Index {
     this.plDetail = p;
     this.plTracks = [];
     this.plLoading = true;
+    this.plSearch = false;
+    this.plQuery = '';
     try {
       const d = await this.api.playlistDetail(p.id);
       this.plDetail = d.playlist;
@@ -942,6 +947,11 @@ struct Index {
     }
     if (this.showMenu) {
       this.showMenu = false;
+      return true;
+    }
+    // 歌单内搜索盖在详情上：先收搜索，再收详情
+    if (this.plSearch) {
+      this.plSearch = false;
       return true;
     }
     // 歌单详情叠在歌单列表之上：先收详情，再收列表，最后才退出
@@ -4704,6 +4714,16 @@ struct Index {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
+        // 歌单内搜索入口：只搜这个歌单，不动全局搜索
+        Text('⌕')
+          .fontSize(19)
+          .fontColor('#B3FFFFFF')
+          .padding({ left: 8, right: 6, top: 6, bottom: 6 })
+          .onClick(() => {
+            this.plQuery = '';
+            this.plSearch = true;
+          })
+
         if (this.plTracks.length > 0) {
           Text('▶ 全部')
             .fontSize(12)
@@ -4824,6 +4844,180 @@ struct Index {
           }
         })
     )
+  }
+
+  /** 歌单内搜索：只过滤当前歌单，不发请求，断网也能用 */
+  plSearchResults(): Track[] {
+    const key = this.plQuery.trim().toLowerCase();
+    const out: Track[] = [];
+    if (key.length === 0) return out;
+    for (let i = 0; i < this.plTracks.length; i++) {
+      const t = this.plTracks[i];
+      const album = t.album === undefined ? '' : t.album;
+      if (t.title.toLowerCase().indexOf(key) >= 0 ||
+        t.artist.toLowerCase().indexOf(key) >= 0 ||
+        album.toLowerCase().indexOf(key) >= 0) {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 歌单内搜索整屏页。
+   * 点结果就从**当前结果集**开始连播：搜出来通常就是想连着听这几首。
+   */
+  @Builder
+  PlaylistSearchPage() {
+    Column() {
+      Row() {
+        Stack() {
+          Image($rawfile('ic/down.svg'))
+            .width(22)
+            .height(22)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(44)
+        .height(44)
+        .onClick(() => {
+          this.plSearch = false;
+        })
+
+        Column({ space: 2 }) {
+          Text('搜索')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ECECF1')
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text('歌单 · ' + (this.plDetail !== null ? this.plDetail.name : ''))
+            .fontSize(10)
+            .fontColor('#8B8B98')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .height(58)
+      .padding({ left: 4, right: 12 })
+
+      Row({ space: 6 }) {
+        Text('⌕').fontSize(17).fontColor('#8B8B98')
+        TextInput({ text: this.plQuery, placeholder: '歌名、歌手、专辑' })
+          .placeholderColor('#6B6B78')
+          .fontColor('#ECECF1')
+          .fontSize(13.5)
+          .backgroundColor('#00000000')
+          .padding(0)
+          .layoutWeight(1)
+          .defaultFocus(true)
+          .onChange((v: string) => {
+            this.plQuery = v;
+          })
+        if (this.plQuery.length > 0) {
+          Text('×')
+            .fontSize(15)
+            .fontColor('#8B8B98')
+            .padding(4)
+            .onClick(() => {
+              this.plQuery = '';
+            })
+        }
+      }
+      .width('100%')
+      .height(44)
+      .padding({ left: 14, right: 12 })
+      .margin({ left: 14, right: 14, top: 2 })
+      .borderRadius(22)
+      .backgroundColor('#0FFFFFFF')
+
+      if (this.plQuery.trim().length === 0) {
+        Column() {
+          Text('输入关键词，只搜这个歌单里的 ' + this.plTracks.length + ' 首')
+            .fontSize(12.5)
+            .fontColor('#6B6B78')
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.plSearchResults().length === 0) {
+        Column() {
+          Text('这个歌单里没有匹配的歌')
+            .fontSize(12.5)
+            .fontColor('#6B6B78')
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Text(this.plSearchResults().length + ' 首匹配')
+          .fontSize(10.5)
+          .fontColor('#8B8B98')
+          .width('100%')
+          .padding({ left: 22, top: 10, bottom: 4 })
+          .textAlign(TextAlign.Start)
+        List() {
+          ForEach(this.plSearchResults(), (t: Track, i: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                if (this.current !== null && trackKey(this.current) === trackKey(t)) {
+                  Text('▮▮')
+                    .fontSize(10)
+                    .fontColor('#C4B5FD')
+                    .width(26)
+                    .textAlign(TextAlign.Center)
+                } else {
+                  Text(String(i + 1))
+                    .fontSize(10.5)
+                    .fontColor('#4C4C58')
+                    .width(26)
+                    .textAlign(TextAlign.Center)
+                }
+                this.Cover(t, 40)
+                Column({ space: 2 }) {
+                  Text(t.title)
+                    .fontSize(13.5)
+                    .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#C4B5FD' : '#ECECF1')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                  Text(t.artist)
+                    .fontSize(10)
+                    .fontColor('#8B8B98')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Text(this.fmt(t.durationMs))
+                  .fontSize(9.5)
+                  .fontColor('#6B6B78')
+              }
+              .width('100%')
+              .height(56)
+              .padding({ left: 10, right: 14 })
+              .onClick(() => {
+                this.playTrack(t, this.plSearchResults());
+              })
+            }
+          }, (t: Track) => trackKey(t))
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#07070A')
   }
 
   // ---------------------------------------------------------------- 设置
@@ -5378,6 +5572,9 @@ struct Index {
         }
         if (this.plDetail !== null) {
           this.PlaylistDetailSheet()
+        }
+        if (this.plSearch) {
+          this.PlaylistSearchPage()
         }
         if (this.showMenu) {
           this.MenuDrawer()

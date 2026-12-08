@@ -97,12 +97,15 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
@@ -4098,6 +4101,8 @@ private fun PlaylistDetailPage(
     val density = LocalDensity.current
     val pullPx = with(density) { 110.dp.toPx() }
     val edgePx = with(density) { 80.dp.toPx() }
+    // 歌单内搜索：整屏页，不弹小窗；关掉后仍停在这个歌单
+    var search by remember(detail.playlist.id) { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -4157,6 +4162,15 @@ private fun PlaylistDetailPage(
                     10,
                 )
             }
+            // 歌单动辄几百首，靠滚找歌太慢；这里只搜当前歌单，不跳到全局搜索
+            IconButton(onClick = { search = true }) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = "搜索歌单",
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
 
         when {
@@ -4206,6 +4220,172 @@ private fun PlaylistDetailPage(
                             DimText(t.artist.ifBlank { "未知歌手" }, 10)
                         }
                         DimText(t.durationLabel, 10)
+                    }
+                }
+            }
+        }
+
+        // 搜索整屏盖在歌单上：返回时只收搜索，歌单还在原处
+        if (search) {
+            Dialog(
+                onDismissRequest = { search = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                PlaylistSearchPage(
+                    api = api,
+                    playlistName = detail.playlist.name,
+                    songs = merged,
+                    playingId = playingId,
+                    onPlay = { t, l -> onPlay(t, l) },
+                    onBack = { search = false },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 歌单内搜索（整屏）。
+ *
+ * 只过滤传进来的这一个歌单，不发请求：几百首在内存里过一遍比等网络快得多，
+ * 断网也能用。点结果就从**当前结果集**开始连播，符合「搜出来就是想听这几首」。
+ */
+@Composable
+private fun PlaylistSearchPage(
+    api: Api,
+    playlistName: String,
+    songs: List<Track>,
+    playingId: Long?,
+    onPlay: (Track, List<Track>) -> Unit,
+    onBack: () -> Unit,
+) {
+    var q by remember { mutableStateOf("") }
+    val key = q.trim()
+    val results = remember(key, songs) {
+        if (key.isEmpty()) emptyList()
+        else songs.filter {
+            it.title.contains(key, ignoreCase = true) ||
+                it.artist.contains(key, ignoreCase = true) ||
+                it.album.contains(key, ignoreCase = true)
+        }
+    }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        // 进来就能打字，不用再点一下输入框；Dialog 挂载稍慢，等一帧再要焦点
+        delay(120)
+        runCatching { focus.requestFocus() }
+        keyboard?.show()
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF07070A))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "收起",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("搜索", color = GYText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                DimText("歌单 · ${playlistName}", 10)
+            }
+        }
+
+        OutlinedTextField(
+            value = q,
+            onValueChange = { q = it },
+            placeholder = { Text("歌名、歌手、专辑", color = GYDim, fontSize = 13.sp) },
+            leadingIcon = { Text("⌕", color = GYDim, fontSize = 18.sp) },
+            trailingIcon = {
+                if (q.isNotBlank()) {
+                    TextButton(
+                        onClick = { q = "" },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) { Text("×", color = GYDim, fontSize = 17.sp) }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .focusRequester(focus),
+        )
+
+        when {
+            key.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "输入关键词，只搜这个歌单里的 ${songs.size} 首",
+                    color = GYDim,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("这个歌单里没有匹配的歌", color = GYDim, fontSize = 12.5.sp)
+            }
+
+            else -> {
+                Text(
+                    "${results.size} 首匹配",
+                    color = GYDim,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(start = 22.dp, top = 8.dp, bottom = 2.dp),
+                )
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    itemsIndexed(results, key = { _, t -> t.id }) { i, t ->
+                        val on = t.id == playingId
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
+                                .clickable {
+                                    // 点歌就收起键盘，别让它一直压着列表
+                                    keyboard?.hide()
+                                    onPlay(t, results)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (on) "▮▮" else "${i + 1}",
+                                color = if (on) GYPrimary else GYDim,
+                                fontSize = 10.sp,
+                                modifier = Modifier.width(22.dp),
+                                textAlign = TextAlign.Center,
+                            )
+                            CoverBox(t.title, 40, t.id.toInt(), api.coverOf(t), radius = 9)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.title,
+                                    color = if (on) GYPrimary else GYText,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                DimText(t.artist.ifBlank { "未知歌手" }, 10)
+                            }
+                            DimText(t.durationLabel, 10)
+                        }
                     }
                 }
             }
