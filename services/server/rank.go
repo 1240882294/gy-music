@@ -160,8 +160,99 @@ func (a *App) rankSnapshot(ctx context.Context, b rankBoard, force bool) (rankSn
 		}
 		return rankSnapshot{}, "", err
 	}
+
+	// 回源成功后顺手补封面。补完再落库，后面一整周都不用再查。
+	// 封顶 8 秒：客户端读超时 15 秒，得给 setAVMetadata 之类留余量；
+	// 补不上就留空，列表照样能用，不能让首页等它。
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	a.fillRankCovers(cctx, fresh.Items)
+	ccancel()
+
 	a.saveRank(context.WithoutCancel(ctx), fresh)
 	return fresh, "", nil
+}
+
+// fillRankCovers 给榜单条目补封面。
+//
+// 酷我/酷狗的榜单接口本身不带封面（酷我只给了 albumid，且拼不出可用的
+// CDN 地址，试过 img1.kuwo.cn/star/albumcover/<id>.jpg 这类规则全是 404），
+// 所以只能借 SQMusic 的搜索接口按「歌名 + 歌手」回查一次。
+//
+// 只补前 30 条——客户端最多也就展示 30 条；并发 4，总时长由调用方的
+// ctx 封顶。补到的结果随快照一起落库，一周内不再回查。
+func (a *App) fillRankCovers(ctx context.Context, items []OnlineSong) {
+	n := len(items)
+	if n > 30 {
+		n = 30
+	}
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+
+	for i := 0; i < n; i++ {
+		if strings.TrimSpace(items[i].Cover) != "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			list := a.searchCandidates(ctx, "kw", items[i].Title, items[i].Artist, 2)
+			for _, c := range list {
+				if strings.TrimSpace(c.Cover) == "" {
+					continue
+				}
+				if !sameSong(c.Title, items[i].Title) {
+					continue
+				}
+				items[i].Cover = c.Cover
+				return
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+// sameSong 松比对：榜单标题常带「(Live)」「(电视剧xx片尾曲)」这类后缀，
+// 搜索回来的标题也可能加料。去掉括号内容、标点和空白后互相包含，就算同一首。
+func sameSong(a, b string) bool {
+	x, y := normSongKey(a), normSongKey(b)
+	if x == "" || y == "" {
+		return false
+	}
+	if x == y {
+		return true
+	}
+	return strings.Contains(x, y) || strings.Contains(y, x)
+}
+
+func normSongKey(s string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r == '(' || r == '（' || r == '[' || r == '【':
+			depth++
+		case r == ')' || r == '）' || r == ']' || r == '】':
+			if depth > 0 {
+				depth--
+			}
+		case depth > 0:
+			// 括号里的内容直接丢
+		case r == ' ' || r == '-' || r == '_' || r == '·' || r == ',' || r == '，':
+			// 分隔符也丢
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (a *App) loadRank(ctx context.Context, bang string) (rankSnapshot, bool) {

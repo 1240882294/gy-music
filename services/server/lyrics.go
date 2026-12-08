@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dhowden/tag"
@@ -72,7 +76,117 @@ func (a *App) handleLyrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, 200, Lyrics{Source: "none", Lines: []LyricLine{}})
+	// ------------------------------------------------------------- 在线补词
+	//
+	// 本地没有词（没有同名 .lrc、也没内嵌）时，按「歌名 + 歌手」去在线音源找一次，
+	// 找到就回填 lyric_cache：第一次请求慢几秒，之后同一首直接读库，
+	// 断网也能给出来。这是「本地歌没词就走网上」的那条路。
+	//
+	// 注意这里用 WithoutCancel：在线取词要靠上游接口，客户端中途切歌、
+	// 或者 HTTP 连接提前关掉都不应该把已经发出的查询打断——查到了还是要存下来。
+	ctx := context.WithoutCancel(r.Context())
+
+	if cached, src, ok := a.loadLyricCache(ctx, id); ok {
+		if wantLRC(r) {
+			writeLRC(w, cached)
+			return
+		}
+		writeJSON(w, 200, Lyrics{Source: src, Lines: cached})
+		return
+	}
+
+	// 12 秒封顶：客户端读超时是 15 秒，必须比它短，否则用户先看到「请求失败」
+	qctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	src0 := a.defaultSource(qctx)
+	lines, hint, used := a.resolveOnlineLyric(qctx, src0, "", title, artist)
+	if len(lines) > 0 {
+		a.saveLyricCache(ctx, id, used, lines)
+		if wantLRC(r) {
+			writeLRC(w, lines)
+			return
+		}
+		writeJSON(w, 200, Lyrics{Source: used, Lines: lines})
+		return
+	}
+
+	writeJSON(w, 200, Lyrics{Source: "none", Lines: []LyricLine{}, Hint: hint})
+}
+
+// wantLRC 判断调用方要不要纯文本 .lrc（?format=lrc）。
+// 客户端展示用不到它，是给「把词导到本地播放器」这类场景留的口子。
+func wantLRC(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "lrc")
+}
+
+// writeLRC 把结构化的行还原成标准 LRC 文本。
+// 纯文本词（timeMs < 0）不写时间轴，直接一行一句。
+func writeLRC(w http.ResponseWriter, lines []LyricLine) {
+	var b strings.Builder
+	for _, ln := range lines {
+		if ln.TimeMS >= 0 {
+			ms := ln.TimeMS
+			b.WriteString("[")
+			b.WriteString(twoDigits(ms / 60000))
+			b.WriteString(":")
+			b.WriteString(twoDigits(ms % 60000 / 1000))
+			b.WriteString(".")
+			b.WriteString(twoDigits(ms % 1000 / 10))
+			b.WriteString("]")
+		}
+		b.WriteString(ln.Text)
+		b.WriteString("\n")
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", "inline; filename=\"lyrics.lrc\"")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func twoDigits(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
+}
+
+func (a *App) loadLyricCache(ctx context.Context, id int64) ([]LyricLine, string, bool) {
+	if a.db == nil {
+		return nil, "", false
+	}
+	var raw []byte
+	var src string
+	err := a.db.QueryRowContext(ctx,
+		`SELECT payload, source FROM lyric_cache WHERE track_id = $1`, id).Scan(&raw, &src)
+	if err != nil {
+		return nil, "", false
+	}
+	var lines []LyricLine
+	if json.Unmarshal(raw, &lines) != nil || len(lines) == 0 {
+		return nil, "", false
+	}
+	return lines, src, true
+}
+
+func (a *App) saveLyricCache(ctx context.Context, id int64, source string, lines []LyricLine) {
+	if a.db == nil || len(lines) == 0 {
+		return
+	}
+	raw, err := json.Marshal(lines)
+	if err != nil {
+		return
+	}
+	if source == "" {
+		source = "online"
+	}
+	_, err = a.db.ExecContext(ctx, `
+		INSERT INTO lyric_cache (track_id, source, payload, fetched_at) VALUES ($1, $2, $3, now())
+		ON CONFLICT (track_id) DO UPDATE SET source = $2, payload = $3, fetched_at = now()`,
+		id, source, raw)
+	if err != nil {
+		log.Printf("save lyric cache %d: %v", id, err)
+	}
 }
 
 // handleLyricIndex 让管理后台/客户端能看到歌词索引建了多少个文件、覆盖哪些目录。

@@ -14,9 +14,21 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.11';
+const APP_VERSION: string = '0.10.12';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.12',
+    date: '2026-12-08',
+    title: 'Dock 贴底固定、榜单封面、本地歌自动补词',
+    notes: [
+      '修复 Dock 被顶上去、下方空出一条黑：底部安全区被算了两次，现在只按窗口内容区排',
+      '去掉根层「左滑打开菜单」手势：它和横向卡片的滚动手势打架，滑动时整页会跟着偏一下再弹回',
+      '热歌榜条目补齐封面：服务端按歌名+歌手回查一次，结果随榜单快照存一周',
+      '本地歌没有歌词时自动联网搜词，服务端落库缓存，第二次秒开；客户端也存一份，断网可看',
+      '歌词页「重新取词」会先清掉本地缓存再重新拉'
+    ]
+  },
   {
     version: '0.10.11',
     date: '2026-12-08',
@@ -241,13 +253,18 @@ struct Index {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.ctx = ctx;
     window.getLastWindow(ctx).then((w: window.Window) => {
-      try {
-        const area = w.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-        const h = px2vp(area.bottomRect.height);
-        this.bottomInset = h > 0 ? h : 0;
-      } catch (e) {
-        this.bottomInset = 0;
-      }
+      /*
+       * 底部不需要再让一次。
+       *
+       * 窗口没有开沉浸式（EntryAbility 里刻意没调 setWindowLayoutFullScreen），
+       * 页面拿到的 100% 高度已经是「去掉状态栏与导航条」之后的内容区，
+       * 底部本来就停在手势条上方。之前又按 TYPE_NAVIGATION_INDICATOR 减了一次，
+       * 等于让了两遍：Dock 被顶上去一截、下面空出一条黑，
+       * 播放页的页码点也跟着往上飘。
+       *
+       * 只有真正全屏时才需要这个值，所以这里固定 0，保留字段是为了以后开沉浸式时好用。
+       */
+      this.bottomInset = 0;
       try {
         const ww = px2vp(w.getWindowProperties().windowRect.width);
         if (ww > 0) {
@@ -623,26 +640,52 @@ struct Index {
     this.lyricKey = key;
     this.lyricHint = '';
     let lines: LyricLine[] = [];
-    if (!online(t)) {
+
+    /*
+     * 取词顺序：本地快照 → 服务端（服务端没有会自己去网上找并存下来）
+     *   → 在线词库直连（服务端够不着时的兜底）。
+     *
+     * 第一次遇到「本地文件没词」的歌，服务端要回源搜一次，会慢几秒，
+     * 所以先把「正在联网找歌词」挂到 hint 上，别让用户以为卡死。
+     * 拿到的词会写进 filesDir/offline/api/lyrics-*.json，下次断网也有。
+     */
+    const snap = this.cache.get('lyrics-' + key);
+    if (snap.length > 0) {
       try {
-        lines = await this.api.lyrics(t.id);
+        lines = JSON.parse(snap) as LyricLine[];
       } catch (e) {
         lines = [];
       }
     }
+
     if (lines.length === 0) {
-      try {
-        lines = await this.api.onlineLyrics(t);
-      } catch (e) {
-        lines = [];
+      if (!online(t)) {
+        this.lyricHint = '正在联网找歌词…';
+        try {
+          lines = await this.api.lyrics(t.id);
+        } catch (e) {
+          lines = [];
+        }
+      }
+      if (lines.length === 0) {
+        if (!online(t)) {
+          this.lyricHint = '本地没有词，正在网上搜…';
+        }
+        try {
+          lines = await this.api.onlineLyrics(t);
+        } catch (e) {
+          lines = [];
+        }
+      }
+      if (lines.length > 0) {
+        this.cache.put('lyrics-' + key, JSON.stringify(lines));
       }
     }
+
     // 期间又切歌了，别把上一首的词贴到这一首上
     if (this.lyricKey !== key) return;
     this.lyrics = lines.slice();
-    if (lines.length === 0) {
-      this.lyricHint = '这首暂时没有找到歌词';
-    }
+    this.lyricHint = lines.length === 0 ? '这首暂时没有找到歌词' : '';
   }
 
   togglePlay(): void {
@@ -2024,7 +2067,7 @@ struct Index {
       .backgroundColor('#14FFFFFF')
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 4, bottom: 6 + this.bottomInset })
+    .padding({ left: 14, right: 14, top: 4, bottom: 6 })
   }
 
   /** Dock 上方的迷你播放条：封面 + 歌名 + 播放键 + 队列键，点条目展开播放页 */
@@ -2965,7 +3008,11 @@ struct Index {
             .borderRadius(14)
             .backgroundColor('#14FFFFFF')
             .onClick(() => {
-              if (this.current !== null) this.loadLyrics(this.current);
+              // 手动重取：先把本地那份删掉，否则会原样读回旧结果
+              if (this.current !== null) {
+                this.cache.put('lyrics-' + trackKey(this.current), '');
+                this.loadLyrics(this.current);
+              }
             })
         }
         .width('100%')
@@ -3783,14 +3830,7 @@ struct Index {
           }
           .width('100%')
           .height('100%')
-          .gesture(
-            PanGesture({ distance: 60 })
-              .onActionEnd((event: GestureEvent) => {
-                if (event.offsetX < -80 && Math.abs(event.offsetY) < 80) {
-                  this.showMenu = true;
-                }
-              })
-          )
+
         }
         .width('100%')
         .height('100%')
