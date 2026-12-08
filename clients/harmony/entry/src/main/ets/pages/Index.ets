@@ -938,17 +938,13 @@ struct Index {
       this.showMenu = false;
       return true;
     }
-    if (this.showPlaylists || this.showAddTo) {
-      this.showPlaylists = false;
-      this.showAddTo = false;
-      return true;
-    }
-    if (this.showImport) {
-      this.showImport = false;
-      return true;
-    }
+    // 歌单详情叠在歌单列表之上：先收详情，再收列表，最后才退出
     if (this.plDetail !== null) {
       this.plDetail = null;
+      return true;
+    }
+    if (this.showPlaylists || this.showAddTo) {
+      this.closePlaylists();
       return true;
     }
     if (this.showSettings) {
