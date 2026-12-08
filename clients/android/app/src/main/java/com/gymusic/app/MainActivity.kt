@@ -93,6 +93,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.activity.compose.BackHandler
 import kotlin.math.abs
@@ -3579,6 +3581,18 @@ private fun PlaylistsDialog(
     // 点开某个歌单后，整个面板换成它的曲目
     var detail by remember { mutableStateOf<PlaylistDetail?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
+    // 打开中的歌单名：详情还没回来时先用它占个标题，避免先闪一下列表再跳到整屏页
+    var openingName by remember { mutableStateOf("") }
+    // 是从「我的」直接点歌单进来的：返回该回到「我的」，不是回到歌单列表
+    var fromOutside by remember { mutableStateOf(initialId != null) }
+
+    /** 详情页的「返回上一级」：从列表点进来的回列表，从「我的」点进来的直接关掉。 */
+    fun backFromDetail() {
+        detail = null
+        detailLoading = false
+        openingName = ""
+        if (fromOutside) onClose()
+    }
 
     fun reload() {
         scope.launch {
@@ -3591,8 +3605,10 @@ private fun PlaylistsDialog(
     }
 
     fun openDetail(p: Playlist) {
+        fromOutside = false
         scope.launch {
             detailLoading = true
+            openingName = p.name
             runCatching { api.playlistDetail(p.id) }
                 .onSuccess { detail = it }
                 .onFailure { msg = it.message ?: "打开歌单失败" }
@@ -3611,75 +3627,37 @@ private fun PlaylistsDialog(
         }
     }
 
+    // 歌单详情改成整屏页，不再套在列表弹窗里当二级面板：
+    // 333 首的歌单塞进 340dp 的框只能看见五行，找歌基本靠猜。
+    val d = detail
+    if (d != null || detailLoading) {
+        Dialog(
+            onDismissRequest = { backFromDetail() },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            if (d != null) {
+                PlaylistDetailPage(
+                    api = api,
+                    detail = d,
+                    loading = detailLoading,
+                    playingId = current?.id,
+                    onBack = { backFromDetail() },
+                    onPlay = { t, l -> onPlay(t, l) },
+                )
+            } else {
+                PlaylistOpeningPage(openingName, onBack = { backFromDetail() })
+            }
+        }
+        return
+    }
+
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                val d = detail
                 // 从设置里「导入外部歌单」进来时，哪怕正在放歌也按浏览模式显示，
                 // 不然标题会变成「当前歌曲：xxx」，用户找不到导入框。
                 val adding = current != null && !autoImport && !browse
-                if (d != null) {
-                    /* ---------------- 歌单详情 ---------------- */
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = { detail = null },
-                            contentPadding = PaddingValues(0.dp),
-                        ) { Text("‹ 返回", color = GYDim, fontSize = 13.sp) }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                d.playlist.name,
-                                color = GYText,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                            DimText(
-                                "${d.playlist.trackCount} 首" +
-                                    if (d.playlist.origin.isNotBlank()) " · 外部导入" else "",
-                                11,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-
-                    val merged = d.items + d.onlineItems.map { it.toTrack() }
-                    when {
-                        detailLoading -> Box(
-                            Modifier.fillMaxWidth().height(160.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { CircularProgressIndicator(color = GYPrimary) }
-
-                        merged.isEmpty() -> Box(
-                            Modifier.fillMaxWidth().height(140.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("这个歌单还没有歌", color = GYDim, fontSize = 13.sp)
-                        }
-
-                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
-                            items(merged, key = { it.id }) { t ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onPlay(t, merged) }
-                                        .padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(t.title, color = GYText, fontSize = 14.sp, maxLines = 1)
-                                        DimText(
-                                            t.artist + if (t.online) " · 在线" else "",
-                                            11,
-                                        )
-                                    }
-                                    Text(t.durationLabel, color = GYDim, fontSize = 10.sp)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    /* ---------------- 歌单列表 ---------------- */
+                /* ---------------- 歌单列表 ---------------- */
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "歌单",
@@ -3827,12 +3805,188 @@ private fun PlaylistsDialog(
                                 }
                             }
                         }
-                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onClose) { Text("关闭", color = GYDim) }
+                }
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 歌单详情（整屏） */
+
+/** 详情还在路上时先占满屏，避免「弹窗闪一下再变全屏」的跳变。 */
+@Composable
+private fun PlaylistOpeningPage(name: String, onBack: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF07070A))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(58.dp).padding(start = 4.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "收起",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Text(
+                name.ifBlank { "歌单" },
+                color = GYText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = GYPrimary)
+        }
+    }
+}
+
+
+/**
+ * 歌单详情整屏页。
+ *
+ * 视觉和播放队列对齐：序号 + 封面 + 歌名/歌手 + 时长，点哪首就从哪首连播。
+ * 顶部只留一个收起箭头，不放「返回」「关闭」两个按钮，退出靠手势：
+ *   · 列表在顶部时往下拖 → 回上一级
+ *   · 从屏幕左/右边缘往中间滑 → 同上
+ * 手势用 Final 阶段只读地观察，不消费事件，所以不会和 LazyColumn 的滚动打架。
+ */
+@Composable
+private fun PlaylistDetailPage(
+    api: Api,
+    detail: PlaylistDetail,
+    loading: Boolean,
+    playingId: Long?,
+    onBack: () -> Unit,
+    onPlay: (Track, List<Track>) -> Unit,
+) {
+    val merged = remember(detail) { detail.items + detail.onlineItems.map { it.toTrack() } }
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val pullPx = with(density) { 110.dp.toPx() }
+    val edgePx = with(density) { 80.dp.toPx() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF07070A))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .pointerInput(listState, merged.size) {
+                val w = size.width.toFloat()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var dy = 0f
+                    var dx = 0f
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Final)
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        dx += ch.positionChange().x
+                        dy = ch.position.y - down.position.y
+                    }
+                    val atTop = listState.firstVisibleItemIndex == 0 &&
+                        listState.firstVisibleItemScrollOffset == 0
+                    val fromEdge = down.position.x < w * 0.18f || down.position.x > w * 0.82f
+                    if (atTop && dy > pullPx && abs(dx) < pullPx) {
+                        onBack()
+                    } else if (fromEdge && abs(dx) > edgePx && abs(dx) > abs(dy)) {
+                        onBack()
+                    }
+                }
+            },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(58.dp).padding(start = 4.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "收起",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    detail.playlist.name,
+                    color = GYText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                DimText(
+                    "${merged.size} 首" +
+                        if (detail.playlist.origin.isNotBlank()) " · 外部导入" else "",
+                    10,
+                )
+            }
+        }
+
+        when {
+            loading && merged.isEmpty() -> Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator(color = GYPrimary) }
+
+            merged.isEmpty() -> Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) { Text("这个歌单还没有歌", color = GYDim, fontSize = 13.sp) }
+
+            else -> LazyColumn(
+                Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                itemsIndexed(merged, key = { _, t -> t.id }) { i, t ->
+                    val on = t.id == playingId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onPlay(t, merged) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (on) "▮▮" else "${i + 1}",
+                            color = if (on) GYPrimary else GYDim,
+                            fontSize = 10.sp,
+                            modifier = Modifier.width(22.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                        CoverBox(t.title, 40, t.id.toInt(), api.coverOf(t), radius = 9)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                t.title,
+                                color = if (on) GYPrimary else GYText,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            DimText(t.artist.ifBlank { "未知歌手" }, 10)
+                        }
+                        DimText(t.durationLabel, 10)
+                    }
                 }
             }
         }
