@@ -311,47 +311,58 @@ const App = {
 
   // ---------------- 用户 ----------------
   /**
-   * 本地曲库可见性开关。
+   * 本地曲库授权。
    *
-   * 这是「服务端主人」和「来蹭号的朋友」之间唯一的边界：
-   * 关掉后普通用户仍能在线听歌，但看不到硬盘上的文件。
+   * 这是「服务端主人」和「来蹭号的朋友」之间唯一的边界，而且**按账号**给：
+   * 每个人后面一个开关，谁能看硬盘上的文件、谁只能在线听歌，互不影响。
+   * 页面顶部那对按钮只是批量操作，个体差异随时可以再单独调。
    */
   async loadLibraryAccess() {
-    const btn = document.getElementById('lib-access-btn');
     try {
       const r = await this.api('/api/v1/system/library-access');
-      this.libAccess = !!r.allowUserLibrary;
+      this.libStats = { granted: r.granted || 0, total: r.total || 0 };
     } catch (err) {
-      if (btn) btn.textContent = '读取失败';
+      const el = document.getElementById('lib-access-stat');
+      if (el) el.textContent = '读取失败：' + err.message;
       return;
     }
     this.paintLibraryAccess();
   },
 
   paintLibraryAccess() {
-    const btn = document.getElementById('lib-access-btn');
-    if (!btn) return;
-    btn.textContent = this.libAccess ? '已开启 · 点此关闭' : '已关闭 · 点此开启';
-    btn.className = 'btn ' + (this.libAccess ? 'ghost' : 'primary');
+    const el = document.getElementById('lib-access-stat');
+    if (!el) return;
+    const s = this.libStats || { granted: 0, total: 0 };
+    el.textContent = s.total
+      ? `当前 ${s.granted} / ${s.total} 个普通用户拥有本地曲库权限`
+      : '还没有普通用户账号';
   },
 
-  async toggleLibraryAccess() {
-    const btn = document.getElementById('lib-access-btn');
-    if (btn) btn.disabled = true;
+  async setAllLibraryAccess(enabled) {
     try {
-      const r = await this.api('/api/v1/system/library-access', {
+      await this.api('/api/v1/system/library-access', {
         method: 'PUT',
-        body: JSON.stringify({ enabled: !this.libAccess }),
+        body: JSON.stringify({ enabled }),
       });
-      this.libAccess = !!r.allowUserLibrary;
-      this.paintLibraryAccess();
-      this.toast(this.libAccess
-        ? '已允许普通用户查看本地曲库'
-        : '已关闭：普通用户只能在线听歌');
+      this.toast(enabled ? '已允许全部普通用户查看本地曲库' : '已收回全部普通用户的曲库权限');
+      this.loadLibraryAccess();
+      this.loadUsers();
     } catch (err) {
       this.toast('设置失败：' + err.message, 'fail');
-    } finally {
-      if (btn) btn.disabled = false;
+    }
+  },
+
+  async setUserLibrary(id, allowed) {
+    try {
+      await this.api('/api/v1/users/' + id + '/library-access', {
+        method: 'PUT',
+        body: JSON.stringify({ allowed }),
+      });
+      this.toast(allowed ? '已授权查看本地曲库' : '已收回该账号的曲库权限');
+      this.loadUsers();
+      this.loadLibraryAccess();
+    } catch (err) {
+      this.toast(err.message, 'fail');
     }
   },
 
@@ -361,7 +372,7 @@ const App = {
       this.users = r.items || [];
       const rows = document.getElementById('user-rows');
       if (!this.users.length) {
-        rows.innerHTML = '<tr><td colspan="5" class="muted center">还没有用户</td></tr>';
+        rows.innerHTML = '<tr><td colspan="6" class="muted center">还没有用户</td></tr>';
         return;
       }
       rows.innerHTML = this.users.map((u) => `
@@ -372,6 +383,11 @@ const App = {
             ? '<span class="badge ok">管理员</span>'
             : '<span class="badge off">普通用户</span>'}</td>
           <td class="muted">${u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString('zh-CN') : '从未登录'}</td>
+          <td>${u.role === 'admin'
+            ? '<span class="badge ok">默认允许</span>'
+            : (u.libraryAccess
+              ? `<button class="link-btn ok" onclick="App.setUserLibrary(${u.id}, false)">已允许 · 点击收回</button>`
+              : `<button class="link-btn" onclick="App.setUserLibrary(${u.id}, true)">未允许 · 点击授权</button>`)}</td>
           <td class="right">
             <button class="link-btn" onclick="App.openUserModal(${u.id})">重置密码</button>
             <button class="link-btn danger" onclick="App.deleteUser(${u.id},'${esc(u.username)}')">删除</button>
@@ -379,7 +395,7 @@ const App = {
         </tr>`).join('');
     } catch (err) {
       document.getElementById('user-rows').innerHTML =
-        `<tr><td colspan="5" class="muted center">${esc(err.message)}</td></tr>`;
+        `<tr><td colspan="6" class="muted center">${esc(err.message)}</td></tr>`;
     }
   },
 

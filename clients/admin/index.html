@@ -148,18 +148,23 @@
       <div class="card">
         <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
           <div style="flex:1;min-width:240px">
-            <h3 style="margin:0 0 6px">允许普通用户查看本地曲库</h3>
+            <h3 style="margin:0 0 6px">本地曲库权限（按账号授权）</h3>
             <p class="muted" style="margin:0;line-height:1.7">
-              关闭后，普通用户只能在线听歌：看不到服务器上的音乐文件，歌单里的本地条目、本地收藏与播放历史也一并隐藏。
-              在线搜索、榜单、猜你想听、导入的外部歌单不受影响，听歌偏好照常记在各自账号下。
+              授权精确到每个人：在下表每个账号后面点「授权」或「收回」，互不影响。
+              获得授权的用户可以浏览、播放、下载服务器上的音乐文件（局域网内直连，速度最快）；
+              未授权的用户只能在线听歌，歌单、收藏、猜你喜欢照常记在自己账号下，缓存的歌曲只留在自己手机上。
             </p>
+            <p class="muted" id="lib-access-stat" style="margin:10px 0 0;font-weight:600">读取中…</p>
           </div>
-          <button class="btn ghost" id="lib-access-btn" onclick="App.toggleLibraryAccess()">加载中…</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn primary" onclick="App.setAllLibraryAccess(true)">全部允许</button>
+            <button class="btn ghost" onclick="App.setAllLibraryAccess(false)">全部收回</button>
+          </div>
         </div>
       </div>
       <div class="card">
         <table class="tbl">
-          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th><th style="width:150px"></th></tr></thead>
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th><th>本地曲库</th><th style="width:150px"></th></tr></thead>
           <tbody id="user-rows"><tr><td colspan="5" class="muted center">加载中…</td></tr></tbody>
         </table>
       </div>

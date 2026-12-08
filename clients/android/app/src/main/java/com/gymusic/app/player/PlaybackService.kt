@@ -1,6 +1,8 @@
 package com.gymusic.app.player
 
+import android.app.PendingIntent
 import android.content.ComponentName
+import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.datasource.DefaultDataSource
@@ -9,6 +11,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.gymusic.app.MainActivity
 import com.gymusic.app.data.Store
 import okhttp3.OkHttpClient
 
@@ -63,7 +66,22 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        session = MediaSession.Builder(this, player).build()
+        // 点系统媒体卡片（灵动岛/锁屏/耳机卡片）要能回到 App。
+        // 不设 sessionActivity 时，各家系统给的 PendingIntent 是空的，
+        // 表现就是「点了卡片毫无反应」。
+        val open = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(sessionActivity)
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

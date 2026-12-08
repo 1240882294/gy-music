@@ -15,9 +15,18 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.20';
+const APP_VERSION: string = '0.10.21';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.21',
+    date: '2026-12-08',
+    title: '曲库权限按账号授权',
+    notes: [
+      '管理员可在后台逐个账号开放本地曲库',
+      '未授权账号的提示改为「本账号」措辞'
+    ]
+  },
   {
     version: '0.10.20',
     date: '2026-12-08',
@@ -2407,10 +2416,10 @@ struct Index {
       if (this.libLocked) {
         Column({ space: 12 }) {
           Text('🔒').fontSize(30)
-          Text('本地曲库未对普通用户开放')
+          Text('本地曲库未对本账号开放')
             .fontSize(14)
             .fontColor('#ECECF1')
-          Text('服务器上的音乐文件只有管理员能看。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，收藏与播放记录也都记在你自己的账号下。')
+          Text('管理员没有给这个账号开放服务器上的音乐文件。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，歌单、收藏与播放记录都记在你自己的账号下，缓存的歌曲只留在本机。')
             .fontSize(11.5)
             .fontColor('#8B8B98')
             .lineHeight(18)

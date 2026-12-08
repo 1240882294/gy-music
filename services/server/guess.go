@@ -347,7 +347,7 @@ func (a *App) refreshDueGuess(ctx context.Context) {
 		// 预热时按这个用户真实权限算，避免把本地歌写进普通用户的快照
 		role := ""
 		_ = a.db.QueryRowContext(ctx, `SELECT role FROM users WHERE username = $1`, u).Scan(&role)
-		libOK := role == "admin" || a.userLibraryAllowed(ctx)
+		libOK := role == "admin" || a.userLibraryAllowed(ctx, u)
 		s, err := a.buildGuess(bctx, u, guessBuildCount, libOK)
 		cancel()
 		if err != nil {

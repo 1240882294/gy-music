@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.10.20"
+	version   = "0.10.21"
 	buildTime = "dev"
 )
 
@@ -307,9 +307,10 @@ func (a *App) routes() *Router {
 	r.Handle("GET", "/api/v1/users", true, a.handleListUsers)
 	r.Handle("POST", "/api/v1/users", true, a.handleCreateUser)
 	r.Handle("PATCH", "/api/v1/users/{id}", true, a.handleUpdateUser)
+	r.Handle("PUT", "/api/v1/users/{id}/library-access", true, a.handleSetUserLibraryAccess)
 	r.Handle("DELETE", "/api/v1/users/{id}", true, a.handleDeleteUser)
 
-	// 曲库访问控制：管理员可在后台开关「普通用户能否查看本地曲库」
+	// 曲库访问控制：按账号授权（后台用户页逐个开关），批量接口保留
 	r.Handle("GET", "/api/v1/system/library-access", true, a.handleGetLibraryAccess)
 	r.Handle("PUT", "/api/v1/system/library-access", true, a.handleSetLibraryAccess)
 

@@ -72,6 +72,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// 客户端据此决定要不要画「本地曲库」入口，省得点进去看 403
 		"allowUserLibrary": access.AllowUserLibrary,
 		"canReadLibrary":   access.CanReadLibrary,
+		"libraryAccess":    access.CanReadLibrary,
 	})
 }
 

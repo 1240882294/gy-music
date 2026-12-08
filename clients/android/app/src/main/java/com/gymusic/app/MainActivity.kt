@@ -97,6 +97,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -232,6 +233,10 @@ private fun Root(controller: MediaController?) {
     var radio by remember { mutableStateOf(true) }
     var ended by remember { mutableStateOf(false) }
     var extending by remember { mutableStateOf(false) }
+    // 系统媒体卡片（灵动岛/锁屏/耳机线控/车机）切歌后，播放器自己已经换了歌。
+    // 这里接住那一首，交给下面的 LaunchedEffect 补界面状态与上报，
+    // 不能直接重新 setMediaItem，否则会把整条队列冲掉。
+    var osSwitch by remember { mutableStateOf<Track?>(null) }
 
     // 搜索：输入停顿 300ms 再请求，避免每敲一个字打一次后端
     var query by remember { mutableStateOf("") }
@@ -270,6 +275,9 @@ private fun Root(controller: MediaController?) {
     // 普通用户默认看不到本地曲库：服务端返回 403，这里提前问一次，
     // 免得曲库页先闪一堆「加载失败」再变空。
     var libLocked by remember { mutableStateOf(false) }
+    // 权限被管理员改动后（比如刚点「授权」），不必重启 App：
+    // 回到前台再问一次，变了就 +1 触发整页重新加载。
+    var permTick by remember { mutableStateOf(0) }
     var favIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var favorites by remember { mutableStateOf<List<Track>>(emptyList()) }
     var history by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -289,8 +297,13 @@ private fun Root(controller: MediaController?) {
                     runCatching { AudioStore.localFile(t)?.delete() }
                     val pos = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
                     controller?.apply {
-                        setMediaItem(MediaItem.fromUri(api.streamUrl(t.id)), pos)
+                        // 只换掉这一条，队列其余部分要留着，否则系统卡片的
+                        // 上一曲 / 下一曲会跟着消失
+                        val i = currentMediaItemIndex
+                        val item = MediaItem.fromUri(api.streamUrl(t.id))
+                        if (i in 0 until mediaItemCount) replaceMediaItem(i, item) else setMediaItem(item)
                         prepare()
+                        seekTo(pos)
                         play()
                     }
                     Logs.add("player", "本地文件不可用，已回落在线的《${t.title}》：${e.errorCodeName}")
@@ -308,6 +321,13 @@ private fun Root(controller: MediaController?) {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) ended = true
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val id = mediaItem?.mediaId?.toLongOrNull() ?: return
+                if (id == current?.id) return
+                val t = queue.firstOrNull { it.id == id } ?: return
+                osSwitch = t
             }
         }
         controller?.addListener(listener)
@@ -336,6 +356,43 @@ private fun Root(controller: MediaController?) {
     }
 
     /**
+     * 把一首歌翻译成播放器的媒体项。
+     *
+     * 关键不只是「地址」：媒体项里带标题、歌手、封面，系统媒体卡片（灵动岛、
+     * 锁屏、车机）才显示得出歌名；而且整个队列都要塞进播放器，系统上的
+     * 「上一曲 / 下一曲」才有目标可切——只装一首时，卡片里连下一曲按钮都不出现。
+     */
+    fun mediaItemOf(t: Track): MediaItem {
+        val uri = AudioStore.localFile(t)?.let { android.net.Uri.fromFile(it).toString() }
+            ?: api.streamUrl(t)
+        val md = MediaMetadata.Builder()
+            .setTitle(t.title)
+            .setArtist(t.artist.ifBlank { "未知歌手" })
+            .setAlbumTitle(t.album.ifBlank { null })
+        api.coverOf(t)?.let { md.setArtworkUri(android.net.Uri.parse(it)) }
+        return MediaItem.Builder()
+            .setMediaId(t.id.toString())
+            .setUri(uri)
+            .setMediaMetadata(md.build())
+            .build()
+    }
+
+    /**
+     * 把当前队列整体装进播放器，从 [t] 这首的 [pos] 处开始。
+     *
+     * 以前每次只 setMediaItem 一首，播放器里永远只有一个条目，于是系统卡片
+     * 只有「上一曲（退回开头）」和「暂停」，没有下一曲，也没法往下切。
+     */
+    fun loadQueue(t: Track, pos: Long, autoplay: Boolean) {
+        val c = controller ?: return
+        val q = queue.ifEmpty { listOf(t) }
+        val idx = q.indexOfFirst { it.id == t.id }.coerceAtLeast(0)
+        c.setMediaItems(q.map { mediaItemOf(it) }, idx, pos.coerceAtLeast(0L))
+        c.prepare()
+        if (autoplay) c.play() else c.pause()
+    }
+
+    /**
      * 这首歌现在能不能放。
      *
      * 在线时一切都能试（失败了还有服务端兜底）；离线时只有磁盘上有文件的才行——
@@ -357,11 +414,9 @@ private fun Root(controller: MediaController?) {
             t.online -> queue = listOf(t)
             queue.none { it.id == t.id } -> queue = tracks
         }
-        controller?.apply {
-            setMediaItem(MediaItem.fromUri(playUrl(t)))
-            prepare()
-            play()
-        }
+        // playUrl 会顺手清掉「看着在、其实坏了」的缓存文件，先让它跑一遍
+        playUrl(t)
+        loadQueue(t, 0L, autoplay = true)
         playing = true
         resumePos = 0L
         playedMs = 0L
@@ -385,6 +440,29 @@ private fun Root(controller: MediaController?) {
         // 已经在本地/缓存里的不必再拉一遍——推荐里本地歌占一半，重复下载纯浪费流量。
         // 离线时当然也没法存，直接跳过。
         // 单独开 IO 协程，慢网也不会卡住播放。
+        if (Store.cacheAuto && !api.offline && AudioStore.localFile(t) == null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { AudioStore.cache(api.streamUrl(t), t) }
+                cacheTick += 1
+            }
+        }
+    }
+
+    // 系统端切歌（媒体卡片、锁屏、耳机线控、车机）后，把界面和账本对齐。
+    // 不重新装队列：播放器已经在那首上了，再 setMediaItems 会打断并重头开始。
+    LaunchedEffect(osSwitch) {
+        val t = osSwitch ?: return@LaunchedEffect
+        osSwitch = null
+        current = t
+        playing = true
+        playedMs = 0L
+        resumePos = 0L
+        Store.saveLast(t, 0L)
+        if (t.online) {
+            scope.launch { runCatching { api.reportOnlinePlay(t) } }
+        } else {
+            scope.launch { runCatching { api.reportPlay(t.id) } }
+        }
         if (Store.cacheAuto && !api.offline && AudioStore.localFile(t) == null) {
             scope.launch(Dispatchers.IO) {
                 runCatching { AudioStore.cache(api.streamUrl(t), t) }
@@ -422,8 +500,23 @@ private fun Root(controller: MediaController?) {
         error = "音质切到「${labels[step]}」，从 ${fmtMs(pos)} 接着放"
         Logs.add("player", "切音质：${t.title} → ${codes[step]}")
         controller?.apply {
-            setMediaItem(MediaItem.fromUri(api.onlineStreamUrl(next)), pos)
+            // 换码率必须绕开缓存，所以这里自己拼媒体项，不走 mediaItemOf 的「本地优先」；
+            // 同时只替换队列里的这一条，切歌回来仍按队列走。
+            val item = MediaItem.Builder()
+                .setMediaId(next.id.toString())
+                .setUri(api.onlineStreamUrl(next))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(next.title)
+                        .setArtist(next.artist.ifBlank { "未知歌手" })
+                        .apply { api.coverOf(next)?.let { setArtworkUri(android.net.Uri.parse(it)) } }
+                        .build(),
+                )
+                .build()
+            val i = currentMediaItemIndex
+            if (i in 0 until mediaItemCount) replaceMediaItem(i, item) else setMediaItem(item)
             prepare()
+            seekTo(pos)
             play()
         }
         playing = true
@@ -632,7 +725,7 @@ private fun Root(controller: MediaController?) {
         }
     }
 
-    LaunchedEffect(loggedIn) {
+    LaunchedEffect(loggedIn, permTick) {
         if (!loggedIn) return@LaunchedEffect
         loading = true
         error = ""
@@ -763,11 +856,9 @@ private fun Root(controller: MediaController?) {
         if (c.mediaItemCount > 0) return@LaunchedEffect
         // 断网且这首没缓存：界面上仍显示它，但不往播放器里装必然失败的流
         if (!playableNow(t)) return@LaunchedEffect
-        c.setMediaItem(MediaItem.fromUri(playUrl(t)), pos)
-        c.prepare()
-        c.pause()
-        playing = false
-    }
+        // 整条队列一起装回去，系统卡片的上一曲 / 下一曲重启后照样能切
+        loadQueue(t, pos, autoplay = false)
+        playing = false    }
 
     // 队列一变就落盘（切歌、加队列、换列表）。只写一条 JSON，几十 KB，
     // 比每次播放都写省得多——saveLast 那个每 3 秒跑一次的循环不带它。
@@ -805,6 +896,16 @@ private fun Root(controller: MediaController?) {
                 val pos = ctlState.value?.currentPosition ?: 0L
                 if (pos > 0) curState.value?.let { Store.saveLast(it, pos) }
             }
+            // 回前台重查一次曲库权限：管理员刚授权 / 收回，都能立刻生效
+            if (e == Lifecycle.Event.ON_START && loggedIn) {
+                scope.launch {
+                    val ok = runCatching { api.libraryAccess().canReadLibrary }.getOrNull() ?: return@launch
+                    if (ok == libLocked) {
+                        libLocked = !ok
+                        permTick += 1
+                    }
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
@@ -828,9 +929,7 @@ private fun Root(controller: MediaController?) {
             val start = Store.loadLast()
                 ?.takeIf { it.first.id == t.id }
                 ?.second ?: resumePos
-            c.setMediaItem(MediaItem.fromUri(playUrl(t)), start)
-            c.prepare()
-            c.play()
+            loadQueue(t, start, autoplay = true)
             playing = true
             return
         }
@@ -2989,15 +3088,15 @@ private fun LibraryLockedPage(onSearch: () -> Unit, onHome: () -> Unit) {
         Text("🔒", fontSize = 34.sp)
         Spacer(Modifier.height(14.dp))
         Text(
-            "本地曲库未对普通用户开放",
+            "本地曲库未对本账号开放",
             color = GYText,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "服务器上的音乐文件只有管理员能看。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，" +
-                "收藏与播放记录都记在你自己的账号下。",
+            "管理员没有给这个账号开放服务器上的音乐文件。你仍然可以在搜索、榜单、猜你想听和导入的歌单里在线听歌，" +
+                "歌单、收藏与播放记录都记在你自己的账号下，缓存的歌曲只留在本机。",
             color = GYDim,
             fontSize = 12.sp,
             lineHeight = 19.sp,

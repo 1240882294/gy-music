@@ -19,6 +19,9 @@ type User struct {
 	Role        string     `json:"role"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
+	// LibraryAccess：这个账号能不能读服务器本地曲库。
+	// 管理员恒为可用，这里的值只对普通用户有意义。
+	LibraryAccess bool `json:"libraryAccess"`
 }
 
 func (a *App) ensureAdmin(ctx context.Context) error {
@@ -43,9 +46,9 @@ func (a *App) findUserByName(ctx context.Context, name string) (User, string, er
 	var u User
 	var hash string
 	err := a.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, role, password_hash, created_at, last_login_at
+		SELECT id, username, display_name, role, password_hash, created_at, last_login_at, library_access
 		FROM users WHERE lower(username) = lower($1)`, name).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &hash, &u.CreatedAt, &u.LastLoginAt)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &hash, &u.CreatedAt, &u.LastLoginAt, &u.LibraryAccess)
 	return u, hash, err
 }
 
@@ -61,7 +64,7 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, username, display_name, role, created_at, last_login_at
+		SELECT id, username, display_name, role, created_at, last_login_at, library_access
 		FROM users ORDER BY id`)
 	if err != nil {
 		writeErr(w, 500, "db_error", err.Error())
@@ -72,7 +75,7 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.LastLoginAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.LastLoginAt, &u.LibraryAccess); err != nil {
 			writeErr(w, 500, "db_error", err.Error())
 			return
 		}
@@ -87,10 +90,11 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Username    string `json:"username"`
-		Password    string `json:"password"`
-		DisplayName string `json:"displayName"`
-		Role        string `json:"role"`
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		DisplayName   string `json:"displayName"`
+		Role          string `json:"role"`
+		LibraryAccess *bool  `json:"libraryAccess"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "bad_request", err.Error())
@@ -119,12 +123,16 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var u User
+	allow := in.LibraryAccess != nil && *in.LibraryAccess
+	if in.Role == "admin" {
+		allow = true // 管理员恒可读，库里存一份真值，降级后语义也一致
+	}
 	err = a.db.QueryRowContext(r.Context(), `
-		INSERT INTO users (username, display_name, role, password_hash)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, username, display_name, role, created_at`,
-		in.Username, in.DisplayName, in.Role, string(hash)).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+		INSERT INTO users (username, display_name, role, password_hash, library_access)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, username, display_name, role, created_at, library_access`,
+		in.Username, in.DisplayName, in.Role, string(hash), allow).
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.LibraryAccess)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			writeErr(w, http.StatusConflict, "username_taken", "用户名已存在")
@@ -147,9 +155,10 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Password    string `json:"password"`
-		DisplayName string `json:"displayName"`
-		Role        string `json:"role"`
+		Password      string `json:"password"`
+		DisplayName   string `json:"displayName"`
+		Role          string `json:"role"`
+		LibraryAccess *bool  `json:"libraryAccess"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "bad_request", err.Error())
@@ -188,6 +197,20 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Role == "admin" || in.Role == "user" {
 		_, _ = a.db.ExecContext(r.Context(), `UPDATE users SET role = $1 WHERE id = $2`, in.Role, id)
+	}
+	// 管理员恒可读；普通用户按这一列判断
+	if in.LibraryAccess != nil {
+		allow := *in.LibraryAccess
+		var curRole string
+		_ = a.db.QueryRowContext(r.Context(), `SELECT role FROM users WHERE id = $1`, id).Scan(&curRole)
+		if curRole == "admin" {
+			allow = true
+		}
+		if _, err := a.db.ExecContext(r.Context(), `UPDATE users SET library_access = $1 WHERE id = $2`, allow, id); err != nil {
+			writeErr(w, 500, "db_error", err.Error())
+			return
+		}
+		a.invalidateLibraryAccess()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
