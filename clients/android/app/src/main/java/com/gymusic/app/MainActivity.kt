@@ -202,6 +202,8 @@ private fun Root(controller: MediaController?) {
     var showNow by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
+    // 从设置里点「导入外部歌单」时，直接把粘贴框摊开，省掉再点一次「⤓ 导入」
+    var importOnOpen by remember { mutableStateOf(false) }
     // 插件中心从底部 tab 移到了设置里
     var showPlugins by remember { mutableStateOf(false) }
     // 右滑菜单：底部只留三个入口，其余都收在这里
@@ -1106,7 +1108,7 @@ private fun Root(controller: MediaController?) {
             )
         }
         if (showPlaylists && playlistTarget != null) {
-            PlaylistsDialog(api, playlistTarget, onClose = {
+            PlaylistsDialog(api, playlistTarget, autoImport = false, onClose = {
                 showPlaylists = false
                 playlistTarget = null
             }, onPlay = { t, l -> play(t, l) })
@@ -1146,7 +1148,16 @@ private fun Root(controller: MediaController?) {
             doneKeys = onlineDone + onlineSongs.filter { it.owned }
                 .map { it.source + ":" + it.id }
                 .toSet(),
-            onPlayOnline = { song -> play(song.toTrack(), listOf(song.toTrack())) },
+            // 点搜索结果里的在线歌：播起来并直接进播放页。
+            // 之前只换歌不跳页，用户点完停在原地，看着像没反应。
+            onPlayOnline = { song ->
+                val t = song.toTrack()
+                play(t, listOf(t))
+                if (current?.id == t.id) {
+                    showSearch = false
+                    showNow = true
+                }
+            },
             onDownloadOnline = { song ->
                 val k = song.source + ":" + song.id
                 if (k !in onlineBusy && k !in onlineDone) {
@@ -1179,6 +1190,17 @@ private fun Root(controller: MediaController?) {
             onBack = { showSettings = false },
             onPlay = { t -> play(t, listOf(t)) },
             onOpenPlugins = { showSettings = false; showPlugins = true },
+            // 设置页整页接管，歌单弹窗在它后面才渲染，所以先关掉设置再弹
+            onOpenPlaylists = {
+                importOnOpen = false
+                showSettings = false
+                showPlaylists = true
+            },
+            onImportPlaylist = {
+                importOnOpen = true
+                showSettings = false
+                showPlaylists = true
+            },
             onLogout = {
                 Store.token = ""
                 showSettings = false
@@ -1280,7 +1302,10 @@ private fun Root(controller: MediaController?) {
             },
         )
         if (showPlaylists) {
-            PlaylistsDialog(api, current, onClose = { showPlaylists = false }, onPlay = { t, l -> play(t, l) })
+            PlaylistsDialog(api, current, autoImport = importOnOpen, onClose = {
+                showPlaylists = false
+                importOnOpen = false
+            }, onPlay = { t, l -> play(t, l) })
         }
         return
     }
@@ -1585,7 +1610,10 @@ private fun Root(controller: MediaController?) {
         LogsDialog(api, onClose = { showLogs = false })
     }
     if (showPlaylists) {
-        PlaylistsDialog(api, current, onClose = { showPlaylists = false }, onPlay = { t, l -> play(t, l) })
+        PlaylistsDialog(api, current, autoImport = importOnOpen, onClose = {
+                showPlaylists = false
+                importOnOpen = false
+            }, onPlay = { t, l -> play(t, l) })
     }
 }
 
@@ -3206,6 +3234,7 @@ private fun LibraryLockedPage(onSearch: () -> Unit, onHome: () -> Unit) {
 private fun PlaylistsDialog(
     api: Api,
     current: Track?,
+    autoImport: Boolean = false,
     onClose: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit = { _, _ -> },
 ) {
@@ -3216,7 +3245,7 @@ private fun PlaylistsDialog(
     var busy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     // 导入外部歌单：输入区内嵌，不再套一层 Dialog
-    var showImport by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(autoImport) }
     var importUrl by remember { mutableStateOf("") }
     var importMsg by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
@@ -3250,6 +3279,9 @@ private fun PlaylistsDialog(
         Surface(shape = RoundedCornerShape(22.dp), color = GYCard) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 val d = detail
+                // 从设置里「导入外部歌单」进来时，哪怕正在放歌也按浏览模式显示，
+                // 不然标题会变成「当前歌曲：xxx」，用户找不到导入框。
+                val adding = current != null && !autoImport
                 if (d != null) {
                     /* ---------------- 歌单详情 ---------------- */
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3320,7 +3352,7 @@ private fun PlaylistsDialog(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
-                        if (current == null) {
+                        if (!adding) {
                             TextButton(onClick = {
                                 showImport = !showImport
                                 importMsg = ""
@@ -3329,7 +3361,7 @@ private fun PlaylistsDialog(
                     }
                     Spacer(Modifier.height(3.dp))
                     DimText(
-                        if (current != null) "当前歌曲：${current.title}"
+                        if (adding) "当前歌曲：${current!!.title}"
                         else "点歌单可以看里面的歌；也能从 QQ / 酷狗 / 酷我 / 网易云导入",
                         12,
                     )
@@ -3427,7 +3459,7 @@ private fun PlaylistsDialog(
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable { if (current == null) openDetail(p) }
+                                        .clickable { if (!adding) openDetail(p) }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -3440,11 +3472,11 @@ private fun PlaylistsDialog(
                                         }
                                         DimText("${p.trackCount} 首", 11)
                                     }
-                                    if (current != null) {
+                                    if (adding) {
                                         TextButton(
                                             onClick = {
                                                 scope.launch {
-                                                    runCatching { api.addToPlaylist(p.id, current.id) }
+                                                    runCatching { api.addToPlaylist(p.id, current!!.id) }
                                                         .onSuccess {
                                                             msg = "已加入「${p.name}」"
                                                             reload()

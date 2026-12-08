@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -89,6 +91,9 @@ fun SettingsScreen(
     onPlay: (com.gymusic.app.data.Track) -> Unit = {},
     // 插件中心从底部 tab 挪进来了，从这里进二级页
     onOpenPlugins: () -> Unit = {},
+    // 歌单：查看/播放/新建，与「从外部链接导入」分开两个入口
+    onOpenPlaylists: () -> Unit = {},
+    onImportPlaylist: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -559,6 +564,91 @@ fun SettingsScreen(
                         )
                     }
                     Text("›", color = GYDim, fontSize = 16.sp)
+                }
+            }
+
+            // ---------------- 歌单 ----------------
+            // 之前歌单只在「我的」里，设置里找不到；导入外部歌单更是要先进歌单再点右上角，
+            // 藏得太深。这里给两个直入口，点「导入」直接把粘贴框摊开。
+            item { SectionTitle("歌单") }
+            item {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(GYCard),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenPlaylists() }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(GYPrimary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.Icon(
+                                androidx.compose.material.icons.Icons.Rounded.QueueMusic,
+                                contentDescription = null,
+                                tint = GYPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("我的歌单", color = GYText, fontSize = 13.sp)
+                            Text(
+                                "查看、播放、新建歌单",
+                                color = Color.White.copy(alpha = 0.32f),
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                        Text("›", color = GYDim, fontSize = 16.sp)
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 62.dp)
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.05f)),
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onImportPlaylist() }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(GYPrimary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.Icon(
+                                androidx.compose.material.icons.Icons.Rounded.AddLink,
+                                contentDescription = null,
+                                tint = GYPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("导入外部歌单", color = GYText, fontSize = 13.sp)
+                            Text(
+                                "QQ音乐 · 酷狗 · 酷我 · 网易云 的分享链接",
+                                color = Color.White.copy(alpha = 0.32f),
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                        Text("›", color = GYDim, fontSize = 16.sp)
+                    }
                 }
             }
 
