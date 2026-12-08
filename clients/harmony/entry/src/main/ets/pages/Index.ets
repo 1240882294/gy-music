@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.43';
+const APP_VERSION: string = '0.10.44';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -246,6 +246,7 @@ struct Index {
           this.searchHist = this.store.searchHistory();
           this.rankBang = this.store.rankBang;
           this.onlineQuality = this.store.onlineQuality;
+          this.syncPref();
           this.restoreQueue();
         });
         this.player.onPlayingChange = (p: boolean) => {
@@ -684,6 +685,7 @@ struct Index {
 
   async playTrack(t0: Track, list: Track[], startMs: number = 0): Promise<void> {
     // 先按设置里的在线音质定档，否则搜索接口带回来的最高码率会盖过偏好
+    this.syncPref();
     const t = this.prefQualityOf(t0);
     if (list.length > 0) {
       const q: Track[] = [];
@@ -890,6 +892,25 @@ struct Index {
       t.onlineQuality = codes[i];
     }
     return t;
+  }
+
+  /**
+   * 设置里的音质档位 → 服务端认的偏好枚举。
+   *
+   * 两套名字是历史原因：界面存的是 128k / 320k / flac，服务端认
+   * standard / high / lossless。以前没做这层翻译、也没把 pref 发出去，
+   * 服务端就按「客户端带来的最高码率」回源，设置里的开关形同虚设。
+   */
+  prefCode(q: string = this.onlineQuality): string {
+    if (q === '128k') return 'standard';
+    if (q === '320k') return 'high';
+    if (q === 'flac' || q === 'flac24bit') return 'lossless';
+    return 'auto';
+  }
+
+  /** 把偏好同步给 Api：取流、探测、下载入库都靠它定档 */
+  syncPref(): void {
+    this.api.pref = this.prefCode();
   }
 
   /** 长按歌单 → 改名或删除。删除只删歌单本身，曲库和本地文件都不动 */
@@ -1652,7 +1673,7 @@ struct Index {
     this.nowProbe = null;
     if (online(t)) {
       const key = trackKey(t) + '|' + str(t.onlineQuality);
-      this.api.onlineMediaInfo(t, this.onlineQuality).then((p: OnlineMediaInfo) => {
+      this.api.onlineMediaInfo(t, this.prefCode()).then((p: OnlineMediaInfo) => {
         if (this.current !== null && trackKey(this.current) + '|' + str(this.current.onlineQuality) === key) {
           this.nowProbe = p;
         }
@@ -1704,8 +1725,12 @@ struct Index {
     this.nowQuality = labels[step];
     // 切档不再弹提示：信息条上的音质名会自己变，够用户看到了
     try {
-      // 绕开本地缓存，否则会拿旧的码率文件顶上
+      // 绕开本地缓存，否则会拿旧的码率文件顶上。
+      // 这一次要「以手选的档为准」：临时把偏好让开，不然服务端会按设置那档回源。
+      const keepPref = this.api.pref;
+      this.api.pref = 'auto';
       const url = this.api.streamUrl(t);
+      this.api.pref = keepPref;
       await this.player.play(url, t.title, t.artist, trackKey(t), pos, this.coverOf(t));
       this.persistQueue();
     } catch (e) {
@@ -3599,7 +3624,13 @@ struct Index {
     .width('100%')
     .height('100%')
     // 手势：边缘右滑返回上一级；往下拉超过 90vp 收起播放页（和安卓一致）
-    .gesture(
+    /*
+     * 用 parallelGesture 而不是 gesture：播放页里套着 Swiper 和 Scroll，
+     * 子组件的滑动识别器会先抢走纵向手势，挂在上层的普通 gesture 基本收不到
+     * 回调——所以之前「往下拉」像没加一样。并行识别没有这个竞争。
+     * 歌词页本身要上下滚，下拉返回只在封面页生效。
+     */
+    .parallelGesture(
       GestureGroup(GestureMode.Parallel,
         PanGesture({ direction: PanDirection.Right, distance: 14 })
           .onActionStart((e: GestureEvent) => {
@@ -3610,9 +3641,12 @@ struct Index {
               this.back();
             }
           }),
-        PanGesture({ direction: PanDirection.Vertical, distance: 12 })
+        PanGesture({ direction: PanDirection.Vertical, distance: 20 })
           .onActionEnd((e: GestureEvent) => {
-            if (e.offsetY > 90) {
+            // 封面页往下拉是「收起」；歌词页那是滚歌词，不能退
+            if (this.nowTab !== 0) return;
+            if (Math.abs(e.offsetX) > 70) return;
+            if (e.offsetY > 100) {
               this.showNow = false;
               this.nowTab = 0;
             }
@@ -4078,7 +4112,14 @@ struct Index {
             .padding({ left: 14, right: 14 })
             .backgroundColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#10FFFFFF' : '#00000000')
             .onClick(() => {
-              this.playTrack(t, this.queue);
+              /*
+               * 队列页是盖在播放页之上的一层，点歌只换歌不收队列的话，
+               * 用户看到的还是这份列表——像是「点了没反应」。
+               * 这里明确换成这一首，然后把队列收起、直接把播放页翻上来。
+               */
+              this.playTrack(t, this.queue.slice());
+              this.showQueue = false;
+              this.showNow = true;
             })
           }
         }, (t: Track, i: number) => trackKey(t) + ':' + String(i))
@@ -4556,21 +4597,32 @@ struct Index {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        // 歌单内搜索入口：只搜这个歌单，不动全局搜索
-        Text('⌕')
-          .fontSize(19)
-          .fontColor('#B3FFFFFF')
-          .padding({ left: 8, right: 6, top: 6, bottom: 6 })
-          .onClick(() => {
-            this.plQuery = '';
-            this.plSearch = true;
-          })
+        // 歌单内搜索入口：只搜这个歌单，不动全局搜索。
+        // 做成 44×44 的圆形按钮——之前是一个细字符，点起来太吃力
+        Stack() {
+          Image($rawfile('ic/search.svg'))
+            .width(19)
+            .height(19)
+            .objectFit(ImageFit.Contain)
+            .fillColor('#E6FFFFFF')
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(20)
+        .backgroundColor('#14FFFFFF')
+        .margin({ left: 4, right: 6 })
+        .onClick(() => {
+          this.plQuery = '';
+          this.plSearch = true;
+        })
 
         if (this.plTracks.length > 0) {
           Text('▶ 全部')
             .fontSize(12)
             .fontColor('#C4B5FD')
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(16)
+            .backgroundColor('#C4B5FD1F')
             .onClick(() => {
               this.playFromPlaylist(this.plTracks[0], this.plTracks);
             })
@@ -4748,7 +4800,12 @@ struct Index {
       .padding({ left: 4, right: 12 })
 
       Row({ space: 6 }) {
-        Text('⌕').fontSize(17).fontColor('#8B8B98')
+        Image($rawfile('ic/search.svg'))
+          .width(16)
+          .height(16)
+          .objectFit(ImageFit.Contain)
+          .fillColor('#8B8B98')
+          .margin({ left: 2 })
         TextInput({ text: this.plQuery, placeholder: '歌名、歌手、专辑' })
           .placeholderColor('#6B6B78')
           .fontColor('#ECECF1')
@@ -5199,7 +5256,29 @@ struct Index {
     const vals: string[] = ['128k', '320k', 'flac', 'flac24bit'];
     this.onlineQuality = vals[i];
     this.store.setOnlineQuality(vals[i]);
+    this.syncPref();
+    // 队列里那些带着旧码率的条目也一起改掉，否则往下播还是旧的一档
+    for (let k = 0; k < this.queue.length; k++) {
+      this.prefQualityOf(this.queue[k]);
+    }
     promptAction.showToast({ message: '在线音质已设为「' + QUALITIES[i] + '」' });
+    /*
+     * 正在放的这首也当场换档：不换的话要等下一首才听得出差别，
+     * 用户会当成「开关没生效」。从当前位置接着放，不打断听感。
+     */
+    const t = this.current;
+    if (t === null || !online(t)) return;
+    const pos = this.posMs;
+    this.prefQualityOf(t);
+    try {
+      const url = this.api.streamUrl(t);
+      this.player.play(url, t.title, t.artist, trackKey(t), pos, this.coverOf(t)).then(() => {
+        this.nowQuality = this.qualityTextOf(t);
+        this.loadNowInfo(t);
+      }).catch(() => {});
+    } catch (e) {
+      // 换档失败就继续放原来那条流，不动播放状态
+    }
   }
 
   // ---------------------------------------------------------------- 改名

@@ -136,6 +136,15 @@ export class Api {
   /** 服务器上设的显示名；没设过就是空串，界面回退到用户名 */
   displayName: string = '';
   role: string = 'user';
+  /**
+   * 「在线音质」偏好，用服务端认的枚举：standard / high / lossless / auto。
+   *
+   * 取流和探测都得带上它。只改客户端传的 quality 是不够的——搜索接口
+   * 给的 quality 是这首歌的最高档（多半是 FLAC），服务端在一档拿不到时会
+   * 回退到最高码率，于是设置里选「标准」照样放无损，看着像开关坏了。
+   * 带上 pref，服务端会按偏好那档回源，回退链也以它为先。
+   */
+  pref: string = 'auto';
   /** 最近一次请求是否走了离线快照 */
   offline: boolean = false;
   private store: preferences.Preferences | null = null;
@@ -509,7 +518,7 @@ export class Api {
       'album': t.album,
       'quality': str(t.onlineQuality),
       'qualities': '[]',
-      'pref': ''
+      'pref': this.pref
     };
     const text = await this.request('/api/v1/plugins/sqmusic/download',
       http.RequestMethod.POST, JSON.stringify(body));
@@ -572,10 +581,12 @@ export class Api {
    * 探测失败就抛；调用方吞掉即可，这一行是装饰信息，不该挡住播放。
    */
   async onlineMediaInfo(t: Track, pref: string = ''): Promise<OnlineMediaInfo> {
+    // 不传就按设置里的偏好探：显示出来的格式/体积要和实际在放的那一档对得上
+    const p = pref.length > 0 ? pref : this.pref;
     const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
       '&id=' + encodeURIComponent(str(t.onlineId)) +
       '&quality=' + encodeURIComponent(str(t.onlineQuality)) +
-      '&pref=' + encodeURIComponent(pref) +
+      '&pref=' + encodeURIComponent(p) +
       '&duration=' + t.durationMs +
       '&title=' + encodeURIComponent(str(t.title)) +
       '&artist=' + encodeURIComponent(str(t.artist));
@@ -658,6 +669,7 @@ export class Api {
       const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
         '&id=' + encodeURIComponent(str(t.onlineId)) +
         '&quality=' + encodeURIComponent(str(t.onlineQuality)) +
+        '&pref=' + encodeURIComponent(this.pref) +
         '&title=' + encodeURIComponent(t.title) +
         '&artist=' + encodeURIComponent(t.artist);
       return this.base + '/api/v1/plugins/sqmusic/stream?' + q + this.streamToken();
