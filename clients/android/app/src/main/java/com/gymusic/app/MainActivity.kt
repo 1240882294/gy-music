@@ -1800,10 +1800,22 @@ private fun Root(controller: MediaController?) {
                 openPlaylistId = null
             },
             onPlay = { t, l -> play(t, l) },
-            // 歌单内搜索点歌：和首页搜在线歌完全一致——插播进现有队列（播完接回原来那首），
-            // 不新起队列，播起来就直接进播放页。
-            // 歌单是 Dialog（独立窗口，永远盖在播放页之上），所以得先关掉再进。
-            onPlayOpenNow = { t, _ ->
+            // 歌单里点歌：以这份歌单为队列播起来，并直接进播放页。
+            // 歌单是 Dialog（独立窗口，永远盖在播放页之上），得先把它收起来，
+            // 否则播放页会被压在下面看不见。
+            onPlayOpenNow = { t, l ->
+                play(t, l)
+                if (current?.id == t.id) {
+                    showPlaylists = false
+                    importOnOpen = false
+                    openPlaylistId = null
+                    playlistTarget = null
+                    showNow = true
+                }
+            },
+            // 歌单内搜索结果点歌：和首页搜在线歌完全一致——插播进现有队列
+            // （播完接回原来那首），不新起队列，播起来就直接进播放页。
+            onInsertNow = { t ->
                 playAppend(t)
                 if (current?.id == t.id) {
                     showPlaylists = false
@@ -3734,8 +3746,10 @@ private fun PlaylistsDialog(
     browse: Boolean = false,
     onClose: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit = { _, _ -> },
-    // 歌单内搜索点歌：关掉歌单，直接进播放页
+    // 歌单里点歌：关掉歌单，直接进播放页
     onPlayOpenNow: ((Track, List<Track>) -> Unit)? = null,
+    // 歌单内搜索点歌：插播进现有队列，再进播放页
+    onInsertNow: ((Track) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<List<Playlist>>(emptyList()) }
@@ -3814,6 +3828,7 @@ private fun PlaylistsDialog(
                     onBack = { backFromDetail() },
                     onPlay = { t, l -> onPlay(t, l) },
                     onPlayOpen = onPlayOpenNow ?: onPlay,
+                    onPlayInsert = onInsertNow,
                 )
             } else {
                 PlaylistOpeningPage(openingName, onBack = { backFromDetail() })
@@ -4111,8 +4126,10 @@ private fun PlaylistDetailPage(
     playingId: Long?,
     onBack: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit,
-    // 搜索结果里点歌：播起来并直接进播放页（歌单列表里点歌只播放，不停在当前页）
+    // 歌单里点歌：播起来并直接进播放页
     onPlayOpen: (Track, List<Track>) -> Unit = onPlay,
+    // 歌单内搜索结果点歌：插播进现有队列（和首页搜在线歌一致）并进播放页
+    onPlayInsert: ((Track) -> Unit)? = null,
 ) {
     val merged = remember(detail) { detail.items + detail.onlineItems.map { it.toTrack() } }
     val listState = rememberLazyListState()
@@ -4214,7 +4231,7 @@ private fun PlaylistDetailPage(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable { onPlay(t, merged) }
+                            .clickable { onPlayOpen(t, merged) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -4254,7 +4271,7 @@ private fun PlaylistDetailPage(
                     playlistName = detail.playlist.name,
                     songs = merged,
                     playingId = playingId,
-                    onPlay = { t, l -> onPlayOpen(t, l) },
+                    onPlay = { t, _ -> onPlayInsert?.invoke(t) ?: onPlayOpen(t, merged) },
                     onBack = { search = false },
                 )
             }

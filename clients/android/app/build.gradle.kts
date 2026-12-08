@@ -11,8 +11,8 @@ android {
         applicationId = "com.gymusic.app"
         minSdk = 26          // 26+ 才稳定支持 MediaSession 的前台服务与通知样式
         targetSdk = 34
-        versionCode = 50
-        versionName = "0.10.40"
+        versionCode = 51
+        versionName = "0.10.41"
     }
 
     // 固定调试证书：仓库里自带一份，保证每次 CI 打出来的包签名一致，

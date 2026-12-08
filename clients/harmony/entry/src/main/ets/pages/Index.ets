@@ -16,7 +16,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.40';
+const APP_VERSION: string = '0.10.41';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -1039,6 +1039,19 @@ struct Index {
       next.push(t);
     }
     this.playTrack(t, next);
+    this.showNow = true;
+  }
+
+  /**
+   * 歌单里点歌：以这份歌单为队列播放，并直接进播放页。
+   * 歌单这几层浮层叠在播放页之上，得先全收起来，否则播放页被盖住。
+   */
+  playFromPlaylist(t: Track, list: Track[]): void {
+    this.playTrack(t, list);
+    this.plSearch = false;
+    this.plQuery = '';
+    this.plDetail = null;
+    this.closePlaylists();
     this.showNow = true;
   }
 
@@ -4730,7 +4743,7 @@ struct Index {
             .fontColor('#C4B5FD')
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .onClick(() => {
-              this.playTrack(this.plTracks[0], this.plTracks);
+              this.playFromPlaylist(this.plTracks[0], this.plTracks);
             })
         }
       }
@@ -4819,8 +4832,8 @@ struct Index {
               .height(56)
               .padding({ left: 10, right: 14 })
               .onClick(() => {
-                // 歌单里点一首就直接放，不用再进详情页
-                this.playTrack(t, this.plTracks);
+                // 歌单里点一首就直接放，并直接进播放页
+                this.playFromPlaylist(t, this.plTracks);
               })
             }
           }, (t: Track) => trackKey(t))
