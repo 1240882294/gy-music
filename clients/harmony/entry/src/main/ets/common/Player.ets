@@ -75,12 +75,18 @@ export class Player {
       this.session.on('play', () => {
         const p = this.player;
         if (p !== null && (p.state === 'paused' || p.state === 'prepared' || p.state === 'completed')) {
-          p.play();
+          p.play().catch((e: Error) => {
+            hilog.warn(0x0000, TAG, 'session play failed: %{public}s', e.message);
+          });
         }
       });
       this.session.on('pause', () => {
         const p = this.player;
-        if (p !== null && p.state === 'playing') p.pause();
+        if (p !== null && p.state === 'playing') {
+          p.pause().catch((e: Error) => {
+            hilog.warn(0x0000, TAG, 'session pause failed: %{public}s', e.message);
+          });
+        }
       });
       this.session.on('playNext', () => {
         this.onSkip(true);
@@ -227,7 +233,7 @@ export class Player {
    * 取封面并转成 PixelMap。桌面卡片的封面只认 PixelMap，
    * 直接给 URL 是不生效的，所以这里自己下载一次（400px 足够，别太大）。
    */
-  private async refreshCover(url: string): Promise<void> {
+  private async refreshCover(url: string, id: string): Promise<void> {
     if (this.session === null || url.length === 0) return;
     if (url === this.coverUrl && this.coverPix !== null) return;
     const req = http.createHttp();
@@ -244,6 +250,10 @@ export class Player {
       const src = image.createImageSource(buf);
       const pix = await src.createPixelMap({ desiredSize: { width: 400, height: 400 } });
       await src.release();
+      // 下载期间已经切歌了：这张图属于上一首，丢掉，别把旧封面贴到新歌上
+      if (this.metaId !== id) {
+        return;
+      }
       this.coverPix = pix;
       this.coverUrl = url;
       this.applyMeta();
@@ -356,7 +366,7 @@ export class Player {
     // idle 下设 url 是唯一合法入口，随后 stateChange 会走 initialized
     try {
       p.url = url;
-      this.refreshCover(coverUrl);
+      this.refreshCover(coverUrl, this.metaId);
     } catch (e) {
       this.onError('切换音源失败：' + (e as Error).message);
     }
