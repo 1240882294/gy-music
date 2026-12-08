@@ -397,6 +397,26 @@ private fun Root(controller: MediaController?) {
     }
 
     /**
+     * 在线歌按设置里的「在线音质」定档。
+     *
+     * 搜索结果的 quality 是这首歌的**最高档**（很多直接是 FLAC/320k），
+     * 以前原样发给服务端，于是设置里选了「标准」也照样放 320k，看着像开关失效；
+     * 榜单条目不带码率，反倒在服务端按偏好走——同一个开关两套表现。
+     * 现在统一在起播前定档：有偏好就按偏好，只有「自动」才交给服务端挑。
+     */
+    fun prefQualityOf(t: Track): Track {
+        if (!t.online) return t
+        val codes = qualityCodes(t.onlineSource)
+        val want = when (Store.onlineQuality) {
+            "standard" -> codes[0]
+            "high" -> codes[1]
+            "lossless" -> codes[2]
+            else -> return t
+        }
+        return if (t.onlineQuality.equals(want, true)) t else t.copy(onlineQuality = want)
+    }
+
+    /**
      * 把当前队列整体装进播放器，从 [t] 这首的 [pos] 处开始。
      *
      * 以前每次只 setMediaItem 一首，播放器里永远只有一个条目，于是系统卡片
@@ -404,8 +424,12 @@ private fun Root(controller: MediaController?) {
      */
     fun loadQueue(t: Track, pos: Long, autoplay: Boolean) {
         val c = controller ?: return
-        val q = queue.ifEmpty { listOf(t) }
+        // 装队列前统一按「在线音质」定档：设置里改了偏好之后，队列里那些
+        // 带着旧码率的条目也会跟着换，不至于播到中途又听回 320k。
+        val q = queue.ifEmpty { listOf(t) }.map { prefQualityOf(it) }
+        if (q != queue) queue = q
         val idx = q.indexOfFirst { it.id == t.id }.coerceAtLeast(0)
+        if (idx in q.indices && q[idx] != current) current = q[idx]
         c.setMediaItems(q.map { mediaItemOf(it) }, idx, pos.coerceAtLeast(0L))
         c.prepare()
         if (autoplay) c.play() else c.pause()
@@ -457,37 +481,41 @@ private fun Root(controller: MediaController?) {
     }
 
     fun play(t: Track, list: List<Track>? = null) {
-        if (!playableNow(t)) {
-            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+        val target = prefQualityOf(t)
+        if (!playableNow(target)) {
+            error = "离线模式：《${target.title}》还没缓存，联网后即可播放"
             return
         }
-        current = t
+        current = target
         when {
-            !list.isNullOrEmpty() -> queue = list
+            !list.isNullOrEmpty() -> queue = list.map { if (it.id == target.id) target else it }
             // 单点一首在线歌：队列就它自己，但仍然允许「上一首/下一首」在
             // 外部列表里走——榜单点进来时 list 是有值的，不会走到这里。
-            t.online -> queue = listOf(t)
-            queue.none { it.id == t.id } -> queue = tracks
+            target.online -> queue = listOf(target)
+            queue.none { it.id == target.id } -> queue = tracks
         }
-        startPlay(t)
+        startPlay(target)
     }
 
     /**
      * 把一首歌「插」进当前队列，而不是替换整条队列。
      *
-     * 搜索里点一首在线歌就是这条路径：正在听的列表继续留着，新歌接在末尾，
-     * 从它开始往下走。之前传的是 listOf(t)，等于新建了一条只有一首的队列，
-     * 这首放完就直接停了，用户得回头再点一次。
+     * 搜索里点在线歌走这条路径。插入位置是**正在播的那首之前**：
+     * 点完先听这首，放完自动接回刚才那首——这样不会像以前那样排到队列末尾，
+     * 也不会出现「新歌放完就停」。
      */
     fun playAppend(t: Track) {
-        if (!playableNow(t)) {
-            error = "离线模式：《${t.title}》还没缓存，联网后即可播放"
+        val target = prefQualityOf(t)
+        if (!playableNow(target)) {
+            error = "离线模式：《${target.title}》还没缓存，联网后即可播放"
             return
         }
-        current = t
-        // 队列里已经有这首（比如刚从榜单点进来的）就原地播，不重复插
-        if (queue.none { it.id == t.id }) queue = queue + t
-        startPlay(t)
+        val anchor = current
+        val rest = queue.filterNot { it.id == target.id }
+        val at = if (anchor != null) rest.indexOfFirst { it.id == anchor.id } else -1
+        queue = if (at >= 0) rest.toMutableList().apply { add(at, target) } else rest + target
+        current = target
+        startPlay(target)
     }
 
     // 系统端切歌（媒体卡片、锁屏、耳机线控、车机）后，把界面和账本对齐。
@@ -531,7 +559,6 @@ private fun Root(controller: MediaController?) {
             return
         }
         val codes = qualityCodes(t.onlineSource)
-        val labels = listOf("128k", "320k", "无损")
         val step = (qualityStepOf(t) + 1) % codes.size
         val pos = controller?.currentPosition ?: 0L
         val next = t.copy(onlineQuality = codes[step])
@@ -539,7 +566,6 @@ private fun Root(controller: MediaController?) {
         // 队列里同一首要一起换，否则上一首/下一首又回到旧码率
         queue = queue.map { if (it.id == next.id) next else it }
         Store.saveLast(next, pos)
-        error = "音质切到「${labels[step]}」，从 ${fmtMs(pos)} 接着放"
         Logs.add("player", "切音质：${t.title} → ${codes[step]}")
         controller?.apply {
             // 换码率必须绕开缓存，所以这里自己拼媒体项，不走 mediaItemOf 的「本地优先」；

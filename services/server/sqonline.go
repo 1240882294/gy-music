@@ -446,6 +446,21 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 		return u, u != ""
 	}
 
+	// 用户在设置里选的音质优先。
+	//
+	// 以前是「先试客户端带来的 quality」，可搜索结果的 quality 是这首歌的**最高档**
+	// （很多是 FLAC/320k），于是设置里选了「标准」也永远被它顶掉，听起来就是
+	// 「开关没用」。榜单条目不带码率、走的是下面那条 pref 分支，所以同一个开关
+	// 在搜索和热歌里表现还不一致。现在统一：有偏好就按偏好要，偏好这档拿不到
+	// 再退回客户端给的码率。
+	if pref != "" && pref != "auto" {
+		if q := qualityPrefRate(pref, nil, source); q != "" && q != quality {
+			if u, ok := try(source, id, q); ok {
+				return u, nil
+			}
+		}
+	}
+
 	if u, ok := try(source, id, quality); ok {
 		return u, nil
 	}
@@ -465,15 +480,7 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 		// 没找到就继续走下面的常规流程，万一上游其实认这个 id
 	}
 
-	// 用户偏好：auto 或映射不出来就当没说
-	if pref != "" && pref != "auto" {
-		if q := qualityPrefRate(pref, nil, source); q != "" && q != quality {
-			if u, ok := try(source, id, q); ok {
-				return u, nil
-			}
-		}
-	}
-
+	// 偏好这档在上面已经试过了，这里只补「上游详情里的最高码率」。
 	if q := a.songQuality(ctx, source, id); q != "" && q != quality {
 		if u, ok := try(source, id, q); ok {
 			return u, nil
