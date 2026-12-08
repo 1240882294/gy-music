@@ -2899,6 +2899,7 @@ struct Index {
             Blank().height(14)
           }
           .width('100%')
+          .padding({ left: 16, right: 16 })
         }
         .layoutWeight(1)
         .width('100%')
