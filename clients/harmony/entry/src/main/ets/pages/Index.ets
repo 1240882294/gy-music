@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.42';
+const APP_VERSION: string = '0.10.43';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1652,7 +1652,7 @@ struct Index {
     this.nowProbe = null;
     if (online(t)) {
       const key = trackKey(t) + '|' + str(t.onlineQuality);
-      this.api.onlineMediaInfo(t).then((p: OnlineMediaInfo) => {
+      this.api.onlineMediaInfo(t, this.onlineQuality).then((p: OnlineMediaInfo) => {
         if (this.current !== null && trackKey(this.current) + '|' + str(this.current.onlineQuality) === key) {
           this.nowProbe = p;
         }
@@ -2566,8 +2566,11 @@ struct Index {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 8 })
 
-        Scroll() {
-          Column() {
+        // 用 List + 单个 ListItem 而不是 Scroll：Scroll 在内容比屏幕短时会把内容
+        // 垂直居中，歌少的时候列表会从半屏开始，看着像页面空了。List 永远从顶部排。
+        List() {
+          ListItem() {
+            Column() {
             if (this.tab === 0) {
               ForEach(this.tracks, (t: Track) => {
                 this.TrackRow(t, this.tracks)
@@ -2589,10 +2592,12 @@ struct Index {
               }, (t: Track) => trackKey(t))
             }
             Blank().height(16)
+            }
+            .width('100%')
           }
-          .width('100%')
         }
         .layoutWeight(1)
+        .width('100%')
         .scrollBar(BarState.Off)
       }
     }
@@ -2684,8 +2689,9 @@ struct Index {
     Column() {
       this.PageTitle('我的', '')
       Column() {
-        Scroll() {
-          Column() {
+        List() {
+          ListItem() {
+            Column() {
             /* ---------------- 欢迎卡 ---------------- */
             Row({ space: 14 }) {
               Text(this.displayName.slice(0, 1).toUpperCase())
@@ -2802,9 +2808,10 @@ struct Index {
             }
 
             Blank().height(14)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
           }
-          .width('100%')
-          .padding({ left: 16, right: 16 })
         }
         .layoutWeight(1)
         .width('100%')
@@ -3075,8 +3082,9 @@ struct Index {
       .width('100%')
       .padding({ left: 8, right: 16, top: 10, bottom: 8 })
 
-      Scroll() {
-        Column() {
+      List() {
+        ListItem() {
+          Column() {
           if (this.query.trim().length === 0) {
             if (this.searchHist.length > 0) {
               Row() {
@@ -3150,10 +3158,12 @@ struct Index {
             }
             Blank().height(20)
           }
+          }
+          .width('100%')
         }
-        .width('100%')
       }
       .layoutWeight(1)
+      .width('100%')
       .scrollBar(BarState.Off)
     }
     .width('100%')

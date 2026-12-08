@@ -73,6 +73,26 @@ export class Player {
       this.player = await media.createAVPlayer();
       this.session = await avSession.createAVSession(ctx, 'gymusic', 'audio');
       await this.session.activate();
+      /*
+       * 车机（HiCar）/ 控制中心的「回到应用」入口来自 AVSession 的 launchAbility。
+       * 不设的话，手机上锁屏卡片还能显示个标题，车机侧却经常整块留空——
+       * 因为它在拿不到回跳目标时会把媒体信息降级成占位。
+       */
+      try {
+        const launchInfo: wantAgent.WantAgentInfo = {
+          wants: [{
+            bundleName: ctx.abilityInfo.bundleName,
+            abilityName: ctx.abilityInfo.name
+          }],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: 200,
+          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+        };
+        const launchAgent = await wantAgent.getWantAgent(launchInfo);
+        await this.session.setLaunchAbility(launchAgent);
+      } catch (e) {
+        hilog.warn(0x0000, TAG, 'set launchAbility failed: %{public}s', (e as Error).message);
+      }
 
       this.player.on('stateChange', (state: media.AVPlayerState) => {
         this.handleState(state);

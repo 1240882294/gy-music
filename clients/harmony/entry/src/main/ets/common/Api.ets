@@ -187,13 +187,18 @@ export class Api {
     }
     let text = '';
     try {
-      const resp = await req.request(this.base + path, {
+      // 空 body 不传 extraData：DELETE 带一个空串时，有些系统版本会在发请求前
+      // 就抛「参数错误」，看起来像连不上服务器。
+      const opt: http.HttpRequestOptions = {
         method: method,
         header: header,
-        extraData: body,
         connectTimeout: 8000,
         readTimeout: readTimeout
-      });
+      };
+      if (body.length > 0) {
+        opt.extraData = body;
+      }
+      const resp = await req.request(this.base + path, opt);
       text = resp.result as string;
       if (resp.responseCode >= 200 && resp.responseCode < 300) {
         this.offline = false;
@@ -535,7 +540,19 @@ export class Api {
 
   /** 删歌单：只删歌单本身，子表由服务端 CASCADE，曲库文件不动 */
   async deletePlaylist(playlistId: number): Promise<void> {
-    await this.request('/api/v1/playlists/' + playlistId, http.RequestMethod.DELETE, '');
+    try {
+      // 带个空 JSON 体，和安卓端一致：服务端不读它，但部分系统版本对
+      // 完全无体的 DELETE 处理不一致
+      await this.request('/api/v1/playlists/' + playlistId, http.RequestMethod.DELETE, '{}');
+    } catch (e) {
+      // 请求报错时复核一次：真删掉了（响应丢了）就别再让用户点第二次
+      const list = await this.playlists();
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === playlistId) {
+          throw e as Error;
+        }
+      }
+    }
   }
 
   /**
@@ -554,11 +571,11 @@ export class Api {
    * 在线歌的格式与体积（播放页信息行用）。
    * 探测失败就抛；调用方吞掉即可，这一行是装饰信息，不该挡住播放。
    */
-  async onlineMediaInfo(t: Track): Promise<OnlineMediaInfo> {
+  async onlineMediaInfo(t: Track, pref: string = ''): Promise<OnlineMediaInfo> {
     const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
       '&id=' + encodeURIComponent(str(t.onlineId)) +
       '&quality=' + encodeURIComponent(str(t.onlineQuality)) +
-      '&pref=' +
+      '&pref=' + encodeURIComponent(pref) +
       '&duration=' + t.durationMs +
       '&title=' + encodeURIComponent(str(t.title)) +
       '&artist=' + encodeURIComponent(str(t.artist));
