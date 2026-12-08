@@ -316,7 +316,9 @@ const Search = {
         return;
       }
       sec.classList.remove('hidden');
-      $('#online-note').textContent = r.note || `${items.length} 首 · 点右侧「入库」会下载到服务器`;
+      $('#online-note').textContent = r.note || (GY.isAdmin()
+        ? `${items.length} 首 · 点右侧「入库」会下载到服务器`
+        : `${items.length} 首 · 点 ▶ 直接在线听`);
       box.innerHTML = items.map((x) => `
         <div class="rank-row">
           <span class="n">♪</span>
@@ -324,7 +326,7 @@ const Search = {
           <div class="m"><b>${esc(x.title)}</b><span>${esc([x.artist, x.album].filter(Boolean).join(' · '))}</span></div>
           <span class="row-badge online">${esc(x.quality || '在线')}</span>
           <button class="row-play" data-online-play="${esc(x.source)}|${esc(x.id)}" title="试听">▶</button>
-          <button class="row-play" data-online-add="${esc(x.source)}|${esc(x.id)}" title="入库到服务器">＋</button>
+          ${GY.isAdmin() ? `<button class="row-play" data-online-add="${esc(x.source)}|${esc(x.id)}" title="入库到服务器">＋</button>` : ''}
         </div>`).join('');
       this.onlineItems = items;
     } catch (e) {
