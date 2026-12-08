@@ -4,6 +4,7 @@ import { common, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const TAG = 'GYPlayer';
@@ -43,6 +44,10 @@ export class Player {
   private metaId: string = '';
   private coverUrl: string = '';
   private coverPix: image.PixelMap | null = null;
+  /** 当前音源（http 地址或本地绝对路径），用于判断「是不是同一首」 */
+  private curSource: string = '';
+  /** 本地播放时打开的 fd，换歌前必须关掉，否则泄漏 */
+  private curFd: number = -1;
 
   onPlayingChange: (playing: boolean) => void = (playing: boolean) => {};
   onFinish: () => void = () => {};
@@ -106,6 +111,17 @@ export class Player {
     } catch (e) {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
       this.ready = false;
+    }
+  }
+
+  private closeFd(): void {
+    if (this.curFd >= 0) {
+      try {
+        fileIo.closeSync(this.curFd);
+      } catch (e) {
+        hilog.warn(0x0000, TAG, 'close fd failed');
+      }
+      this.curFd = -1;
     }
   }
 
@@ -329,7 +345,8 @@ export class Player {
     }
     this.ensureBackground();
 
-    const same = p.url === url;
+    const isRemote = url.startsWith('http://') || url.startsWith('https://');
+    const same = this.curSource === url;
     if (same) {
       if (p.state === 'playing') return;
       if (p.state === 'paused') {
@@ -363,9 +380,28 @@ export class Player {
         hilog.warn(0x0000, TAG, 'reset failed: %{public}s', (e as Error).message);
       }
     }
-    // idle 下设 url 是唯一合法入口，随后 stateChange 会走 initialized
+    // reset 之后播放器已释放上一个源，这时才能安全关 fd
+    this.closeFd();
+
+    /**
+     * 设源必须在 idle 状态。远程直接给 url；
+     * 本地文件不能用 file://（AVPlayer 只认 fd:// 和网络地址，
+     * 传 file:// 会报 "The input parameter is not fd:// or network address"），
+     * 必须自己 open 出 fd 再给 fdSrc。
+     */
     try {
-      p.url = url;
+      if (isRemote) {
+        p.url = url;
+      } else {
+        const f = fileIo.openSync(url, fileIo.OpenMode.READ_ONLY);
+        this.curFd = f.fd;
+        p.fdSrc = {
+          fd: f.fd,
+          offset: 0,
+          length: fileIo.statSync(url).size
+        };
+      }
+      this.curSource = url;
       this.refreshCover(coverUrl, this.metaId);
     } catch (e) {
       this.onError('切换音源失败：' + (e as Error).message);
@@ -431,6 +467,7 @@ export class Player {
     } catch (e) {
       hilog.warn(0x0000, TAG, 'stop failed');
     }
+    this.closeFd();
     await this.session?.destroy();
     await this.player.release();
     this.player = null;

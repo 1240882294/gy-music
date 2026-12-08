@@ -14,9 +14,21 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.9';
+const APP_VERSION: string = '0.10.10';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.10',
+    date: '2026-12-08',
+    title: '修复本地缓存播放失败、边缘返回手势与歌词左右滑',
+    notes: [
+      '修复「播放失败：The input parameter is not fd:// or network address」：本地缓存改用 fdSrc 播放，AVPlayer 不认 file:// 协议',
+      '播放页两页改为 Swiper，左右滑动切封面/歌词，滑动不再时灵时不灵',
+      '边缘返回手势改由各页面自己接管，从左侧 64vp 内起手右滑即返回上一级',
+      '播放页背景改为不透明三层，不再透出首页文字',
+      '歌词页左右留白收窄，滑动手感更顺'
+    ]
+  },
   {
     version: '0.10.9',
     date: '2026-12-08',
@@ -129,6 +141,8 @@ struct Index {
   @State showPlaylists: boolean = false;
   @State showAddTo: boolean = false;
   @State showQueue: boolean = false;
+  /** 右滑返回的起手 X（vp），只有从边缘起手才算返回 */
+  @State edgeStartX: number = 9999;
   @State showSleep: boolean = false;
 
   @State detailTrack: Track | null = null;
@@ -475,8 +489,9 @@ struct Index {
 
   /** 有本地缓存就放本地，既省流量也保证断网可播 */
   urlOf(t: Track): string {
+    // 本地给绝对路径（Player 内部会 open 成 fd），远程给 http 地址
     const p = this.cache.audioPath(t);
-    if (p.length > 0) return 'file://' + p;
+    if (p.length > 0) return p;
     return this.api.streamUrl(t);
   }
 
@@ -496,7 +511,8 @@ struct Index {
     this.persistQueue();
 
     const local = this.cache.audioPath(t);
-    const url = local.length > 0 ? 'file://' + local : this.api.streamUrl(t);
+    // 本地文件传绝对路径，Player 里 open 成 fdSrc（AVPlayer 不认 file://）
+    const url = local.length > 0 ? local : this.api.streamUrl(t);
     // 第 6 个参数是封面：桌面卡片 / 锁屏 / 灵动岛要用它转 PixelMap
     await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverOf(t));
     this.afterPlay(t);
@@ -2230,6 +2246,17 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.back();
+          }
+        })
+    )
   }
 
   @Builder
@@ -2465,6 +2492,17 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.back();
+          }
+        })
+    )
   }
 
   @Builder
@@ -2508,20 +2546,26 @@ struct Index {
   @Builder
   NowPage() {
     Stack() {
-      // 背景：封面铺满 + 压暗，避免纯黑发闷
+      // 底：不透明深色，先把下层页面挡住（之前半透明会透出首页的文字）
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#07070A')
+      // 中：封面铺满做氛围
       if (this.current !== null && this.coverOf(this.current).length > 0) {
         Image(this.coverOf(this.current))
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
-          .opacity(0.2)
+          .opacity(0.24)
       }
+      // 上：竖向压暗，保证文字可读
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 180,
-          colors: [['#B307070A', 0.0], ['#E607070A', 0.4], ['#FF07070A', 1.0]]
+          colors: [['#CC07070A', 0.0], ['#E607070A', 0.45], ['#FF07070A', 1.0]]
         })
 
       Column() {
@@ -2585,10 +2629,27 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
           .justifyContent(FlexAlign.Center)
-        } else if (this.nowTab === 0) {
-          this.NowCoverView()
         } else {
-          this.NowLyricView()
+          // 左右各留 18vp：这段留给根层的边缘返回手势，Swiper 不抢
+          Column() {
+            Swiper() {
+              this.NowCoverView()
+              this.NowLyricView()
+            }
+            .index(this.nowTab)
+            .indicator(false)
+            .loop(false)
+            .duration(240)
+            .curve(Curve.EaseOut)
+            .width('100%')
+            .height('100%')
+            .onChange((idx: number) => {
+              this.nowTab = idx;
+            })
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .padding({ left: 18, right: 18 })
         }
 
         // 两页指示器
@@ -2613,6 +2674,17 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.back();
+          }
+        })
+    )
   }
 
   /** 播放页第 1 页：封面 + 信息 + 进度 + 控制 */
@@ -2853,8 +2925,8 @@ struct Index {
       .constraintSize({ minHeight: '100%' })
       .justifyContent(FlexAlign.Center)
     }
-    .layoutWeight(1)
     .width('100%')
+    .height('100%')
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
   }
@@ -2934,10 +3006,10 @@ struct Index {
           })
       }
       .width('100%')
-      .padding({ left: 26, right: 22, bottom: 6 })
+      .padding({ left: 20, right: 16, bottom: 6 })
     }
-    .layoutWeight(1)
     .width('100%')
+    .height('100%')
   }
 
   /** 播放队列页 */
@@ -3031,6 +3103,17 @@ struct Index {
     .height('100%')
     .padding({ bottom: this.bottomInset })
     .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.back();
+          }
+        })
+    )
   }
 
   @Builder
@@ -3496,6 +3579,17 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.back();
+          }
+        })
+    )
   }
 
   @Builder
@@ -3712,27 +3806,6 @@ struct Index {
           this.MenuDrawer()
         }
 
-        /**
-         * 左边缘右滑返回：只留 26vp 宽的感应条，透传点击（不会挡住左上角按钮），
-         * 从边缘往中间拉够 56vp 才触发，逐层关闭，不直接退到桌面。
-         */
-        if (this.showNow || this.showSearch || this.showDetail || this.showSettings ||
-          this.showMenu || this.showPlaylists || this.showAddTo) {
-          Row()
-            .width(26)
-            .height('100%')
-            .position({ x: 0, y: 0 })
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.Transparent)
-            .gesture(
-              PanGesture({ direction: PanDirection.Right, distance: 18 })
-                .onActionEnd((event: GestureEvent) => {
-                  if (event.offsetX > 56 && Math.abs(event.offsetY) < 110) {
-                    this.back();
-                  }
-                })
-            )
-        }
       }
 
       if (this.showSleep) {

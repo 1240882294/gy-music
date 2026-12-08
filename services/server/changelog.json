@@ -1,6 +1,17 @@
 {
-  "current": "0.10.9",
+  "current": "0.10.10",
   "history": [
+    {
+      "version": "0.10.10",
+      "date": "2026-12-08",
+      "title": "修复本地缓存播放、歌词左右滑与边缘返回",
+      "notes": [
+        "本地缓存改用 fdSrc 播放：AVPlayer 不认 file:// 协议，之前会报 The input parameter is not fd:// or network address",
+        "播放页两页改为 Swiper，左右滑动切封面/歌词",
+        "边缘返回改由各页面接管，左侧 64vp 内起手右滑即逐级返回",
+        "播放页背景改为不透明三层，不再透出首页文字"
+      ]
+    },
     {
       "version": "0.10.9",
       "date": "2026-12-08",
