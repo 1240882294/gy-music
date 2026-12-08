@@ -1234,6 +1234,9 @@ private fun Root(controller: MediaController?) {
             onRadio = { radio = !radio },
             onQueuePlay = { t -> play(t, queue) },
             // 下载到本地：整首拉到 downloads 目录，之后断网也能听
+            // 有本地曲库权限的人才能把服务器文件留一份到手机：
+            // 管理员恒有，普通用户看后台有没有给他授权
+            canDownload = Store.role == "admin" || !libLocked,
             downloaded = current!!.let { AudioStore.isDownloaded(it) },
             downloading = current!!.id in downloading,
             onDownload = {
@@ -2444,6 +2447,7 @@ private fun NowPlayingScreen(
     onRepeat: () -> Unit,
     onRadio: () -> Unit,
     onQueuePlay: (Track) -> Unit,
+    canDownload: Boolean,
     downloaded: Boolean,
     downloading: Boolean,
     onDownload: () -> Unit,
@@ -2864,9 +2868,9 @@ private fun NowPlayingScreen(
             )
             Spacer(Modifier.width(8.dp))
             Pill("加入歌单", on = false, onClick = onAdd)
-            // 下载只给管理员：普通用户不能在服务器曲库里留副本，
-            // 手机上的缓存走「设置 → 缓存」，不在这里给入口。
-            if (Store.role == "admin") {
+            // 只有拿到本地曲库权限的账号才给「下载」：没授权的人只能在线听，
+            // 边听边存的缓存走「设置 → 缓存」，那里只显示容量。
+            if (canDownload) {
                 Spacer(Modifier.width(8.dp))
                 Pill(
                     when {
