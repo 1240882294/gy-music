@@ -1709,7 +1709,7 @@ private fun Root(controller: MediaController?) {
             )
         }
 
-        // 底部导航：左边那颗圆钮是"正在播放"，右边胶囊装首页 / 曲库 / 我的
+        // 底部导航：首页 / 我的 分列两端，正在播的圆钮正中间（曲库不再占 tab）
         BottomDock(
             page = page,
             onSelect = { page = it },

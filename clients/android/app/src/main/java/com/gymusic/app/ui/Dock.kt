@@ -1,7 +1,11 @@
 package com.gymusic.app.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,13 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -38,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,19 +51,19 @@ import androidx.compose.ui.unit.sp
 /**
  * 底部导航。
  *
- * 版式按用户的要求改了：中间的圆形播放钮挪到最左边、独立成一颗；
- * 首页 / 曲库 / 我的 三个入口装进一颗胶囊。插件中心不再占 tab，移到设置里。
+ * 版式：首页 / 我的 分列两端，正在播的那颗圆钮正中间——一条胶囊，三等分，
+ * 圆钮坐在中间那一格上。曲库不再占 tab（从「我的」的曲库数字格仍然能进）。
  *
- * 为什么播放钮单独站左边：它跟"切页面"是两件事——一个是正在响的声音，
- * 一个是去哪看。混在一排里点错率很高，分开之后各按各的，一眼也能看出
- * 现在放的是哪首（圆钮里就是封面，外圈是进度）。
+ * 圆钮里是正在播的封面，播放时像唱片一样慢慢转、暂停就停住当前角度：
+ * 一眼就能分辨"在响"和"按了暂停"，不用再找一个三角形图标。
  */
-private data class DockItem(val label: String, val icon: ImageVector)
+private data class DockItem(val label: String, val icon: ImageVector, val page: Int)
 
+// page 沿用原来的编号：0 首页 / 1 曲库 / 2 我的。
+// 曲库页只是不占 dock 了，编号不动，免得把一堆 page = 1/2 的跳转全改一遍。
 private val dockItems = listOf(
-    DockItem("首页", Icons.Rounded.Home),
-    DockItem("曲库", Icons.Rounded.LibraryMusic),
-    DockItem("我的", Icons.Rounded.Person),
+    DockItem("首页", Icons.Rounded.Home, 0),
+    DockItem("我的", Icons.Rounded.Person, 2),
 )
 
 @Composable
@@ -72,26 +77,17 @@ fun BottomDock(
     progress: Float,
     onOpenNow: () -> Unit,
 ) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)
+            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp)
             .height(64.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        PlayOrb(
-            title = nowTitle,
-            seed = nowSeed,
-            cover = nowCover,
-            playing = playing,
-            progress = progress,
-            onClick = onOpenNow,
-        )
-        Spacer(Modifier.width(10.dp))
         Row(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .height(58.dp)
                 .clip(RoundedCornerShape(29.dp))
                 .background(
@@ -100,14 +96,31 @@ fun BottomDock(
                 .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(29.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            dockItems.forEachIndexed { i, item ->
-                DockCell(item, page == i) { onSelect(i) }
-            }
+            val home = dockItems[0]
+            val mine = dockItems[1]
+            DockCell(home, page == home.page) { onSelect(home.page) }
+            // 中间这一格不画图标，留给浮在上面的播放圆钮
+            Spacer(Modifier.weight(1f))
+            DockCell(mine, page == mine.page) { onSelect(mine.page) }
         }
+        PlayOrb(
+            title = nowTitle,
+            seed = nowSeed,
+            cover = nowCover,
+            playing = playing,
+            progress = progress,
+            onClick = onOpenNow,
+        )
     }
 }
 
-/** 左边那颗独立的播放圆钮：封面 + 进度环，点击直接进播放页。 */
+/**
+ * 正中间那颗播放钮：黑胶盘底 + 封面 + 进度环。
+ *
+ * 唱片的转动用 Animatable 而不是无限动画：暂停时组合里的 LaunchedEffect 被取消，
+ * 角度就停在最后那一帧，再按播放从原处接着转——不是"暂停就归零重来"。
+ * 换歌时 remember(seed) 换了一颗新的 Animatable，等于换一张唱片从头开始。
+ */
 @Composable
 private fun PlayOrb(
     title: String?,
@@ -117,42 +130,71 @@ private fun PlayOrb(
     progress: Float,
     onClick: () -> Unit,
 ) {
-    val scale by animateFloatAsState(if (playing) 1f else 0.96f, label = "orbScale")
+    val spin = remember(seed) { Animatable(0f) }
+    LaunchedEffect(spin, playing) {
+        if (!playing) return@LaunchedEffect
+        spin.animateTo(
+            targetValue = spin.value + 360f,
+            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
+        )
+    }
+    val scale by animateFloatAsState(if (playing) 1f else 0.95f, label = "orbScale")
     Box(
-        modifier = Modifier.size(64.dp).scale(scale),
+        modifier = Modifier.size(58.dp).scale(scale),
         contentAlignment = Alignment.Center,
     ) {
+        // 盘底：比胶囊高出一点点，看起来是"放"在上面，而不是嵌进一格
+        Box(
+            Modifier
+                .size(58.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF12121A))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+        )
         if (title != null) {
             CircularProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.size(58.dp),
                 color = if (playing) GYPrimary else GYPrimary.copy(alpha = 0.42f),
                 strokeWidth = 2.4.dp,
                 trackColor = Color.White.copy(alpha = 0.09f),
             )
-        }
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFFC4B5FD), Color(0xFF7C5CF5))))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClick,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (title != null) {
-                CoverBox(title, 52, seed, cover, radius = 26)
-            } else {
-                Icon(
-                    Icons.Rounded.MusicNote,
-                    contentDescription = "打开播放页",
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp),
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .graphicsLayer { rotationZ = spin.value }
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                CoverBox(title, 48, seed, cover, radius = 24)
+                // 一圈很淡的反光：圆形封面本身是对称的，光靠它转很难看出来，
+                // 拖一条高光随着转，肉眼才抓得住"它在转 / 它停住了"。
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.sweepGradient(
+                                0.00f to Color.White.copy(alpha = 0.20f),
+                                0.30f to Color.Transparent,
+                                0.72f to Color.Transparent,
+                                0.90f to Color.Black.copy(alpha = 0.24f),
+                                1.00f to Color.White.copy(alpha = 0.20f),
+                            ),
+                        ),
                 )
             }
+        } else {
+            Icon(
+                Icons.Rounded.MusicNote,
+                contentDescription = "打开播放页",
+                tint = Color.White,
+                modifier = Modifier.size(24.dp),
+            )
         }
     }
 }
