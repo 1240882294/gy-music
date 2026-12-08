@@ -1,6 +1,9 @@
 import { media } from '@kit.MediaKit';
 import { avSession } from '@kit.AVSessionKit';
-import { common } from '@kit.AbilityKit';
+import { common, wantAgent } from '@kit.AbilityKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { image } from '@kit.ImageKit';
+import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const TAG = 'GYPlayer';
@@ -15,12 +18,20 @@ const TAG = 'GYPlayer';
  * 结果就是 UI 换了歌名、声音还在放上一首。
  *
  * 所以这里把所有异步动作都挂到 stateChange 上，外部只表达意图（wantPlay / wantSeek）。
+ *
+ * 另外三件事决定「能不能在后台放、锁屏/桌面卡片好不好看」：
+ *   1. 长时任务（backgroundTaskManager.AUDIO_PLAYBACK）—— 不做的话切后台很快被冻结；
+ *   2. AVSession 的 setAVPlaybackState —— 不做的话灵动岛/锁屏没有进度、播放键不联动；
+ *   3. AVMetadata.mediaImage —— 不做的话桌面播放卡片的封面是个黑方块。
  */
 export class Player {
   private player: media.AVPlayer | null = null;
   private session: avSession.AVSession | null = null;
+  private ctx: common.UIAbilityContext | null = null;
   private ready: boolean = false;
+  private bgStarted: boolean = false;
   private tick: number = -1;
+  private tickCount: number = 0;
   private speedValue: number = 1;
 
   /** 已请求播放：等 prepared 后自动起播 */
@@ -30,14 +41,19 @@ export class Player {
   private metaTitle: string = '';
   private metaArtist: string = '';
   private metaId: string = '';
+  private coverUrl: string = '';
+  private coverPix: image.PixelMap | null = null;
 
   onPlayingChange: (playing: boolean) => void = (playing: boolean) => {};
   onFinish: () => void = () => {};
   onProgress: (posMs: number, durMs: number) => void = (posMs: number, durMs: number) => {};
   /** 起播失败（文件损坏、音源 502 等），给页面一个提示的机会 */
   onError: (message: string) => void = (message: string) => {};
+  /** 桌面卡片 / 锁屏 / 耳机线控上的「上一首」「下一首」 */
+  onSkip: (forward: boolean) => void = (forward: boolean) => {};
 
   async init(ctx: common.UIAbilityContext): Promise<void> {
+    this.ctx = ctx;
     try {
       this.player = await media.createAVPlayer();
       this.session = await avSession.createAVSession(ctx, 'gymusic', 'audio');
@@ -51,10 +67,11 @@ export class Player {
         hilog.error(0x0000, TAG, 'player error: %{public}s', err.message);
         this.wantPlay = false;
         this.onPlayingChange(false);
+        this.pushState();
         this.onError(err.message);
       });
 
-      // 锁屏 / 耳机按键
+      // 锁屏 / 耳机 / 桌面卡片
       this.session.on('play', () => {
         const p = this.player;
         if (p !== null && (p.state === 'paused' || p.state === 'prepared' || p.state === 'completed')) {
@@ -65,12 +82,50 @@ export class Player {
         const p = this.player;
         if (p !== null && p.state === 'playing') p.pause();
       });
+      this.session.on('playNext', () => {
+        this.onSkip(true);
+      });
+      this.session.on('playPrevious', () => {
+        this.onSkip(false);
+      });
+      this.session.on('seek', (time: number) => {
+        this.seek(time);
+      });
+      this.session.on('stop', () => {
+        this.pause();
+      });
 
       this.ready = true;
       this.startTick();
     } catch (e) {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
       this.ready = false;
+    }
+  }
+
+  /**
+   * 申请音频长时任务：没有它，应用退到后台很快就会被系统冻结，歌跟着断。
+   * 失败不阻塞播放，只是后台存活时间会短。
+   */
+  private async ensureBackground(): Promise<void> {
+    if (this.bgStarted || this.ctx === null) return;
+    try {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [{
+          bundleName: this.ctx.abilityInfo.bundleName,
+          abilityName: this.ctx.abilityInfo.name
+        }],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 100,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      const agent = await wantAgent.getWantAgent(info);
+      await backgroundTaskManager.startBackgroundRunning(
+        this.ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
+      this.bgStarted = true;
+      hilog.info(0x0000, TAG, 'audio background task started');
+    } catch (e) {
+      hilog.error(0x0000, TAG, 'start background failed: %{public}s', (e as Error).message);
     }
   }
 
@@ -95,7 +150,8 @@ export class Player {
           hilog.warn(0x0000, TAG, 'setSpeed failed');
         }
       }
-      this.pushMetadata();
+      this.applyMeta();
+      this.pushState();
       if (this.wantPlay) {
         this.wantPlay = false;
         p.play().then(() => {}).catch((e: Error) => {
@@ -114,15 +170,21 @@ export class Player {
       }
     } else if (state === 'playing') {
       this.onPlayingChange(true);
+      this.pushState();
     } else if (state === 'paused') {
       this.onPlayingChange(false);
+      this.pushState();
     } else if (state === 'completed') {
       this.onPlayingChange(false);
+      this.pushState();
       this.onFinish();
+    } else if (state === 'stopped' || state === 'idle') {
+      this.pushState();
     }
   }
 
-  private pushMetadata(): void {
+  /** 推送媒体元数据（含封面），让锁屏 / 灵动岛 / 桌面卡片有画面 */
+  private applyMeta(): void {
     if (this.session === null) return;
     const meta: avSession.AVMetadata = {
       assetId: this.metaId,
@@ -130,7 +192,67 @@ export class Player {
       artist: this.metaArtist,
       album: 'GY Music'
     };
+    if (this.coverPix !== null) {
+      meta.mediaImage = this.coverPix;
+    }
     this.session.setAVMetadata(meta).then(() => {}).catch(() => {});
+  }
+
+  /** 推送播放状态与进度：系统靠它驱动卡片上的进度条和播放键 */
+  private pushState(): void {
+    if (this.session === null) return;
+    const p = this.player;
+    if (p === null) return;
+    let st: avSession.PlaybackState = avSession.PlaybackState.PLAYBACK_STATE_PREPARE;
+    if (p.state === 'playing') {
+      st = avSession.PlaybackState.PLAYBACK_STATE_PLAY;
+    } else if (p.state === 'paused') {
+      st = avSession.PlaybackState.PLAYBACK_STATE_PAUSE;
+    } else if (p.state === 'completed') {
+      st = avSession.PlaybackState.PLAYBACK_STATE_COMPLETED;
+    }
+    const state: avSession.AVPlaybackState = {
+      state: st,
+      speed: this.speedValue,
+      position: {
+        elapsedTime: p.currentTime,
+        updateTime: Date.now()
+      },
+      bufferedTime: p.duration
+    };
+    this.session.setAVPlaybackState(state).then(() => {}).catch(() => {});
+  }
+
+  /**
+   * 取封面并转成 PixelMap。桌面卡片的封面只认 PixelMap，
+   * 直接给 URL 是不生效的，所以这里自己下载一次（400px 足够，别太大）。
+   */
+  private async refreshCover(url: string): Promise<void> {
+    if (this.session === null || url.length === 0) return;
+    if (url === this.coverUrl && this.coverPix !== null) return;
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(url, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 6000,
+        readTimeout: 6000
+      });
+      if (resp.responseCode !== 200) return;
+      const buf = resp.result as ArrayBuffer;
+      if (buf === undefined || buf.byteLength === 0) return;
+      const src = image.createImageSource(buf);
+      const pix = await src.createPixelMap({ desiredSize: { width: 400, height: 400 } });
+      await src.release();
+      this.coverPix = pix;
+      this.coverUrl = url;
+      this.applyMeta();
+      hilog.info(0x0000, TAG, 'cover ready');
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'load cover failed: %{public}s', (e as Error).message);
+    } finally {
+      req.destroy();
+    }
   }
 
   private startTick(): void {
@@ -143,6 +265,11 @@ export class Player {
       const st = p.state;
       if (st === 'playing' || st === 'paused' || st === 'prepared') {
         this.onProgress(p.currentTime, p.duration);
+        this.tickCount++;
+        // 进度每 500ms 给 UI，但只每 1s 推一次系统卡片，省点开销
+        if (this.tickCount % 2 === 0) {
+          this.pushState();
+        }
       }
     }, 500);
   }
@@ -173,7 +300,8 @@ export class Player {
    * 切歌 / 起播。方法本身不等真正出声——出声由 prepared 回调触发，
    * 这样既不会在 idle 状态调 play 报错，也不会因为网络慢卡住 UI。
    */
-  async play(url: string, title: string, artist: string, id: string, startMs: number = 0): Promise<void> {
+  async play(url: string, title: string, artist: string, id: string,
+             startMs: number = 0, coverUrl: string = ''): Promise<void> {
     const p = this.player;
     if (p === null) return;
     if (url.length === 0) {
@@ -184,6 +312,12 @@ export class Player {
     this.metaTitle = title;
     this.metaArtist = artist;
     this.metaId = id;
+    if (coverUrl !== this.coverUrl) {
+      // 换歌先清掉旧封面，避免卡片上出现上一首的脸
+      this.coverPix = null;
+      this.coverUrl = '';
+    }
+    this.ensureBackground();
 
     const same = p.url === url;
     if (same) {
@@ -222,6 +356,7 @@ export class Player {
     // idle 下设 url 是唯一合法入口，随后 stateChange 会走 initialized
     try {
       p.url = url;
+      this.refreshCover(coverUrl);
     } catch (e) {
       this.onError('切换音源失败：' + (e as Error).message);
     }
@@ -268,6 +403,7 @@ export class Player {
     if (p.state === 'prepared' || p.state === 'playing' || p.state === 'paused') {
       try {
         p.setSpeed(speed);
+        this.pushState();
       } catch (e) {
         hilog.warn(0x0000, TAG, 'setSpeed failed');
       }
@@ -280,7 +416,11 @@ export class Player {
       this.tick = -1;
     }
     if (this.player === null) return;
-    await this.player.stop();
+    try {
+      await this.player.stop();
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'stop failed');
+    }
     await this.session?.destroy();
     await this.player.release();
     this.player = null;

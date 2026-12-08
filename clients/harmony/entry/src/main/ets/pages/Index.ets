@@ -14,9 +14,25 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.8';
+const APP_VERSION: string = '0.10.9';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.9',
+    date: '2026-12-08',
+    title: '后台播放、桌面卡片封面与播放页重构',
+    notes: [
+      '接入音频长时任务：退到后台、锁屏后继续播，不再「必须开着前台」',
+      '补齐系统媒体状态：灵动岛 / 锁屏 / 桌面卡片有进度条、播放暂停能联动',
+      '桌面播放卡片的封面不再是黑方块：封面会下载并转成 PixelMap 交给系统',
+      '桌面卡片与耳机的上一首、下一首可用',
+      '播放页按主流播放器重排：封面 + 歌名 + 细进度条 + 五个控制键，点封面进歌词',
+      '所有图标换成矢量 SVG，不再用 emoji（彩色方块、大小不齐的问题没了）',
+      '歌词独立成页：当前行放大高亮，点击任意一行跳到那句',
+      'Dock 改为「迷你播放条 + 三个页签」，位置贴着底部手势条',
+      '左边缘右滑逐层返回：先关浮层再关页面，到底停住，不会直接退回桌面'
+    ]
+  },
   {
     version: '0.10.8',
     date: '2026-12-08',
@@ -112,6 +128,7 @@ struct Index {
   @State showDetail: boolean = false;
   @State showPlaylists: boolean = false;
   @State showAddTo: boolean = false;
+  @State showQueue: boolean = false;
   @State showSleep: boolean = false;
 
   @State detailTrack: Track | null = null;
@@ -130,6 +147,8 @@ struct Index {
   @State lyrics: LyricLine[] = [];
   /** 底部手势条高度：Dock 得自己让开，否则圆形播放钮会被压掉一半 */
   @State bottomInset: number = 0;
+  /** 窗口宽度（vp），播放页封面按它算大小，宽屏/窄屏都不塌 */
+  @State winW: number = 360;
   @State lyricHint: string = '';
   private lyricKey: string = '';
   @State activeLyric: number = -1;
@@ -204,6 +223,14 @@ struct Index {
       } catch (e) {
         this.bottomInset = 0;
       }
+      try {
+        const ww = px2vp(w.getWindowProperties().windowRect.width);
+        if (ww > 0) {
+          this.winW = ww;
+        }
+      } catch (e) {
+        // 拿不到宽度就沿用默认值 360，不阻塞启动
+      }
     }).catch(() => {});
     this.cache.init(ctx).then(() => {
       this.refreshCacheStats();
@@ -224,6 +251,14 @@ struct Index {
         this.player.onError = (m: string) => {
           // 音源 502、缓存文件损坏都走这里，别让用户以为「点了没反应」
           promptAction.showToast({ message: '播放失败：' + m });
+        };
+        // 桌面卡片 / 锁屏 / 耳机的上一首下一首，走和页面内一样的切歌逻辑
+        this.player.onSkip = (forward: boolean) => {
+          if (forward) {
+            this.next(false);
+          } else {
+            this.prev();
+          }
         };
         this.player.onProgress = (pos: number, dur: number) => {
           if (!this.dragging) {
@@ -252,6 +287,11 @@ struct Index {
     if (this.searchTimer >= 0) clearTimeout(this.searchTimer);
     if (this.sleepTimer >= 0) clearInterval(this.sleepTimer);
     this.player.stop();
+  }
+
+  /** 系统返回键也走同一套逐层返回，不再一按就退出 */
+  onBackPress(): boolean {
+    return this.back();
   }
 
   // ================================================================ 数据
@@ -457,8 +497,51 @@ struct Index {
 
     const local = this.cache.audioPath(t);
     const url = local.length > 0 ? 'file://' + local : this.api.streamUrl(t);
-    await this.player.play(url, t.title, t.artist, trackKey(t), startMs);
+    // 第 6 个参数是封面：桌面卡片 / 锁屏 / 灵动岛要用它转 PixelMap
+    await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverOf(t));
     this.afterPlay(t);
+  }
+
+  /**
+   * 逐层返回：先关浮层，再关整页，最后落到首页。
+   * 首页再滑也不会退到桌面，避免误触把应用划没了。
+   */
+  back(): boolean {
+    if (this.showSleep) {
+      this.showSleep = false;
+      return true;
+    }
+    if (this.showMenu) {
+      this.showMenu = false;
+      return true;
+    }
+    if (this.showPlaylists || this.showAddTo) {
+      this.showPlaylists = false;
+      this.showAddTo = false;
+      return true;
+    }
+    if (this.showSettings) {
+      this.showSettings = false;
+      return true;
+    }
+    if (this.showQueue) {
+      this.showQueue = false;
+      return true;
+    }
+    if (this.showNow) {
+      this.showNow = false;
+      this.nowTab = 0;
+      return true;
+    }
+    if (this.showDetail) {
+      this.showDetail = false;
+      return true;
+    }
+    if (this.showSearch) {
+      this.showSearch = false;
+      return true;
+    }
+    return false;
   }
 
   afterPlay(t: Track): void {
@@ -947,12 +1030,27 @@ struct Index {
     for (let i = 0; i < this.lyrics.length; i++) {
       if (this.lyrics[i].timeMs <= p) idx = i; else break;
     }
-    this.activeLyric = idx;
+    if (idx !== this.activeLyric) {
+      this.activeLyric = idx;
+      // 歌词页开着的时候跟着走；没开就不折腾滚动容器
+      if (this.showNow && this.nowTab === 1 && idx > 0) {
+        try {
+          this.lyricScroller.scrollToIndex(idx);
+        } catch (e) {
+          // 列表还没渲染完，下一次 tick 会再滚
+        }
+      }
+    }
   }
 
   progress(): number {
     if (this.durMs <= 0) return 0;
     return Math.min(1, this.posMs / this.durMs);
+  }
+
+  /** 播放页封面边长：占屏宽 60%，上限 300vp，小屏不溢出、宽屏不傻大 */
+  cw(): number {
+    return Math.min(this.winW * 0.6, 300);
   }
 
   // ================================================================ 组件
@@ -1883,84 +1981,122 @@ struct Index {
 
   @Builder
   Dock() {
-    Row() {
-      this.CirclePlayer()
-      Row() {
-        this.DockItem('首页', 'home', '⌂')
-        this.DockItem('曲库', 'library', '♫')
-        this.DockItem('我的', 'mine', '◍')
+    Column({ space: 8 }) {
+      // 迷你播放条：和主流播放器一致——平时贴 Dock 上方，点一下才展开播放页
+      if (this.current !== null) {
+        this.MiniBar()
       }
-      .layoutWeight(1)
-      .height(56)
-      .borderRadius(28)
-      .backgroundColor('#1AFFFFFF')
-      .margin({ left: 10 })
+      Row() {
+        this.DockItem('首页', 'home', $rawfile('ic/home.svg'))
+        this.DockItem('曲库', 'library', $rawfile('ic/lib.svg'))
+        this.DockItem('我的', 'mine', $rawfile('ic/mine.svg'))
+      }
+      .width('100%')
+      .height(58)
+      .borderRadius(29)
+      .backgroundColor('#14FFFFFF')
     }
     .width('100%')
-    .height(76 + this.bottomInset)
-    .padding({ left: 16, right: 16, top: 8, bottom: 8 + this.bottomInset })
+    .padding({ left: 14, right: 14, top: 4, bottom: 6 + this.bottomInset })
   }
 
+  /** Dock 上方的迷你播放条：封面 + 歌名 + 播放键 + 队列键，点条目展开播放页 */
   @Builder
-  CirclePlayer() {
-    Stack() {
-      Circle()
-        .width(56)
-        .height(56)
-        .fill('#1B1B24')
-      if (this.current !== null) {
-        this.Cover(this.current, 44)
-      } else {
-        Text('♪').fontSize(18).fontColor('#6B6B78')
-      }
-      // 进度环：用圆环把"放了多久"画在图标外圈
-      Progress({ value: this.progress() * 100, total: 100, type: ProgressType.Ring })
-        .width(56)
-        .height(56)
-        .color('#A78BFA')
-        .backgroundColor('#00FFFFFF')
-        .style({ strokeWidth: 2.5 })
-      Text(this.playing ? '❚❚' : '▶')
-        .fontSize(12)
-        .fontColor(Color.White)
-        .width(44)
-        .height(44)
-        .textAlign(TextAlign.Center)
-        .borderRadius(22)
-        .backgroundColor('#66000000')
-    }
-    .width(56)
-    .height(56)
-    .onClick(() => {
-      if (this.current === null) {
-        if (this.daily.length > 0) {
-          this.playTrack(this.daily[0], this.daily);
-          this.showNow = true;
-        } else if (this.tracks.length > 0) {
-          this.playTrack(this.tracks[0], this.tracks);
-          this.showNow = true;
+  MiniBar() {
+    Column() {
+      Row({ space: 10 }) {
+        Stack() {
+          if (this.current !== null) {
+            this.Cover(this.current, 40)
+          }
         }
-      } else {
-        this.showNow = true;
+        .width(40)
+        .height(40)
+
+        Column({ space: 2 }) {
+          Text(this.current !== null ? this.current.title : '')
+            .fontSize(13)
+            .fontColor('#ECECF1')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.current !== null ? this.current.artist : '')
+            .fontSize(10)
+            .fontColor('#8B8B98')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Stack() {
+          Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
+            .width(18)
+            .height(18)
+            .objectFit(ImageFit.Contain)
+            .fillColor('#ECECF1')
+        }
+        .width(36)
+        .height(36)
+        .onClick(() => {
+          this.togglePlay();
+        })
+
+        Stack() {
+          Image($rawfile('ic/list.svg'))
+            .width(17)
+            .height(17)
+            .objectFit(ImageFit.Contain)
+            .fillColor('#8B8B98')
+        }
+        .width(30)
+        .height(36)
+        .onClick(() => {
+          this.nowTab = 1;
+          this.showNow = true;
+        })
       }
+      .width('100%')
+      .height(52)
+      .padding({ left: 7, right: 6 })
+
+      // 底部一条播放进度，眼睛不用离开列表就能知道放到哪了
+      Row() {
+        Row()
+          .width(Math.round(this.progress() * 100) + '%')
+          .height(2)
+          .backgroundColor('#A78BFA')
+      }
+      .width('100%')
+      .height(2)
+      .backgroundColor('#14FFFFFF')
+    }
+    .width('100%')
+    .borderRadius(16)
+    .clip(true)
+    .backgroundColor('#1C1C26')
+    .onClick(() => {
+      this.showNow = true;
     })
-    .gesture(LongPressGesture().onAction(() => {
-      this.togglePlay();
-    }))
   }
 
   @Builder
-  DockItem(label: string, key: string, icon: string) {
-    Column({ space: 2 }) {
-      Text(icon)
-        .fontSize(15)
-        .fontColor(this.page === key ? '#C4B5FD' : '#7E7E8C')
+  DockItem(label: string, key: string, icon: Resource) {
+    Column({ space: 3 }) {
+      Image(icon)
+        .width(21)
+        .height(21)
+        .objectFit(ImageFit.Contain)
+        .fillColor(this.page === key ? '#C4B5FD' : '#7E7E8C')
       Text(label)
         .fontSize(9.5)
         .fontColor(this.page === key ? '#C4B5FD' : '#7E7E8C')
     }
     .layoutWeight(1)
-    .height(56)
+    .height(58)
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
       this.page = key;
@@ -2362,281 +2498,534 @@ struct Index {
 
   // ---------------------------------------------------------------- 播放页
 
+  /**
+   * 播放页：照主流播放器的做法重排成两页——
+   *   第 1 页 封面 + 歌名 + 进度 + 控制键（点封面进歌词）
+   *   第 2 页 滚动歌词（当前行放大高亮，点某行跳转）
+   * 图标全部换成 SVG 矢量图，不再用 emoji（emoji 会被系统渲染成彩色方块，
+   * 就是之前「上一首下一首特别别扭」的原因）。
+   */
   @Builder
   NowPage() {
-    Column() {
-      Row() {
-        Text('⌄')
-          .fontSize(22)
-          .fontColor('#ECECF1')
-          .padding({ left: 14, right: 10 })
+    Stack() {
+      // 背景：封面铺满 + 压暗，避免纯黑发闷
+      if (this.current !== null && this.coverOf(this.current).length > 0) {
+        Image(this.coverOf(this.current))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .opacity(0.2)
+      }
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 180,
+          colors: [['#B307070A', 0.0], ['#E607070A', 0.4], ['#FF07070A', 1.0]]
+        })
+
+      Column() {
+        // 顶栏
+        Row() {
+          Stack() {
+            Image($rawfile('ic/down.svg'))
+              .width(22)
+              .height(22)
+              .objectFit(ImageFit.Contain)
+          }
+          .width(44)
+          .height(44)
           .onClick(() => {
             this.showNow = false;
+            this.nowTab = 0;
           })
-        Column({ space: 2 }) {
-          Text(this.current !== null ? this.current.title : '')
-            .fontSize(13)
-            .fontColor('#ECECF1')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.current !== null ? this.current.artist : '')
-            .fontSize(10)
-            .fontColor('#8B8B98')
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Center)
-        Text('⋯')
-          .fontSize(20)
-          .fontColor('#8B8B98')
-          .padding({ left: 10, right: 14 })
-          .onClick(() => {
-            this.showMenu = true;
-          })
-      }
-      .width('100%')
-      .height(54)
 
-      if (this.current !== null) {
-        Row({ space: 20 }) {
-          this.TabText('歌词', 0)
-          this.TabText('队列 ' + String(this.queue.length), 1)
-        }
-        .width('100%')
-        .padding({ left: 20, bottom: 6 })
-
-        if (this.nowTab === 0) {
-          Column() {
-            Stack() {
-              this.Cover(this.current, 232)
-            }
-            .width(232)
-            .height(232)
-            .shadow({ radius: 30, color: '#88000000' })
-            .margin({ top: 6, bottom: 14 })
-            Text(this.current.title)
-              .fontSize(18)
-              .fontWeight(FontWeight.Medium)
+          Column({ space: 3 }) {
+            Text(this.current !== null ? this.current.title : '')
+              .fontSize(14.5)
               .fontColor('#ECECF1')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
               .textAlign(TextAlign.Center)
-            Text(this.current.artist)
-              .fontSize(11.5)
+            Text(this.current !== null ? this.current.artist : '')
+              .fontSize(10.5)
               .fontColor('#8B8B98')
-              .margin({ top: 4 })
-
-            // 进度
-            Column() {
-              Slider({
-                value: this.dragging ? this.dragMs : this.posMs,
-                min: 0,
-                max: this.durMs > 0 ? this.durMs : 1,
-                step: 1,
-                style: SliderStyle.OutSet
-              })
-                .selectedColor('#A78BFA')
-                .trackColor('#14FFFFFF')
-                .blockColor('#C4B5FD')
-                .blockSize({ width: 14, height: 14 })
-                .width('100%')
-                .onChange((v: number, mode: SliderChangeMode) => {
-                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                    this.dragging = true;
-                    this.dragMs = v;
-                  } else {
-                    this.dragging = false;
-                    this.posMs = v;
-                    this.player.seek(v);
-                  }
-                })
-              Row() {
-                Text(this.fmt(this.dragging ? this.dragMs : this.posMs))
-                  .fontSize(9.5)
-                  .fontColor('#6B6B78')
-                Blank()
-                Text(this.fmt(this.durMs))
-                  .fontSize(9.5)
-                  .fontColor('#6B6B78')
-              }
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
-            }
-            .width('100%')
-            .padding({ left: 24, right: 24, top: 10 })
+              .textAlign(TextAlign.Center)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Center)
 
-            // 控制
-            Row() {
-              Text('⇄')
-                .fontSize(18)
-                .fontColor(this.shuffle ? '#A78BFA' : '#6B6B78')
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  this.shuffle = !this.shuffle;
-                })
-              Text('⏮')
-                .fontSize(24)
-                .fontColor('#ECECF1')
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  this.prev();
-                })
-              Text(this.playing ? '❚❚' : '▶')
-                .fontSize(20)
-                .fontColor('#0B0B10')
-                .width(62)
-                .height(62)
-                .textAlign(TextAlign.Center)
-                .borderRadius(31)
-                .backgroundColor('#C4B5FD')
-                .onClick(() => {
-                  this.togglePlay();
-                })
-              Text('⏭')
-                .fontSize(24)
-                .fontColor('#ECECF1')
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  this.next(false);
-                })
-              Text(this.repeatMode === 1 ? '↻1' : this.repeatMode === 0 ? '↻' : '↦')
-                .fontSize(17)
-                .fontColor(this.repeatMode === 2 ? '#6B6B78' : '#A78BFA')
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  this.repeatMode = (this.repeatMode + 1) % 3;
-                })
-            }
-            .width('100%')
-            .padding({ left: 10, right: 10, top: 8 })
+          Stack() {
+            Image($rawfile('ic/more.svg'))
+              .width(20)
+              .height(20)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#8B8B98')
+          }
+          .width(44)
+          .height(44)
+          .onClick(() => {
+            this.showMenu = true;
+          })
+        }
+        .width('100%')
+        .height(54)
+        .padding({ left: 4, right: 4 })
 
-            // 次级操作
-            Row({ space: 14 }) {
-              Text(this.current !== null && (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id)) ? '♥' : '♡')
-                .fontSize(19)
-                .fontColor(this.current !== null && (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id)) ? '#F472B6' : '#8B8B98')
-                .onClick(() => {
-                  if (this.current !== null) this.toggleFav(this.current);
-                })
-              Text('＋歌单')
-                .fontSize(11)
-                .fontColor('#8B8B98')
-                .onClick(() => {
-                  this.playlistTarget = this.current;
-                  this.showAddTo = true;
-                })
-              Text(SPEEDS[this.speedIdx] + 'x')
-                .fontSize(11)
-                .fontColor('#8B8B98')
-                .onClick(() => {
-                  this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
-                  this.player.setSpeed(SPEEDS[this.speedIdx]);
-                })
-              Text('定时')
-                .fontSize(11)
-                .fontColor(this.sleepLabel.length > 0 ? '#A78BFA' : '#8B8B98')
-                .onClick(() => {
-                  this.showSleep = true;
-                })
-              Blank()
-              Text(this.radio ? '电台开' : '电台关')
-                .fontSize(10.5)
-                .fontColor(this.radio ? '#A78BFA' : '#6B6B78')
-                .onClick(() => {
-                  this.radio = !this.radio;
-                })
-            }
-            .width('100%')
-            .padding({ left: 26, right: 26, top: 14, bottom: 8 })
-
-            // 歌词
-            Scroll(this.lyricScroller) {
-              Column({ space: 12 }) {
-                if (this.lyrics.length === 0) {
-                  Column({ space: 10 }) {
-                    Text(this.lyricHint.length > 0 ? this.lyricHint : '正在找歌词…')
-                      .fontSize(12)
-                      .fontColor('#4C4C58')
-                      .textAlign(TextAlign.Center)
-                    Text('重新取词')
-                      .fontSize(12)
-                      .fontColor('#A78BFA')
-                      .padding({ left: 14, right: 14, top: 5, bottom: 5 })
-                      .borderRadius(14)
-                      .backgroundColor('#12FFFFFF')
-                      .onClick(() => {
-                        if (this.current !== null) this.loadLyrics(this.current);
-                      })
-                  }
-                  .padding({ top: 24, bottom: 24 })
-                }
-                ForEach(this.lyrics, (l: LyricLine, i: number) => {
-                  Text(l.text.length > 0 ? l.text : '♪')
-                    .fontSize(i === this.activeLyric ? 15 : 12.5)
-                    .fontWeight(i === this.activeLyric ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(i === this.activeLyric ? '#C4B5FD' : '#6B6B78')
-                    .width('100%')
-                    .textAlign(TextAlign.Center)
-                    .padding({ left: 28, right: 28 })
-                }, (l: LyricLine, i: number) => String(i))
-              }
-              .width('100%')
-              .padding({ top: 10, bottom: 60 })
-            }
-            .layoutWeight(1)
-            .scrollBar(BarState.Off)
-            .onAreaChange(() => {
-              if (this.activeLyric > 0) {
-                this.lyricScroller.scrollToIndex(this.activeLyric);
-              }
-            })
+        if (this.current === null) {
+          Column() {
+            Text('还没有正在播放的歌')
+              .fontSize(13)
+              .fontColor('#6B6B78')
           }
           .layoutWeight(1)
           .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.nowTab === 0) {
+          this.NowCoverView()
         } else {
-          Scroll() {
+          this.NowLyricView()
+        }
+
+        // 两页指示器
+        Row({ space: 7 }) {
+          Row()
+            .width(this.nowTab === 0 ? 18 : 6)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(this.nowTab === 0 ? '#C4B5FD' : '#3A3A46')
+          Row()
+            .width(this.nowTab === 1 ? 18 : 6)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(this.nowTab === 1 ? '#C4B5FD' : '#3A3A46')
+        }
+        .height(20)
+        .margin({ bottom: 4 })
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ bottom: this.bottomInset })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  /** 播放页第 1 页：封面 + 信息 + 进度 + 控制 */
+  @Builder
+  NowCoverView() {
+    Scroll() {
+      Column() {
+        Stack() {
+          if (this.current !== null && this.coverOf(this.current).length > 0) {
+            Image(this.coverOf(this.current))
+              .width(this.cw())
+              .height(this.cw())
+              .objectFit(ImageFit.Cover)
+              .borderRadius(18)
+          } else {
             Column() {
-              ForEach(this.queue, (t: Track, i: number) => {
-                Row({ space: 10 }) {
-                  Text(String(i + 1))
-                    .fontSize(10.5)
-                    .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#A78BFA' : '#4C4C58')
-                    .width(22)
-                    .textAlign(TextAlign.Center)
-                  Column({ space: 2 }) {
-                    Text(t.title)
-                      .fontSize(13)
-                      .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#A78BFA' : '#ECECF1')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(t.artist)
-                      .fontSize(10)
-                      .fontColor('#8B8B98')
-                      .maxLines(1)
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                  Text(this.fmt(t.durationMs))
-                    .fontSize(9.5)
-                    .fontColor('#6B6B78')
-                }
+              Text(this.current !== null && this.current.title.length > 0
+                ? this.current.title.substring(0, 1) : '♪')
+                .fontSize(this.cw() * 0.3)
+                .fontColor('#ECE8FF')
+                .fontWeight(FontWeight.Bold)
+            }
+            .width(this.cw())
+            .height(this.cw())
+            .justifyContent(FlexAlign.Center)
+            .borderRadius(18)
+            .linearGradient({
+              angle: 135,
+              colors: [['#4B3E8A', 0.0], ['#1D1A2E', 1.0]]
+            })
+          }
+        }
+        .width(this.cw())
+        .height(this.cw())
+        .shadow({ radius: 42, color: '#99000000', offsetY: 14 })
+        .margin({ top: 8, bottom: 20 })
+        .onClick(() => {
+          this.nowTab = 1;
+        })
+
+        Text(this.current !== null ? this.current.title : '')
+          .fontSize(21)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#F4F2FA')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ left: 26, right: 26 })
+
+        Text(this.current !== null ? this.current.artist : '')
+          .fontSize(12)
+          .fontColor('#8B8B98')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .margin({ top: 6 })
+          .padding({ left: 26, right: 26 })
+
+        // 进度
+        Column() {
+          Slider({
+            value: this.dragging ? this.dragMs : this.posMs,
+            min: 0,
+            max: this.durMs > 0 ? this.durMs : 1,
+            step: 1,
+            style: SliderStyle.OutSet
+          })
+            .selectedColor('#C4B5FD')
+            .trackColor('#20FFFFFF')
+            .blockColor('#F4F2FA')
+            .blockSize({ width: 11, height: 11 })
+            .width('100%')
+            .onChange((v: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                this.dragging = true;
+                this.dragMs = v;
+              } else {
+                this.dragging = false;
+                this.posMs = v;
+                this.player.seek(v);
+              }
+            })
+          Row() {
+            Text(this.fmt(this.dragging ? this.dragMs : this.posMs))
+              .fontSize(10)
+              .fontColor('#6B6B78')
+            Blank()
+            Text(this.fmt(this.durMs))
+              .fontSize(10)
+              .fontColor('#6B6B78')
+          }
+          .width('100%')
+          .padding({ top: 2 })
+        }
+        .width('100%')
+        .padding({ left: 22, right: 22, top: 12 })
+
+        // 主控制：随机 / 上一首 / 播放 / 下一首 / 循环
+        Row() {
+          Stack() {
+            Image(this.shuffle ? $rawfile('ic/shuffle_on.svg') : $rawfile('ic/shuffle_off.svg'))
+              .width(22)
+              .height(22)
+              .objectFit(ImageFit.Contain)
+          }
+          .width(52)
+          .height(52)
+          .onClick(() => {
+            this.shuffle = !this.shuffle;
+          })
+
+          Stack() {
+            Image($rawfile('ic/prev.svg'))
+              .width(28)
+              .height(28)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#ECECF1')
+          }
+          .width(56)
+          .height(56)
+          .onClick(() => {
+            this.prev();
+          })
+
+          Stack() {
+            Circle()
+              .width(64)
+              .height(64)
+              .fill('#C4B5FD')
+            Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
+              .width(26)
+              .height(26)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#0B0B10')
+          }
+          .width(72)
+          .height(72)
+          .margin({ left: 6, right: 6 })
+          .onClick(() => {
+            this.togglePlay();
+          })
+
+          Stack() {
+            Image($rawfile('ic/next.svg'))
+              .width(28)
+              .height(28)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#ECECF1')
+          }
+          .width(56)
+          .height(56)
+          .onClick(() => {
+            this.next(false);
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            Image(this.repeatMode === 2 ? $rawfile('ic/repeat_off.svg') : $rawfile('ic/repeat_on.svg'))
+              .width(22)
+              .height(22)
+              .objectFit(ImageFit.Contain)
+            if (this.repeatMode === 1) {
+              Text('1')
+                .fontSize(8)
+                .fontColor('#C4B5FD')
+                .fontWeight(FontWeight.Bold)
+                .margin({ left: 14, top: 12 })
+            }
+          }
+          .width(52)
+          .height(52)
+          .onClick(() => {
+            this.repeatMode = (this.repeatMode + 1) % 3;
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .padding({ left: 10, right: 10, top: 4 })
+
+        // 次级操作
+        Row() {
+          Stack() {
+            Image($rawfile('ic/heart.svg'))
+              .width(21)
+              .height(21)
+              .objectFit(ImageFit.Contain)
+              .fillColor((this.current !== null && (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id))) ? '#F472B6' : '#8B8B98')
+          }
+          .width(40)
+          .height(40)
+          .onClick(() => {
+            if (this.current !== null) this.toggleFav(this.current);
+          })
+
+          Text('＋ 歌单')
+            .fontSize(11.5)
+            .fontColor('#9C9CA8')
+            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.playlistTarget = this.current;
+              this.showAddTo = true;
+            })
+
+          Text(SPEEDS[this.speedIdx] + 'x')
+            .fontSize(11.5)
+            .fontColor('#9C9CA8')
+            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
+              this.player.setSpeed(SPEEDS[this.speedIdx]);
+            })
+
+          Text(this.sleepLabel.length > 0 ? this.sleepLabel : '定时')
+            .fontSize(11.5)
+            .fontColor(this.sleepLabel.length > 0 ? '#C4B5FD' : '#9C9CA8')
+            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.showSleep = true;
+            })
+
+          Blank()
+
+          Text('队列 ' + String(this.queue.length))
+            .fontSize(11)
+            .fontColor('#8B8B98')
+            .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+            .onClick(() => {
+              this.showQueue = true;
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8 })
+
+        Blank().height(12)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: '100%' })
+      .justifyContent(FlexAlign.Center)
+    }
+    .layoutWeight(1)
+    .width('100%')
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  /** 播放页第 2 页：歌词 */
+  @Builder
+  NowLyricView() {
+    Column() {
+      if (this.lyrics.length === 0) {
+        Column({ space: 12 }) {
+          Image($rawfile('ic/lyric.svg'))
+            .width(30)
+            .height(30)
+            .objectFit(ImageFit.Contain)
+            .fillColor('#33333D')
+          Text(this.lyricHint.length > 0 ? this.lyricHint : '正在找歌词…')
+            .fontSize(12)
+            .fontColor('#5C5C6A')
+            .textAlign(TextAlign.Center)
+            .padding({ left: 40, right: 40 })
+          Text('重新取词')
+            .fontSize(12)
+            .fontColor('#C4B5FD')
+            .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+            .borderRadius(14)
+            .backgroundColor('#14FFFFFF')
+            .onClick(() => {
+              if (this.current !== null) this.loadLyrics(this.current);
+            })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Scroll(this.lyricScroller) {
+          Column({ space: 18 }) {
+            Blank().height(56)
+            ForEach(this.lyrics, (l: LyricLine, i: number) => {
+              Text(l.text.length > 0 ? l.text : '♪')
+                .fontSize(i === this.activeLyric ? 17 : 13.5)
+                .fontWeight(i === this.activeLyric ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(i === this.activeLyric ? '#F4F2FA' : '#55555F')
+                .lineHeight(i === this.activeLyric ? 26 : 21)
                 .width('100%')
-                .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+                .textAlign(TextAlign.Center)
+                .padding({ left: 26, right: 26 })
                 .onClick(() => {
-                  this.playTrack(t, this.queue);
+                  if (l.timeMs >= 0) this.player.seek(l.timeMs);
                 })
-              }, (t: Track, i: number) => trackKey(t) + ':' + String(i))
-              Blank().height(20)
+            }, (l: LyricLine, i: number) => String(i))
+            Blank().height(150)
+          }
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .onAreaChange(() => {
+          if (this.activeLyric > 0) {
+            this.lyricScroller.scrollToIndex(this.activeLyric);
+          }
+        })
+      }
+
+      Row() {
+        Text('点击任意一行可跳到该句')
+          .fontSize(10)
+          .fontColor('#3E3E48')
+        Blank()
+        Text('封面')
+          .fontSize(11)
+          .fontColor('#8B8B98')
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .onClick(() => {
+            this.nowTab = 0;
+          })
+      }
+      .width('100%')
+      .padding({ left: 26, right: 22, bottom: 6 })
+    }
+    .layoutWeight(1)
+    .width('100%')
+  }
+
+  /** 播放队列页 */
+  @Builder
+  QueuePage() {
+    Column() {
+      Row({ space: 8 }) {
+        Stack() {
+          Image($rawfile('ic/down.svg'))
+            .width(22)
+            .height(22)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(44)
+        .height(44)
+        .onClick(() => {
+          this.showQueue = false;
+        })
+
+        Column({ space: 2 }) {
+          Text('播放队列')
+            .fontSize(15)
+            .fontColor('#ECECF1')
+          Text(String(this.queue.length) + ' 首')
+            .fontSize(10)
+            .fontColor('#8B8B98')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text('清空')
+          .fontSize(12)
+          .fontColor('#8B8B98')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .onClick(() => {
+            this.player.pause();
+            this.queue = [];
+            this.current = null;
+            this.persistQueue();
+          })
+      }
+      .width('100%')
+      .height(56)
+      .padding({ left: 4, right: 12 })
+
+      Scroll() {
+        Column() {
+          ForEach(this.queue, (t: Track, i: number) => {
+            Row({ space: 10 }) {
+              Text(String(i + 1))
+                .fontSize(10.5)
+                .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#C4B5FD' : '#4C4C58')
+                .width(24)
+                .textAlign(TextAlign.Center)
+              Column({ space: 2 }) {
+                Text(t.title)
+                  .fontSize(13)
+                  .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#C4B5FD' : '#ECECF1')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
+                Text(t.artist)
+                  .fontSize(10)
+                  .fontColor('#8B8B98')
+                  .maxLines(1)
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text(this.fmt(t.durationMs))
+                .fontSize(9.5)
+                .fontColor('#6B6B78')
             }
             .width('100%')
-          }
-          .layoutWeight(1)
-          .scrollBar(BarState.Off)
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .backgroundColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#10FFFFFF' : '#00000000')
+            .onClick(() => {
+              this.playTrack(t, this.queue);
+            })
+          }, (t: Track, i: number) => trackKey(t) + ':' + String(i))
+          Blank().height(30)
         }
+        .width('100%')
       }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
     }
     .width('100%')
     .height('100%')
@@ -3310,6 +3699,9 @@ struct Index {
         if (this.showNow) {
           this.NowPage()
         }
+        if (this.showQueue) {
+          this.QueuePage()
+        }
         if (this.showSettings) {
           this.SettingsPage()
         }
@@ -3318,6 +3710,28 @@ struct Index {
         }
         if (this.showMenu) {
           this.MenuDrawer()
+        }
+
+        /**
+         * 左边缘右滑返回：只留 26vp 宽的感应条，透传点击（不会挡住左上角按钮），
+         * 从边缘往中间拉够 56vp 才触发，逐层关闭，不直接退到桌面。
+         */
+        if (this.showNow || this.showSearch || this.showDetail || this.showSettings ||
+          this.showMenu || this.showPlaylists || this.showAddTo) {
+          Row()
+            .width(26)
+            .height('100%')
+            .position({ x: 0, y: 0 })
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Transparent)
+            .gesture(
+              PanGesture({ direction: PanDirection.Right, distance: 18 })
+                .onActionEnd((event: GestureEvent) => {
+                  if (event.offsetX > 56 && Math.abs(event.offsetY) < 110) {
+                    this.back();
+                  }
+                })
+            )
         }
       }
 

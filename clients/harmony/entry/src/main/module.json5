@@ -18,6 +18,7 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:background",
         "exported": true,
+        "backgroundModes": ["audioPlayback"],
         "skills": [
           {
             "entities": ["entity.system.home"],
