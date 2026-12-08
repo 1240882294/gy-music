@@ -1800,6 +1800,16 @@ private fun Root(controller: MediaController?) {
                 openPlaylistId = null
             },
             onPlay = { t, l -> play(t, l) },
+            // 歌单内搜索点歌：和首页搜索一样，播起来就直接进播放页。
+            // 歌单是 Dialog（独立窗口，永远盖在播放页之上），所以得先关掉再进。
+            onPlayOpenNow = { t, l ->
+                play(t, l)
+                showPlaylists = false
+                importOnOpen = false
+                openPlaylistId = null
+                playlistTarget = null
+                showNow = true
+            },
         )
     }
 }
@@ -3721,6 +3731,8 @@ private fun PlaylistsDialog(
     browse: Boolean = false,
     onClose: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit = { _, _ -> },
+    // 歌单内搜索点歌：关掉歌单，直接进播放页
+    onPlayOpenNow: ((Track, List<Track>) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<List<Playlist>>(emptyList()) }
@@ -3798,6 +3810,7 @@ private fun PlaylistsDialog(
                     playingId = current?.id,
                     onBack = { backFromDetail() },
                     onPlay = { t, l -> onPlay(t, l) },
+                    onPlayOpen = onPlayOpenNow ?: onPlay,
                 )
             } else {
                 PlaylistOpeningPage(openingName, onBack = { backFromDetail() })
@@ -4095,6 +4108,8 @@ private fun PlaylistDetailPage(
     playingId: Long?,
     onBack: () -> Unit,
     onPlay: (Track, List<Track>) -> Unit,
+    // 搜索结果里点歌：播起来并直接进播放页（歌单列表里点歌只播放，不停在当前页）
+    onPlayOpen: (Track, List<Track>) -> Unit = onPlay,
 ) {
     val merged = remember(detail) { detail.items + detail.onlineItems.map { it.toTrack() } }
     val listState = rememberLazyListState()
@@ -4236,7 +4251,7 @@ private fun PlaylistDetailPage(
                     playlistName = detail.playlist.name,
                     songs = merged,
                     playingId = playingId,
-                    onPlay = { t, l -> onPlay(t, l) },
+                    onPlay = { t, l -> onPlayOpen(t, l) },
                     onBack = { search = false },
                 )
             }

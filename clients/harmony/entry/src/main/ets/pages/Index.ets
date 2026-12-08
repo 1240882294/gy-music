@@ -16,7 +16,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.38';
+const APP_VERSION: string = '0.10.39';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -5005,7 +5005,14 @@ struct Index {
               .height(56)
               .padding({ left: 10, right: 14 })
               .onClick(() => {
+                // 和首页搜索一致：点歌就播，并直接进播放页。
+                // 歌单这几层浮层叠在播放页之上，得先全收起来，否则播放页被盖住。
                 this.playTrack(t, this.plSearchResults());
+                this.plSearch = false;
+                this.plQuery = '';
+                this.plDetail = null;
+                this.closePlaylists();
+                this.showNow = true;
               })
             }
           }, (t: Track) => trackKey(t))
