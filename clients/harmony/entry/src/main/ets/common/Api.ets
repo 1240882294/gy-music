@@ -132,6 +132,8 @@ export class Api {
   base: string = DEFAULT_SERVER;
   token: string = '';
   user: string = '';
+  /** 服务器上设的显示名；没设过就是空串，界面回退到用户名 */
+  displayName: string = '';
   role: string = 'user';
   /** 最近一次请求是否走了离线快照 */
   offline: boolean = false;
@@ -147,6 +149,7 @@ export class Api {
     }
     this.token = await this.get('token', '');
     this.user = await this.get('user', '');
+    this.displayName = await this.get('displayName', '');
   }
 
   private async get(key: string, def: string): Promise<string> {
@@ -269,9 +272,11 @@ export class Api {
     const r = JSON.parse(text) as LoginResp;
     this.token = r.token;
     this.user = r.user;
+    this.displayName = r.displayName === undefined ? '' : r.displayName;
     this.role = r.role;
     await this.put('token', r.token);
     await this.put('user', r.user);
+    await this.put('displayName', this.displayName);
   }
 
   /* ------------------------------------------------------------ 曲库 */
@@ -525,6 +530,11 @@ export class Api {
     const body: Record<string, number> = { 'trackId': trackId };
     await this.request('/api/v1/playlists/' + playlistId + '/items',
       http.RequestMethod.POST, JSON.stringify(body));
+  }
+
+  /** 删歌单：只删歌单本身，子表由服务端 CASCADE，曲库文件不动 */
+  async deletePlaylist(playlistId: number): Promise<void> {
+    await this.request('/api/v1/playlists/' + playlistId, http.RequestMethod.DELETE, '');
   }
 
   /** 歌单详情：本地曲目与在线曲目分两组返回，客户端自己决定怎么拼 */

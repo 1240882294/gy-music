@@ -15,7 +15,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.34';
+const APP_VERSION: string = '0.10.35';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {
@@ -305,6 +305,8 @@ struct Index {
   @State importUrl: string = '';
   @State importBusy: boolean = false;
   @State importHint: string = '';
+  /** 整屏歌单页里「新建」输入的名字 */
+  @State newPlName: string = '';
   /** 非空表示正打开某个歌单的详情 */
   @State plDetail: Playlist | null = null;
   @State plTracks: Track[] = [];
@@ -321,6 +323,17 @@ struct Index {
   @State lyrics: LyricLine[] = [];
   /** 底部手势条高度：Dock 得自己让开，否则圆形播放钮会被压掉一半 */
   @State bottomInset: number = 0;
+
+  /** Dock 那颗唱片的角度：播放时按时间累加，暂停就停在当前值 */
+  @State spinAngle: number = 0;
+  private spinTimer: number = -1;
+  /** 队列 / 歌单详情要能"打开就滚到当前曲"，必须拿得到滚动控制器 */
+  private queueScroller: Scroller = new Scroller();
+  private plScroller: Scroller = new Scroller();
+  /** 「我的」页长按待删的歌单 */
+  @State pendingDel: Playlist | null = null;
+  /** 显示名：服务器设过就用它，否则回退用户名 */
+  @State displayName: string = '';
   /** 窗口宽度（vp），播放页封面按它算大小，宽屏/窄屏都不塌 */
   @State winW: number = 360;
   @State winH: number = 780;
@@ -434,6 +447,7 @@ struct Index {
         if (this.api.base.length > 0) {
           this.serverInput = this.api.base;
         }
+        this.syncDisplayName();
         this.store.init(ctx).then(() => {
           this.lyricOffset = this.store.lyricOffset;
           this.searchHist = this.store.searchHistory();
@@ -488,10 +502,39 @@ struct Index {
       });
     });
     this.startSleepTick();
+    this.startSpinTick();
+  }
+
+  /** 显示名：服务器设过就用它，没设过回退用户名（不显示服务器地址） */
+  syncDisplayName(): void {
+    const dn = this.api.displayName.length > 0 ? this.api.displayName : this.api.user;
+    this.displayName = dn.length > 0 ? dn : '听歌的人';
+  }
+
+  /**
+   * 唱片转动：40ms 累加 1.6°，正好 9 秒一圈。
+   *
+   * 用定时器而不是补间动画，是因为补间动画一旦被打断就读不回中间角度——
+   * 暂停时停表，角度就停在最后那一帧；再按播放从原处接着转。
+   * 也只在播放中才改 state，暂停时一次都不重绘。
+   */
+  startSpinTick(): void {
+    if (this.spinTimer >= 0) {
+      return;
+    }
+    this.spinTimer = setInterval(() => {
+      if (this.playing && this.current !== null) {
+        this.spinAngle = (this.spinAngle + 1.6) % 360;
+      }
+    }, 40);
   }
 
   aboutToDisappear(): void {
     if (this.searchTimer >= 0) clearTimeout(this.searchTimer);
+    if (this.spinTimer >= 0) {
+      clearInterval(this.spinTimer);
+      this.spinTimer = -1;
+    }
     if (this.retryTimer >= 0) {
       clearInterval(this.retryTimer);
       this.retryTimer = -1;
@@ -715,6 +758,25 @@ struct Index {
     this.plLoading = false;
   }
 
+  /** 「我的」页歌单右侧那颗播放钮：直接开播，不跳进详情页 */
+  async playPlaylist(p: Playlist): Promise<void> {
+    try {
+      const d = await this.api.playlistDetail(p.id);
+      const merged: Track[] = [];
+      const local: Track[] = d.items === undefined ? [] : d.items;
+      for (let i = 0; i < local.length; i++) merged.push(local[i]);
+      const onlines: PlaylistOnlineItem[] = d.onlineItems === undefined ? [] : d.onlineItems;
+      for (let i = 0; i < onlines.length; i++) merged.push(fromPlaylistOnline(onlines[i]));
+      if (merged.length === 0) {
+        promptAction.showToast({ message: '这个歌单还没有歌' });
+        return;
+      }
+      this.playTrack(merged[0], merged);
+    } catch (e) {
+      promptAction.showToast({ message: (e as Error).message });
+    }
+  }
+
   /**
    * 导入外部歌单：先预览（拿到歌单名和曲目数），再让服务端落库。
    * 预览失败就不建单，避免"导入成功但里面是空的"。
@@ -726,15 +788,13 @@ struct Index {
       return;
     }
     this.importBusy = true;
-    this.importHint = '正在解析…';
+    this.importHint = '';
     try {
-      const pl: ExtPlaylistInfo = await this.api.importPreview(u);
-      this.importHint = '已解析「' + pl.name + '」' + pl.count + ' 首，正在创建歌单…';
+      // 成功是静默的：直接进新歌单，看到歌就是成功了，不再弹顶部提示
       const created = await this.api.importPlaylist(u, '');
       await this.loadPlaylists();
       this.showImport = false;
       this.importUrl = '';
-      promptAction.showToast({ message: '已导入「' + created.name + '」' + created.trackCount + ' 首' });
       this.openPlaylist(created);
     } catch (e) {
       this.importHint = (e as Error).message;
@@ -763,6 +823,7 @@ struct Index {
       await this.api.saveServer(best);
       this.msg = '登录中…';
       await this.api.login(this.userInput, this.passInput);
+      this.syncDisplayName();
       this.connected = true;
       this.offline = false;
       this.msg = '';
@@ -826,13 +887,23 @@ struct Index {
     return this.api.streamUrl(t);
   }
 
-  async playTrack(t: Track, list: Track[], startMs: number = 0): Promise<void> {
+  async playTrack(t0: Track, list: Track[], startMs: number = 0): Promise<void> {
+    // 先按设置里的在线音质定档，否则搜索接口带回来的最高码率会盖过偏好
+    const t = this.prefQualityOf(t0);
     if (list.length > 0) {
-      this.queue = list.slice();
+      const q: Track[] = [];
+      for (let i = 0; i < list.length; i++) q.push(this.prefQualityOf(list[i]));
+      this.queue = q;
     } else if (this.queue.length === 0) {
-      this.queue = this.tracks.slice();
+      const q: Track[] = [];
+      for (let i = 0; i < this.tracks.length; i++) q.push(this.prefQualityOf(this.tracks[i]));
+      this.queue = q;
+    } else {
+      for (let i = 0; i < this.queue.length; i++) this.prefQualityOf(this.queue[i]);
     }
     this.current = t;
+    // 换歌 = 换一张唱片，从 0 度重新转
+    this.spinAngle = 0;
     this.playing = true;
     this.posMs = startMs;
     this.durMs = t.durationMs;
@@ -926,6 +997,119 @@ struct Index {
         }).catch(() => {});
       }).catch(() => {});
     }
+  }
+
+  /**
+   * 搜索点歌 = 插播，不是"换一整个队列"。
+   *
+   * 把这首塞到当前曲目前面一首，播完自动接回原来那首。
+   * 之前传空列表会让队列只剩这一首，播完就停，用户还得回来重新点。
+   */
+  playInsert(t: Track): void {
+    const anchor = this.current;
+    const rest: Track[] = [];
+    for (let i = 0; i < this.queue.length; i++) {
+      if (trackKey(this.queue[i]) !== trackKey(t)) rest.push(this.queue[i]);
+    }
+    let at = -1;
+    if (anchor !== null) {
+      for (let i = 0; i < rest.length; i++) {
+        if (trackKey(rest[i]) === trackKey(anchor)) {
+          at = i;
+          break;
+        }
+      }
+    }
+    const next: Track[] = rest.slice();
+    if (at >= 0) {
+      next.splice(at, 0, t);
+    } else {
+      next.push(t);
+    }
+    this.playTrack(t, next);
+    this.showNow = true;
+  }
+
+  /** 打开播放队列：顺便把正在播的那首滚到屏幕正中 */
+  openQueue(): void {
+    this.showQueue = true;
+    if (this.current === null) {
+      return;
+    }
+    let idx = -1;
+    for (let i = 0; i < this.queue.length; i++) {
+      if (trackKey(this.queue[i]) === trackKey(this.current)) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      return;
+    }
+    // 等一帧让 List 先完成布局，否则 scrollToIndex 找不到这一项
+    setTimeout(() => {
+      try {
+        this.queueScroller.scrollToIndex(idx, false, ScrollAlign.CENTER);
+      } catch (e) {
+        // 列表还没建好就下次打开再说，不影响播放
+      }
+    }, 80);
+  }
+
+  /**
+   * 在线音质定档：把搜索 / 榜单带回来的最高码率压回设置里选的那一档。
+   * 不这么做的话，接口给的 FLAC 会直接盖过「在线音质 = 320k」。
+   */
+  prefQualityOf(t: Track): Track {
+    if (!online(t)) {
+      return t;
+    }
+    const codes = this.qualityCodes(t);
+    let i = -1;
+    const p = this.onlineQuality;
+    if (p === '128k') {
+      i = 0;
+    } else if (p === '320k') {
+      i = 1;
+    } else if (p === 'flac' || p === 'flac24bit') {
+      i = 2;
+    }
+    if (i < 0 || i >= codes.length) {
+      return t;
+    }
+    if (str(t.onlineQuality).toUpperCase() !== codes[i]) {
+      t.onlineQuality = codes[i];
+    }
+    return t;
+  }
+
+  /** 长按歌单 → 确认后删。只删歌单本身，曲库和本地文件都不动 */
+  confirmDeletePlaylist(p: Playlist): void {
+    promptAction.showDialog({
+      title: '删除歌单',
+      message: '《' + p.name + '》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。',
+      buttons: [
+        { text: '取消', color: '#8B8B98' },
+        { text: '删除', color: '#F2657A' }
+      ]
+    }).then((r: promptAction.ShowDialogSuccessResponse) => {
+      if (r.index === 1) {
+        this.removePlaylist(p);
+      }
+    }).catch(() => {});
+  }
+
+  removePlaylist(p: Playlist): void {
+    this.api.deletePlaylist(p.id).then(() => {
+      if (this.plDetail !== null && this.plDetail.id === p.id) {
+        this.plDetail = null;
+        this.plTracks = [];
+      }
+      this.loadPlaylists();
+      promptAction.showToast({ message: '已删除歌单《' + p.name + '》' });
+    }).catch((e: Error) => {
+      promptAction.showToast({ message: '删除失败：' + e.message });
+    });
   }
 
   playGuess(g: GuessSong, list: GuessSong[]): void {
@@ -1613,7 +1797,7 @@ struct Index {
     t.onlineQuality = codes[step];
     this.current = t;
     this.nowQuality = labels[step];
-    this.toast('音质切到 ' + labels[step]);
+    // 切档不再弹提示：信息条上的音质名会自己变，够用户看到了
     try {
       // 绕开本地缓存，否则会拿旧的码率文件顶上
       const url = this.api.streamUrl(t);
@@ -2585,138 +2769,254 @@ struct Index {
 
   // ---------------------------------------------------------------- 我的
 
+  /**
+   * 「我的」页：只放「我」的东西。
+   * 欢迎卡（问候语 + 显示名）→ 曲库/喜欢/最近 三个数字格 → 我的歌单。
+   * 不显示用户名和服务器地址；设置、日志、退出都在右滑菜单和设置页里。
+   */
   @Builder
   MinePage() {
     Column() {
       this.PageTitle('我的', '')
-      Scroll() {
-        Column() {
+      Column() {
+        Scroll() {
           Column() {
-            Row({ space: 12 }) {
-              Text('GY')
-                .fontSize(18)
+            /* ---------------- 欢迎卡 ---------------- */
+            Row({ space: 14 }) {
+              Text(this.displayName.slice(0, 1).toUpperCase())
+                .fontSize(22)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Color.White)
-                .width(52)
-                .height(52)
+                .width(56)
+                .height(56)
                 .textAlign(TextAlign.Center)
-                .borderRadius(26)
-                .linearGradient({ angle: 135, colors: [['#7C5CE0', 0.0], ['#3B2E6E', 1.0]] })
+                .borderRadius(28)
+                .linearGradient({ angle: 135, colors: [['#7C5CE0', 0.0], ['#4C3A9E', 1.0]] })
               Column({ space: 3 }) {
-                Text(this.api.user.length > 0 ? this.api.user : '已登录')
-                  .fontSize(16)
+                Text(greeting())
+                  .fontSize(12)
+                  .fontColor('#C4B5FD')
+                Text(this.displayName)
+                  .fontSize(19)
+                  .fontWeight(FontWeight.Bold)
                   .fontColor('#ECECF1')
-                  .fontWeight(FontWeight.Medium)
-                Text(this.api.user.length > 0 ? '个人收藏与歌单' : '未登录')
-                  .fontSize(10.5)
-                  .fontColor('#8B8B98')
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
+                Text('今天想听点什么？')
+                  .fontSize(10.5)
+                  .fontColor('#57FFFFFF')
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
-              Text(this.offline ? '离线' : '在线')
-                .fontSize(10)
-                .fontColor(this.offline ? '#F0A35E' : '#4ADE80')
             }
             .width('100%')
-            .padding(16)
-            .borderRadius(20)
-            .backgroundColor('#121218')
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16 })
+            .padding(18)
+            .borderRadius(22)
+            .linearGradient({ angle: 135, colors: [['#251C46', 0.0], ['#14131C', 1.0]] })
 
-          Row() {
-            this.StatCell('曲库', this.tracks.length)
-            this.StatCell('喜欢', this.favorites.length)
-            this.StatCell('歌单', this.playlists.length)
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 12 })
-
-          Column() {
-            Column() {
-              this.MineRow('♥', '我喜欢的音乐', this.favorites.length + ' 首', () => {
+            /* ---------------- 三个数字格 ---------------- */
+            Row({ space: 8 }) {
+              this.StatCell('♫', '曲库', this.tracks.length, () => {
+                this.page = 'library';
+                this.tab = 0;
+              })
+              this.StatCell('♥', '喜欢', this.favorites.length, () => {
                 this.page = 'library';
                 this.tab = 1;
               })
-              this.MineRow('♫', '我的歌单', this.playlists.length + ' 个', () => {
-                this.showPlaylists = true;
-              })
-              this.MineRow('◷', '最近播放', this.history.length + ' 首', () => {
+              this.StatCell('◷', '最近', this.history.length, () => {
                 this.page = 'library';
                 this.tab = 2;
               })
-              this.MineRow('⇩', '缓存', fmtSize(this.audioBytes), () => {
-                this.showSettings = true;
-              })
-              this.MineRow('⚙', '设置', '服务器 / 音质 / 更新', () => {
-                this.showSettings = true;
-              })
             }
             .width('100%')
-            .borderRadius(20)
-            .backgroundColor('#121218')
+            .padding({ top: 12, bottom: 2 })
+
+            /* ---------------- 我的歌单 ---------------- */
+            Row() {
+              Column({ space: 2 }) {
+                Text('我的歌单')
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#ECECF1')
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
+                Text(this.playlists.length === 0 ? '还没有歌单' : this.playlists.length + ' 个歌单')
+                  .fontSize(10.5)
+                  .fontColor('#8B8B98')
+                  .width('100%')
+                  .textAlign(TextAlign.Start)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Text('新建')
+                .fontSize(11.5)
+                .fontColor('#8B8B98')
+                .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                .onClick(() => {
+                  this.showPlaylists = true;
+                })
+              Text('导入')
+                .fontSize(11.5)
+                .fontColor('#C4B5FD')
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(14)
+                .backgroundColor('#16C4B5FD')
+                .margin({ left: 6 })
+                .onClick(() => {
+                  this.showImport = true;
+                  this.showPlaylists = true;
+                })
+            }
+            .width('100%')
+            .padding({ left: 4, top: 18, bottom: 8 })
+
+            if (this.playlists.length === 0) {
+              Column({ space: 4 }) {
+                Text('还没有歌单').fontSize(13).fontColor('#B3ECECF1')
+                Text('点「新建」起一个，或「导入」粘贴 QQ / 酷狗 / 酷我 / 网易云的分享链接')
+                  .fontSize(10.5)
+                  .fontColor('#8B8B98')
+                  .lineHeight(16)
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 18, right: 18 })
+              }
+              .width('100%')
+              .padding({ top: 22, bottom: 22 })
+              .borderRadius(16)
+              .backgroundColor('#0AFFFFFF')
+            } else {
+              ForEach(this.playlists, (p: Playlist) => {
+                this.MinePlaylistRow(p)
+              }, (p: Playlist) => String(p.id))
+            }
+
+            Blank().height(14)
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 12 })
-
-          Text('GY Music · 自托管音乐库')
-            .fontSize(10.5)
-            .fontColor('#4C4C58')
-            .width('100%')
-            .textAlign(TextAlign.Center)
-            .padding({ top: 24, bottom: 24 })
         }
+        .layoutWeight(1)
         .width('100%')
+        .scrollBar(BarState.Off)
+
+        Text('GY Music · 自托管音乐库')
+          .fontSize(10)
+          .fontColor('#3E3E48')
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 8, bottom: 14 })
       }
       .layoutWeight(1)
-      .scrollBar(BarState.Off)
+      .width('100%')
     }
     .width('100%')
     .layoutWeight(1)
   }
 
+  /** 「我的」歌单行：封面 + 名 + 首数 + 播放圆钮；长按确认后删除 */
   @Builder
-  StatCell(label: string, n: number) {
-    Column({ space: 3 }) {
+  MinePlaylistRow(p: Playlist) {
+    Row({ space: 12 }) {
+      this.PlCover(p, 52)
+      Column({ space: 2 }) {
+        Text(p.name)
+          .fontSize(13.5)
+          .fontColor('#ECECF1')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .textAlign(TextAlign.Start)
+        Text(p.trackCount + ' 首' + (p.origin !== undefined && p.origin.length > 0 ? ' · 外部导入' : ''))
+          .fontSize(10.5)
+          .fontColor('#8B8B98')
+          .width('100%')
+          .textAlign(TextAlign.Start)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Stack() {
+        Image($rawfile('ic/play.svg'))
+          .width(14)
+          .height(14)
+          .fillColor('#C4B5FD')
+          .objectFit(ImageFit.Contain)
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(17)
+      .backgroundColor('#22C4B5FD')
+      .onClick(() => {
+        this.playPlaylist(p);
+      })
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+    .borderRadius(16)
+    .onClick(() => {
+      this.openPlaylist(p);
+    })
+    .gesture(LongPressGesture({ repeat: false, duration: 450 })
+      .onAction(() => {
+        this.confirmDeletePlaylist(p);
+      }))
+  }
+
+  /** 歌单封面：有图用图，没有就用歌单名首字做底 */
+  @Builder
+  PlCover(p: Playlist, size: number) {
+    Stack() {
+      if (this.playlistCover(p).length > 0) {
+        Image(this.playlistCover(p))
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Cover)
+      } else {
+        Text(p.name.length > 0 ? p.name.slice(0, 1) : '♫')
+          .fontSize(size * 0.38)
+          .fontColor('#D8CCFF')
+      }
+    }
+    .width(size)
+    .height(size)
+    .borderRadius(size * 0.25)
+    .clip(true)
+    .backgroundColor('#241C3E')
+  }
+
+  playlistCover(p: Playlist): string {
+    const c = p.cover === undefined ? '' : p.cover;
+    if (c.length > 0) {
+      return c;
+    }
+    const cid = p.coverTrackId === undefined ? 0 : p.coverTrackId;
+    return cid > 0 ? this.api.coverUrl(cid) : '';
+  }
+
+  /** 我的页数字格：小图标 + 大数字 + 标签，整格可点 */
+  @Builder
+  StatCell(icon: string, label: string, n: number, onTap: () => void) {
+    Column({ space: 2 }) {
+      Text(icon)
+        .fontSize(15)
+        .fontColor('#D9C9FF')
       Text(String(n))
-        .fontSize(18)
+        .fontSize(16)
         .fontWeight(FontWeight.Medium)
         .fontColor('#ECECF1')
       Text(label)
-        .fontSize(10.5)
+        .fontSize(10)
         .fontColor('#8B8B98')
     }
     .layoutWeight(1)
     .padding({ top: 12, bottom: 12 })
     .borderRadius(16)
-    .backgroundColor('#121218')
-    .margin({ left: 0, right: 0 })
-  }
-
-  @Builder
-  MineRow(icon: string, label: string, value: string, onTap: () => void) {
-    Row({ space: 12 }) {
-      Text(icon)
-        .fontSize(15)
-        .fontColor('#A78BFA')
-        .width(22)
-        .textAlign(TextAlign.Center)
-      Text(label)
-        .fontSize(13.5)
-        .fontColor('#ECECF1')
-        .layoutWeight(1)
-      Text(value)
-        .fontSize(10.5)
-        .fontColor('#6B6B78')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text('›').fontSize(15).fontColor('#4C4C58')
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .backgroundColor('#0AFFFFFF')
     .onClick(() => {
       onTap();
     })
@@ -2724,107 +3024,85 @@ struct Index {
 
   // ---------------------------------------------------------------- Dock
 
+  /**
+   * 底部导航。
+   *
+   * 正在播的那颗圆钮独立站最左边、比胶囊大一圈；首页 / 我的 收进右边一颗胶囊。
+   * 曲库不再占 tab（从「我的」的曲库数字格仍然能进）。
+   * 圆钮里是正在播的封面，播放时像唱片一样慢慢转、暂停就停在当前角度——
+   * 一眼分出"在响"和"按了暂停"，不用再找一个三角形图标。
+   */
   @Builder
   Dock() {
-    Column({ space: 8 }) {
-      // 迷你播放条：和主流播放器一致——平时贴 Dock 上方，点一下才展开播放页
-      if (this.current !== null) {
-        this.MiniBar()
-      }
+    Row({ space: 10 }) {
+      this.PlayOrb()
       Row() {
         this.DockItem('首页', 'home', $rawfile('ic/home.svg'))
-        this.DockItem('曲库', 'library', $rawfile('ic/lib.svg'))
         this.DockItem('我的', 'mine', $rawfile('ic/mine.svg'))
       }
-      .width('100%')
+      .layoutWeight(1)
       .height(58)
       .borderRadius(29)
-      .backgroundColor('#14FFFFFF')
+      .linearGradient({ angle: 180, colors: [['#1B1B24', 0.0], ['#0C0C11', 1.0]] })
+      .border({ width: 1, color: '#12FFFFFF' })
     }
     .width('100%')
+    .height(64)
     .padding({ left: 14, right: 14, top: 4, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
   }
 
-  /** Dock 上方的迷你播放条：封面 + 歌名 + 播放键 + 队列键，点条目展开播放页 */
+  /** 最左边那颗播放钮：64dp 盘底 + 52dp 封面 + 进度环 */
   @Builder
-  MiniBar() {
-    Column() {
-      Row({ space: 10 }) {
-        Stack() {
-          if (this.current !== null) {
-            this.Cover(this.current, 40)
-          }
-        }
-        .width(40)
-        .height(40)
+  PlayOrb() {
+    Stack() {
+      Column()
+        .width(64)
+        .height(64)
+        .borderRadius(32)
+        .backgroundColor('#12121A')
+        .border({ width: 1, color: '#1AFFFFFF' })
 
-        Column({ space: 2 }) {
-          Text(this.current !== null ? this.current.title : '')
-            .fontSize(13)
-            .fontColor('#ECECF1')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-            .textAlign(TextAlign.Start)
-          Text(this.current !== null ? this.current.artist : '')
-            .fontSize(10)
-            .fontColor('#8B8B98')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-            .textAlign(TextAlign.Start)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+      if (this.current !== null) {
+        Progress({ value: Math.round(this.progress() * 100), total: 100, type: ProgressType.Ring })
+          .width(64)
+          .height(64)
+          .color(this.playing ? '#A78BFA' : '#6E5AA8')
+          .backgroundColor('#17FFFFFF')
+          .style({ strokeWidth: 2.4 })
 
         Stack() {
-          Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-            .width(18)
-            .height(18)
-            .objectFit(ImageFit.Contain)
-            .fillColor('#ECECF1')
+          this.Cover(this.current, 52)
+          // 一圈扫光：圆形封面本身对称，光靠它转很难看出在转还是停住了
+          Column()
+            .width(52)
+            .height(52)
+            .borderRadius(26)
+            .linearGradient({
+              angle: 45,
+              colors: [['#40FFFFFF', 0.0], ['#00FFFFFF', 0.45], ['#3D000000', 1.0]]
+            })
         }
-        .width(36)
-        .height(36)
-        .onClick(() => {
-          this.togglePlay();
-        })
-
-        Stack() {
-          Image($rawfile('ic/list.svg'))
-            .width(17)
-            .height(17)
-            .objectFit(ImageFit.Contain)
-            .fillColor('#8B8B98')
-        }
-        .width(30)
-        .height(36)
-        .onClick(() => {
-          this.nowTab = 1;
-          this.showNow = true;
-        })
+        .width(52)
+        .height(52)
+        .borderRadius(26)
+        .clip(true)
+        .rotate({ angle: this.spinAngle })
+      } else {
+        Text('♪')
+          .fontSize(22)
+          .fontColor(Color.White)
       }
-      .width('100%')
-      .height(52)
-      .padding({ left: 7, right: 6 })
-
-      // 底部一条播放进度，眼睛不用离开列表就能知道放到哪了
-      Row() {
-        Row()
-          .width(Math.round(this.progress() * 100) + '%')
-          .height(2)
-          .backgroundColor('#A78BFA')
-      }
-      .width('100%')
-      .height(2)
-      .backgroundColor('#14FFFFFF')
     }
-    .width('100%')
-    .borderRadius(16)
-    .clip(true)
-    .backgroundColor('#1C1C26')
+    .width(64)
+    .height(64)
     .onClick(() => {
-      this.showNow = true;
+      if (this.current !== null) {
+        this.showNow = true;
+      } else {
+        this.page = 'library';
+        this.tab = 0;
+      }
     })
   }
 
@@ -3031,8 +3309,8 @@ struct Index {
     .width('100%')
     .padding({ left: 16, right: 12, top: 8, bottom: 8 })
     .onClick(() => {
-      this.playTrack(fromOnlineSong(s), [], 0);
-      this.showNow = true;
+      // 插到当前曲目前面，播完接着放原来那首，不打断正在听的队列
+      this.playInsert(fromOnlineSong(s));
     })
   }
 
@@ -3333,16 +3611,17 @@ struct Index {
           .alignItems(HorizontalAlign.Center)
 
           Stack() {
-            Image($rawfile('ic/more.svg'))
-              .width(20)
-              .height(20)
+            Image($rawfile('ic/list.svg'))
+              .width(21)
+              .height(21)
               .objectFit(ImageFit.Contain)
               .fillColor('#8B8B98')
           }
           .width(44)
           .height(44)
           .onClick(() => {
-            this.showMenu = true;
+            // 和安卓一致：右上角直接开播放队列，菜单从首页的 ☰ 进
+            this.openQueue();
           })
         }
         .width('100%')
@@ -3403,16 +3682,26 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    // 手势：边缘右滑返回上一级；往下拉超过 90vp 收起播放页（和安卓一致）
     .gesture(
-      PanGesture({ direction: PanDirection.Right, distance: 14 })
-        .onActionStart((e: GestureEvent) => {
-          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
-        })
-        .onActionEnd((e: GestureEvent) => {
-          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
-            this.back();
-          }
-        })
+      GestureGroup(GestureMode.Parallel,
+        PanGesture({ direction: PanDirection.Right, distance: 14 })
+          .onActionStart((e: GestureEvent) => {
+            this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+          })
+          .onActionEnd((e: GestureEvent) => {
+            if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+              this.back();
+            }
+          }),
+        PanGesture({ direction: PanDirection.Vertical, distance: 12 })
+          .onActionEnd((e: GestureEvent) => {
+            if (e.offsetY > 90) {
+              this.showNow = false;
+              this.nowTab = 0;
+            }
+          })
+      )
     )
   }
 
@@ -3694,7 +3983,7 @@ struct Index {
             .fontColor('#8B8B98')
             .padding({ left: 8, right: 8, top: 8, bottom: 8 })
             .onClick(() => {
-              this.showQueue = true;
+              this.openQueue();
             })
         }
         .width('100%')
@@ -3793,7 +4082,7 @@ struct Index {
     .height('100%')
   }
 
-  /** 播放队列页 */
+  /** 播放队列页：打开就把正在播的那首滚到屏幕正中 */
   @Builder
   QueuePage() {
     Column() {
@@ -3836,9 +4125,9 @@ struct Index {
       .height(56)
       .padding({ left: 4, right: 12 })
 
-      Scroll() {
-        Column() {
-          ForEach(this.queue, (t: Track, i: number) => {
+      List({ scroller: this.queueScroller }) {
+        ForEach(this.queue, (t: Track, i: number) => {
+          ListItem() {
             Row({ space: 10 }) {
               Text(String(i + 1))
                 .fontSize(10.5)
@@ -3869,17 +4158,17 @@ struct Index {
                 .fontColor('#6B6B78')
             }
             .width('100%')
-            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .height(60)
+            .padding({ left: 14, right: 14 })
             .backgroundColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#10FFFFFF' : '#00000000')
             .onClick(() => {
               this.playTrack(t, this.queue);
             })
-          }, (t: Track, i: number) => trackKey(t) + ':' + String(i))
-          Blank().height(30)
-        }
-        .width('100%')
+          }
+        }, (t: Track, i: number) => trackKey(t) + ':' + String(i))
       }
       .layoutWeight(1)
+      .width('100%')
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -4042,307 +4331,423 @@ struct Index {
 
   // ---------------------------------------------------------------- 歌单
 
+  /** 关闭整屏歌单页（三个状态一起收，避免下次打开还停在导入态） */
+  closePlaylists(): void {
+    this.showPlaylists = false;
+    this.showAddTo = false;
+    this.showImport = false;
+    this.importHint = '';
+  }
+
+  /**
+   * 歌单页：整屏，和播放队列、歌单详情一个样子。
+   * 半屏弹窗里输入框和列表挤在一起，导入还得跟键盘抢地方；整屏之后列表能多露好几行。
+   * 收起方式：顶部箭头、往下拖把手、从左右边缘侧滑。
+   */
   @Builder
   PlaylistsSheet() {
-    Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#8C000000')
+    Column() {
+      /* ---------------- 顶栏 ---------------- */
+      Row() {
+        Stack() {
+          Image($rawfile('ic/down.svg'))
+            .width(22)
+            .height(22)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(44)
+        .height(44)
         .onClick(() => {
-          this.showPlaylists = false;
+          this.closePlaylists();
         })
-      Column() {
-        Row() {
-          Text(this.showAddTo ? '加入歌单' : '我的歌单')
-            .fontSize(16)
+
+        Column({ space: 2 }) {
+          Text(this.showAddTo ? '加入歌单' : '歌单')
+            .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor('#ECECF1')
-            .layoutWeight(1)
-          if (!this.showAddTo) {
-            Text('⤓ 导入')
-              .fontSize(12)
-              .fontColor('#C4B5FD')
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(12)
-              .backgroundColor('#16C4B5FD')
-              .margin({ right: 6 })
-              .onClick(() => {
-                this.importHint = '';
-                this.showImport = true;
-              })
-          }
-          Text('✕')
-            .fontSize(15)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.showAddTo && this.playlistTarget !== null
+            ? '当前歌曲：' + this.playlistTarget.title
+            : (this.playlists.length === 0 ? '还没有歌单' : this.playlists.length + ' 个歌单'))
+            .fontSize(10)
             .fontColor('#8B8B98')
-            .padding(6)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (!this.showAddTo) {
+          // 导入按钮任何时候都在：之前只在某些状态显示，正在放歌就找不到入口
+          Text(this.showImport ? '收起导入' : '⤓ 导入')
+            .fontSize(12.5)
+            .fontColor('#C4B5FD')
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .onClick(() => {
-              this.showPlaylists = false;
-              this.showAddTo = false;
+              this.showImport = !this.showImport;
+              this.importHint = '';
+            })
+        }
+      }
+      .width('100%')
+      .height(58)
+      .padding({ left: 4, right: 10 })
+
+      /* ---------------- 拖拽把手：往下拖也能收起 ---------------- */
+      Row() {
+        Row()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor('#2EFFFFFF')
+      }
+      .width('100%')
+      .height(18)
+      .justifyContent(FlexAlign.Center)
+      .gesture(
+        PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+          .onActionEnd((e: GestureEvent) => {
+            if (e.offsetY > 70) {
+              this.closePlaylists();
+            }
+          })
+      )
+
+      /* ---------------- 导入外部歌单 ---------------- */
+      if (this.showImport && !this.showAddTo) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.importUrl, placeholder: '粘贴歌单分享链接' })
+            .placeholderColor('#6B6B78')
+            .fontColor('#ECECF1')
+            .fontSize(12)
+            .height(38)
+            .backgroundColor('#1A1A22')
+            .borderRadius(10)
+            .layoutWeight(1)
+            .onChange((v: string) => {
+              this.importUrl = v;
+            })
+          Text(this.importBusy ? '…' : '导入')
+            .fontSize(12.5)
+            .fontColor('#C4B5FD')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .onClick(() => {
+              if (!this.importBusy) {
+                this.doImport();
+              }
             })
         }
         .width('100%')
-        .padding({ bottom: 10 })
+        .padding({ left: 16, right: 10, bottom: 6 })
 
-        if (this.playlists.length === 0) {
-          Text('还没有歌单\n在服务器网页端可以先建一个')
-            .fontSize(12)
-            .fontColor('#6B6B78')
-            .lineHeight(19)
-            .padding({ top: 10, bottom: 20 })
+        // 成功是静默的（直接进歌单），只有失败才写一行原因
+        if (this.importHint.length > 0) {
+          Text(this.importHint)
+            .fontSize(11)
+            .fontColor('#FCA5A5')
+            .lineHeight(16)
+            .width('100%')
+            .padding({ left: 16, right: 16, bottom: 4 })
         }
-        Scroll() {
-          Column() {
-            ForEach(this.playlists, (p: Playlist) => {
-              Row({ space: 10 }) {
-                Text('♫').fontSize(15).fontColor('#A78BFA')
+      }
+
+      /* ---------------- 新建歌单 ---------------- */
+      if (!this.showAddTo) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.newPlName, placeholder: '新歌单名' })
+            .placeholderColor('#6B6B78')
+            .fontColor('#ECECF1')
+            .fontSize(12)
+            .height(38)
+            .backgroundColor('#1A1A22')
+            .borderRadius(10)
+            .layoutWeight(1)
+            .onChange((v: string) => {
+              this.newPlName = v;
+            })
+          Text('新建')
+            .fontSize(12.5)
+            .fontColor('#C4B5FD')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .onClick(() => {
+              this.createPlaylistFromInput();
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 10, top: 2, bottom: 6 })
+      }
+
+      /* ---------------- 歌单列表 ---------------- */
+      if (this.playlists.length === 0) {
+        Column({ space: 4 }) {
+          Text('还没有歌单').fontSize(13).fontColor('#B3ECECF1')
+          Text('在上面输入名字就能建一个，或点右上角「导入」粘贴分享链接')
+            .fontSize(10.5)
+            .fontColor('#8B8B98')
+            .lineHeight(16)
+            .textAlign(TextAlign.Center)
+            .padding({ left: 30, right: 30 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 0 }) {
+          ForEach(this.playlists, (p: Playlist) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                this.PlCover(p, 46)
                 Column({ space: 2 }) {
-                  Text(p.name).fontSize(13).fontColor('#ECECF1')
-                  Text(p.trackCount + ' 首' + (p.durationMs > 0 ? ' · ' + this.fmt(p.durationMs) : ''))
-                    .fontSize(10)
+                  Text(p.name)
+                    .fontSize(13.5)
+                    .fontColor('#ECECF1')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                  Text(p.trackCount + ' 首' + (p.origin !== undefined && p.origin.length > 0 ? ' · 外部导入' : ''))
+                    .fontSize(10.5)
                     .fontColor('#8B8B98')
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
+
                 if (this.showAddTo) {
-                  Text('加入').fontSize(11).fontColor('#A78BFA')
+                  Text('加入')
+                    .fontSize(12)
+                    .fontColor('#C4B5FD')
+                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
                 } else {
-                  Text('›').fontSize(14).fontColor('#4C4C58')
+                  Text('›').fontSize(15).fontColor('#4C4C58')
                 }
               }
               .width('100%')
-              .padding({ top: 12, bottom: 12 })
+              .height(62)
+              .padding({ left: 14, right: 14 })
               .onClick(() => {
                 if (this.showAddTo) {
                   this.addToPlaylist(p);
                 } else {
-                  this.showPlaylists = false;
+                  // 不关列表：详情是叠在列表之上的整屏页，收起后回到「我的歌单」
                   this.openPlaylist(p);
                 }
               })
-            }, (p: Playlist) => String(p.id))
-          }
-          .width('100%')
+              .gesture(LongPressGesture({ repeat: false, duration: 500 })
+                .onAction(() => {
+                  if (!this.showAddTo) {
+                    this.confirmDeletePlaylist(p);
+                  }
+                }))
+            }
+          }, (p: Playlist) => String(p.id))
         }
-        .constraintSize({ maxHeight: 320 })
+        .layoutWeight(1)
+        .width('100%')
         .scrollBar(BarState.Off)
-
-        if (!this.showAddTo) {
-          Text('＋ 新建歌单')
-            .fontSize(12.5)
-            .fontColor('#C4B5FD')
-            .width('100%')
-            .textAlign(TextAlign.Center)
-            .padding({ top: 12, bottom: 8 })
-            .onClick(() => {
-              const name = '我的歌单 ' + (this.playlists.length + 1);
-              this.api.createPlaylist(name).then(() => {
-                this.loadPlaylists();
-                promptAction.showToast({ message: '已创建「' + name + '」' });
-              }).catch((e: Error) => {
-                promptAction.showToast({ message: e.message });
-              });
-            })
-        }
+        .contentStartOffset(2)
       }
-      .width('100%')
-      .padding(18)
-      .backgroundColor('#121218')
-      .borderRadius({ topLeft: 24, topRight: 24 })
-      .position({ x: 0, y: '62%' })
+
+      Blank().height(12)
     }
     .width('100%')
     .height('100%')
+    .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.closePlaylists();
+          }
+        })
+    )
   }
 
-  // ---------------------------------------------------------------- 导入外部歌单
-
-  @Builder
-  ImportSheet() {
-    Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#8C000000')
-        .onClick(() => {
-          this.showImport = false;
-        })
-      Column({ space: 10 }) {
-        Row() {
-          Text('导入外部歌单')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#ECECF1')
-            .layoutWeight(1)
-          Text('✕')
-            .fontSize(15)
-            .fontColor('#8B8B98')
-            .padding(6)
-            .onClick(() => {
-              this.showImport = false;
-            })
-        }
-        .width('100%')
-        .padding({ bottom: 2 })
-
-        Text('支持 QQ 音乐、酷狗、酷我、网易云。把「分享 → 复制链接」的整段文案粘进来就行，链接前后带文字也没关系。')
-          .fontSize(11)
-          .fontColor('#8B8B98')
-          .lineHeight(17)
-          .width('100%')
-
-        TextArea({ text: this.importUrl, placeholder: '粘贴歌单分享链接' })
-          .fontSize(12)
-          .fontColor('#ECECF1')
-          .backgroundColor('#1A1A22')
-          .borderRadius(10)
-          .height(72)
-          .width('100%')
-          .onChange((v: string) => {
-            this.importUrl = v;
-          })
-
-        if (this.importHint.length > 0) {
-          Text(this.importHint)
-            .fontSize(11)
-            .fontColor('#C4B5FD')
-            .lineHeight(16)
-            .width('100%')
-        }
-
-        Button(this.importBusy ? '导入中…' : '开始导入')
-          .width('100%')
-          .height(42)
-          .fontSize(14)
-          .fontColor('#0B0B10')
-          .backgroundColor('#C4B5FD')
-          .enabled(!this.importBusy)
-          .onClick(() => {
-            this.doImport();
-          })
-        Blank().height(2)
-      }
-      .width('100%')
-      .padding(18)
-      .backgroundColor('#121218')
-      .borderRadius({ topLeft: 24, topRight: 24 })
-      .position({ x: 0, y: '40%' })
+  createPlaylistFromInput(): void {
+    const name = this.newPlName.trim();
+    if (name.length === 0) {
+      promptAction.showToast({ message: '先输入歌单名' });
+      return;
     }
-    .width('100%')
-    .height('100%')
+    this.api.createPlaylist(name).then(() => {
+      this.newPlName = '';
+      this.loadPlaylists();
+    }).catch((e: Error) => {
+      promptAction.showToast({ message: e.message });
+    });
   }
 
   // ---------------------------------------------------------------- 歌单详情
 
+  /**
+   * 歌单详情：整屏，不是半屏弹窗。
+   * 只留一个向下箭头，收起方式和队列一致——箭头 / 下拉把手 / 边缘侧滑。
+   */
   @Builder
   PlaylistDetailSheet() {
-    Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#8C000000')
+    Column() {
+      /* ---------------- 顶栏 ---------------- */
+      Row() {
+        Stack() {
+          Image($rawfile('ic/down.svg'))
+            .width(22)
+            .height(22)
+            .objectFit(ImageFit.Contain)
+        }
+        .width(44)
+        .height(44)
         .onClick(() => {
           this.plDetail = null;
         })
-      Column() {
-        Row() {
-          Column({ space: 2 }) {
-            Text(this.plDetail !== null ? this.plDetail.name : '')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#ECECF1')
-              .maxLines(1)
-            Text((this.plDetail !== null ? this.plDetail.trackCount : 0) + ' 首' +
-              (this.plDetail !== null && this.plDetail.origin !== undefined &&
-                this.plDetail.origin.length > 0 ? ' · 外部导入' : ''))
-              .fontSize(10.5)
-              .fontColor('#8B8B98')
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
 
-          if (this.plTracks.length > 0) {
-            Text('▶ 全部')
-              .fontSize(11)
-              .fontColor('#C4B5FD')
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(12)
-              .backgroundColor('#16C4B5FD')
-              .margin({ right: 6 })
-              .onClick(() => {
-                this.playTrack(this.plTracks[0], this.plTracks);
-              })
-          }
-          Text('✕')
+        Column({ space: 2 }) {
+          Text(this.plDetail !== null ? this.plDetail.name : '')
             .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ECECF1')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.plTracks.length + ' 首' +
+            (this.plDetail !== null && this.plDetail.origin !== undefined &&
+              this.plDetail.origin.length > 0 ? ' · 外部导入' : ''))
+            .fontSize(10)
             .fontColor('#8B8B98')
-            .padding(6)
-            .onClick(() => {
-              this.plDetail = null;
-            })
+            .width('100%')
+            .textAlign(TextAlign.Start)
         }
-        .width('100%')
-        .padding({ bottom: 8 })
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
-        if (this.plLoading) {
-          Row() {
-            LoadingProgress().width(22).height(22).color('#C4B5FD')
-            Text('加载中…').fontSize(12).fontColor('#8B8B98').margin({ left: 8 })
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .height(90)
-        } else if (this.plTracks.length === 0) {
-          Text('这个歌单还没有歌')
+        if (this.plTracks.length > 0) {
+          Text('▶ 全部')
             .fontSize(12)
-            .fontColor('#6B6B78')
-            .width('100%')
-            .textAlign(TextAlign.Center)
-            .padding({ top: 30, bottom: 30 })
-        } else {
-          Scroll() {
-            Column() {
-              ForEach(this.plTracks, (t: Track) => {
-                Row({ space: 10 }) {
-                  this.Cover(t, 40)
-                  Column({ space: 2 }) {
-                    Text(t.title)
-                      .fontSize(13.5)
-                      .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#A78BFA' : '#ECECF1')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(t.artist)
-                      .fontSize(10)
-                      .fontColor('#8B8B98')
-                      .maxLines(1)
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                  Text(this.fmt(t.durationMs)).fontSize(10).fontColor('#6B6B78')
-                }
-                .width('100%')
-                .padding({ top: 8, bottom: 8 })
-                .onClick(() => {
-                  // 歌单里点一首就直接放，不用再进详情页
-                  this.playTrack(t, this.plTracks);
-                })
-              }, (t: Track) => trackKey(t))
-              Blank().height(10)
-            }
-            .width('100%')
-          }
-          .constraintSize({ maxHeight: 400 })
-          .scrollBar(BarState.Off)
+            .fontColor('#C4B5FD')
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .onClick(() => {
+              this.playTrack(this.plTracks[0], this.plTracks);
+            })
         }
       }
       .width('100%')
-      .padding(18)
-      .backgroundColor('#121218')
-      .borderRadius({ topLeft: 24, topRight: 24 })
-      .position({ x: 0, y: '32%' })
+      .height(58)
+      .padding({ left: 4, right: 10 })
+
+      /* ---------------- 拖拽把手 ---------------- */
+      Row() {
+        Row()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor('#2EFFFFFF')
+      }
+      .width('100%')
+      .height(16)
+      .justifyContent(FlexAlign.Center)
+      .gesture(
+        PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+          .onActionEnd((e: GestureEvent) => {
+            if (e.offsetY > 70) {
+              this.plDetail = null;
+            }
+          })
+      )
+
+      /* ---------------- 曲目 ---------------- */
+      if (this.plLoading) {
+        Column() {
+          LoadingProgress().width(24).height(24).color('#C4B5FD')
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.plTracks.length === 0) {
+        Column() {
+          Text('这个歌单还没有歌').fontSize(13).fontColor('#6B6B78')
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ scroller: this.plScroller }) {
+          ForEach(this.plTracks, (t: Track, i: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                if (this.current !== null && trackKey(this.current) === trackKey(t)) {
+                  // 正在播的这首用两道竖条代替序号，扫一眼就知道放到哪
+                  Text('▮▮')
+                    .fontSize(10)
+                    .fontColor('#C4B5FD')
+                    .width(26)
+                    .textAlign(TextAlign.Center)
+                } else {
+                  Text(String(i + 1))
+                    .fontSize(10.5)
+                    .fontColor('#4C4C58')
+                    .width(26)
+                    .textAlign(TextAlign.Center)
+                }
+                this.Cover(t, 40)
+                Column({ space: 2 }) {
+                  Text(t.title)
+                    .fontSize(13.5)
+                    .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#C4B5FD' : '#ECECF1')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                  Text(t.artist)
+                    .fontSize(10)
+                    .fontColor('#8B8B98')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Text(this.fmt(t.durationMs))
+                  .fontSize(9.5)
+                  .fontColor('#6B6B78')
+              }
+              .width('100%')
+              .height(56)
+              .padding({ left: 10, right: 14 })
+              .onClick(() => {
+                // 歌单里点一首就直接放，不用再进详情页
+                this.playTrack(t, this.plTracks);
+              })
+            }
+          }, (t: Track) => trackKey(t))
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+      }
     }
     .width('100%')
     .height('100%')
+    .backgroundColor('#07070A')
+    .gesture(
+      PanGesture({ direction: PanDirection.Right, distance: 14 })
+        .onActionStart((e: GestureEvent) => {
+          this.edgeStartX = e.fingerList.length > 0 ? e.fingerList[0].localX : 9999;
+        })
+        .onActionEnd((e: GestureEvent) => {
+          if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
+            this.plDetail = null;
+          }
+        })
+    )
   }
 
   // ---------------------------------------------------------------- 设置
@@ -4784,9 +5189,6 @@ struct Index {
         }
         if (this.showPlaylists || this.showAddTo) {
           this.PlaylistsSheet()
-        }
-        if (this.showImport) {
-          this.ImportSheet()
         }
         if (this.plDetail !== null) {
           this.PlaylistDetailSheet()
