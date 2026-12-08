@@ -4831,6 +4831,56 @@ struct Index {
             '状态：' + (this.offline ? '离线（用缓存）' : '在线')
           ])
 
+          // 歌单：和「我的」页同一组入口，从设置里也能直接进
+          Column() {
+            Text('歌单').fontSize(12).fontColor('#8B8B98').width('100%').padding({ bottom: 4 })
+            Row({ space: 12 }) {
+              Text('♫').fontSize(15).fontColor('#A78BFA').width(22).textAlign(TextAlign.Center)
+              Column({ space: 2 }) {
+                Text('我的歌单').fontSize(13).fontColor('#ECECF1')
+                  .width('100%').textAlign(TextAlign.Start)
+                Text('查看、播放、新建歌单').fontSize(10).fontColor('#8B8B98')
+                  .width('100%').textAlign(TextAlign.Start)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('›').fontSize(15).fontColor('#4C4C58')
+            }
+            .width('100%')
+            .padding({ top: 10, bottom: 10 })
+            .onClick(() => {
+              this.showSettings = false;
+              this.showPlaylists = true;
+            })
+
+            Row().width('100%').height(1).backgroundColor('#0EFFFFFF')
+
+            Row({ space: 12 }) {
+              Text('⤓').fontSize(15).fontColor('#A78BFA').width(22).textAlign(TextAlign.Center)
+              Column({ space: 2 }) {
+                Text('导入外部歌单').fontSize(13).fontColor('#ECECF1')
+                  .width('100%').textAlign(TextAlign.Start)
+                Text('QQ / 酷狗 / 酷我 / 网易云的分享链接').fontSize(10).fontColor('#8B8B98')
+                  .width('100%').textAlign(TextAlign.Start)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('›').fontSize(15).fontColor('#4C4C58')
+            }
+            .width('100%')
+            .padding({ top: 10, bottom: 10 })
+            .onClick(() => {
+              this.showSettings = false;
+              this.showPlaylists = true;
+              this.showImport = true;
+            })
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(18)
+          .backgroundColor('#121218')
+          .alignItems(HorizontalAlign.Start)
+
           // 音质
           Column({ space: 8 }) {
             Text('在线音质').fontSize(12).fontColor('#8B8B98').width('100%')
