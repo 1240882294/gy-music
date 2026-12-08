@@ -15,9 +15,18 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.21';
+const APP_VERSION: string = '0.10.22';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.22',
+    date: '2026-12-08',
+    title: '播放队列加上封面',
+    notes: [
+      '队列每行显示封面、歌名与歌手',
+      '当前播放一首高亮更明显'
+    ]
+  },
   {
     version: '0.10.21',
     date: '2026-12-08',
@@ -3825,8 +3834,10 @@ struct Index {
               Text(String(i + 1))
                 .fontSize(10.5)
                 .fontColor(this.current !== null && trackKey(this.current) === trackKey(t) ? '#C4B5FD' : '#4C4C58')
-                .width(24)
+                .width(22)
                 .textAlign(TextAlign.Center)
+              // 队列里也带封面：只给歌名太难认，尤其一堆同名翻唱
+              this.Cover(t, 40)
               Column({ space: 2 }) {
                 Text(t.title)
                   .fontSize(13)

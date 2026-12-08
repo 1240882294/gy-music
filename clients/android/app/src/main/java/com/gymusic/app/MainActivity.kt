@@ -87,6 +87,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2458,7 +2459,10 @@ private fun NowPlayingScreen(
     var posMs by remember(track.id) { mutableStateOf(0L) }
     var dragging by remember { mutableStateOf(false) }
     var dragMs by remember { mutableStateOf(0L) }
-    var tab by remember { mutableStateOf(0) } // 0 歌词 / 1 队列
+    // 0 封面页 / 1 歌词页：左右滑动切换（和鸿蒙端一致）
+    var page by remember { mutableStateOf(0) }
+    var showQueue by remember { mutableStateOf(false) }
+    var swipeX by remember { mutableStateOf(0f) }
     var lines by remember(track.id) { mutableStateOf<List<LyricLine>>(emptyList()) }
     // 服务端没取到词时给的原因，显示在空态里，免得只能看到一句"没有歌词"
     var lyricHint by remember(track.id) { mutableStateOf("") }
@@ -2518,8 +2522,8 @@ private fun NowPlayingScreen(
     // 偏移为正 = 歌词延后，比对时用播放时间减去偏移
     val lyrMs = (posMs - (offset * 1000f).toLong()).coerceAtLeast(0L)
     val active = lines.indices.lastOrNull { lines[it].timeMs in 0..lyrMs } ?: -1
-    LaunchedEffect(active, tab) {
-        if (tab == 0 && active >= 0) listState.animateScrollToItem(active)
+    LaunchedEffect(active, page) {
+        if (page == 1 && active >= 0) listState.animateScrollToItem(active)
     }
 
     // 在线歌的 id 是负数，直接取模会得到负色相，Color.hsl 会抛异常
@@ -2528,10 +2532,10 @@ private fun NowPlayingScreen(
         listOf(Color.hsl(hue, 0.42f, 0.17f), GYBackground, GYBackground),
     )
 
-    // 版式（自上而下）：顶栏 → 封面 → 标题 → 歌词/队列 → 进度 → 控制
-    // 歌词占中间那块可伸缩的区域，控制区永远贴底，单手够得着。
+    // 版式（自上而下）：顶栏 → 可滑内容（封面 / 歌词）→ 进度 → 控制
+    // 左滑看歌词、右滑回封面；队列单独全屏，不再和歌词挤同一块地方。
     Column(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding()) {
-        // 顶栏
+        // 顶栏：收起 + 歌名/歌手 + 队列入口
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2546,208 +2550,198 @@ private fun NowPlayingScreen(
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "正在播放",
-                    color = Color.White.copy(alpha = 0.42f),
-                    fontSize = 9.5.sp,
-                    letterSpacing = 1.5.sp,
+                    track.title,
+                    color = GYText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (tab == 0) "歌词" else "播放队列 · ${queue.size}",
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    track.artist,
+                    color = Color.White.copy(alpha = 0.42f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = { tab = if (tab == 1) 0 else 1 }) {
+            IconButton(onClick = { showQueue = true }) {
                 Icon(
                     Icons.Rounded.QueueMusic,
                     contentDescription = "播放队列",
-                    tint = if (tab == 1) GYPrimary else Color.White.copy(alpha = 0.6f),
+                    tint = Color.White.copy(alpha = 0.62f),
                     modifier = Modifier.size(23.dp),
                 )
             }
         }
 
-        // 封面：固定高度，不再抢歌词的空间
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
-            contentAlignment = Alignment.Center,
+        // 内容区：封面页 ↔ 歌词页，横向滑动切换
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(page) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { swipeX = 0f },
+                        onHorizontalDrag = { _, delta -> swipeX += delta },
+                        onDragEnd = {
+                            if (swipeX < -70f) page = 1 else if (swipeX > 70f) page = 0
+                            swipeX = 0f
+                        },
+                    )
+                },
         ) {
-            val side = if (maxWidth < 380.dp) (maxWidth * 0.42f).coerceAtMost(156.dp) else 168.dp
-            // 点封面看歌曲详情（详细介绍里还能查到码率与文件路径）
-            Box(Modifier.clip(RoundedCornerShape((side.value * 0.13f).toInt())).clickable { onOpenDetail() }) {
-                CoverBox(
-                    title = track.title,
-                    size = side.value.toInt(),
-                    hueSeed = track.id.toInt(),
-                    coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
-                    radius = (side.value * 0.13f).toInt(),
-                )
-            }
-        }
-
-        // 标题 / 歌手 / 收藏
-        Row(
-            Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 14.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    track.title,
-                    color = GYText,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                DimText(
-                    listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
-                    12,
-                )
-            }
-            IconButton(onClick = onFav) {
-                Icon(
-                    if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (fav) "取消喜欢" else "喜欢",
-                    tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.45f),
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-
-        // 歌词 / 队列 切换
-        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 6.dp)) {
-            TabLabel("歌词", tab == 0) { tab = 0 }
-            Spacer(Modifier.width(20.dp))
-            TabLabel("播放队列 ${queue.size}", tab == 1) { tab = 1 }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
-
-        if (tab == 0) {
-            // 歌词对不齐时手动挪半秒，存档到本地
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "−0.5s",
-                    color = Color.White.copy(alpha = 0.45f),
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            offset = (offset - 0.5f).coerceIn(-5f, 5f)
-                            Store.lyricOffset = offset
-                        }
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
-                )
-                Text(
-                    if (offset == 0f) "偏移 0.0s" else "偏移 ${if (offset > 0) "+" else ""}${"%.1f".format(offset)}s",
-                    color = if (offset == 0f) Color.White.copy(alpha = 0.28f) else GYPrimary,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                )
-                Text(
-                    "+0.5s",
-                    color = Color.White.copy(alpha = 0.45f),
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            offset = (offset + 0.5f).coerceIn(-5f, 5f)
-                            Store.lyricOffset = offset
-                        }
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
-                )
-            }
-
-            when {
-                loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp)
-                }
-
-                lines.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            if (track.online) "这首歌暂时没有歌词" else "这首歌还没有匹配到歌词",
-                            color = GYDim,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            when {
-                                lyricHint.isNotBlank() -> lyricHint
-                                track.online -> "音源没有返回歌词，换一首试试"
-                                else -> "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找"
-                            },
-                            color = Color(0xFF5A5A66),
-                            fontSize = 11.sp,
-                            lineHeight = 17.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-
-                else -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+            if (page == 0) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    itemsIndexed(lines) { i, line ->
-                        Text(
-                            line.text.ifBlank { "·" },
-                            color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
-                            fontSize = if (i == active) 16.sp else 13.5.sp,
-                            fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        )
+                    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        val side = if (maxWidth < 380.dp) (maxWidth * 0.74f).coerceAtMost(258.dp) else 266.dp
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape((side.value * 0.06f).toInt()))
+                                .clickable { onOpenDetail() },
+                        ) {
+                            CoverBox(
+                                title = track.title,
+                                size = side.value.toInt(),
+                                hueSeed = track.id.toInt(),
+                                coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
+                                radius = (side.value * 0.06f).toInt(),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                track.title,
+                                color = GYText,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            DimText(
+                                listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                                11,
+                            )
+                        }
+                        IconButton(onClick = onFav) {
+                            Icon(
+                                if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = if (fav) "取消喜欢" else "喜欢",
+                                tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                itemsIndexed(queue) { i, t ->
-                    val on = t.id == track.id
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    // 歌词对不齐时手动挪半秒，存档到本地
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable { onQueuePlay(t) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            if (on) "▮▮" else "${i + 1}",
-                            color = if (on) GYPrimary else GYDim,
+                            "−0.5s",
+                            color = Color.White.copy(alpha = 0.45f),
                             fontSize = 10.sp,
-                            modifier = Modifier.width(22.dp),
-                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    offset = (offset - 0.5f).coerceIn(-5f, 5f)
+                                    Store.lyricOffset = offset
+                                }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
                         )
-                        CoverBox(
-                            t.title, 36, t.id.toInt(),
-                            api.coverOf(t),
-                            radius = 9,
+                        Text(
+                            if (offset == 0f) "偏移 0.0s" else "偏移 ${if (offset > 0) "+" else ""}${"%.1f".format(offset)}s",
+                            color = if (offset == 0f) Color.White.copy(alpha = 0.28f) else GYPrimary,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp),
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                t.title,
-                                color = if (on) GYPrimary else GYText,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                            )
-                            DimText(t.artist, 10)
-                        }
-                        DimText(t.durationLabel, 10)
+                        Text(
+                            "+0.5s",
+                            color = Color.White.copy(alpha = 0.45f),
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    offset = (offset + 0.5f).coerceIn(-5f, 5f)
+                                    Store.lyricOffset = offset
+                                }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
                     }
+
+                    when {
+                        loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = GYPrimary, strokeWidth = 2.dp)
+                        }
+
+                        lines.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    if (track.online) "这首歌暂时没有歌词" else "这首歌还没有匹配到歌词",
+                                    color = GYDim,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    when {
+                                        lyricHint.isNotBlank() -> lyricHint
+                                        track.online -> "音源没有返回歌词，换一首试试"
+                                        else -> "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找"
+                                    },
+                                    color = Color(0xFF5A5A66),
+                                    fontSize = 11.sp,
+                                    lineHeight = 17.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+
+                        else -> LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                        ) {
+                            itemsIndexed(lines) { i, line ->
+                                Text(
+                                    line.text.ifBlank { "·" },
+                                    color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
+                                    fontSize = if (i == active) 16.sp else 13.5.sp,
+                                    fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                }
+
+            // 页码点：提示这一屏能左右滑
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(0, 1).forEach { i ->
+                    Box(
+                        Modifier
+                            .size(width = if (page == i) 16.dp else 6.dp, height = 6.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (page == i) GYPrimary else Color.White.copy(alpha = 0.22f))
+                            .clickable { page = i },
+                    )
                 }
             }
         }
@@ -2868,6 +2862,8 @@ private fun NowPlayingScreen(
             )
             Spacer(Modifier.width(8.dp))
             Pill("加入歌单", on = false, onClick = onAdd)
+            Spacer(Modifier.width(8.dp))
+            Pill("队列 ${queue.size}", on = false, onClick = { showQueue = true })
             // 只有拿到本地曲库权限的账号才给「下载」：没授权的人只能在线听，
             // 边听边存的缓存走「设置 → 缓存」，那里只显示容量。
             if (canDownload) {
@@ -2881,6 +2877,91 @@ private fun NowPlayingScreen(
                     on = downloaded || downloading,
                     onClick = onDownload,
                 )
+            }
+        }
+    }
+
+    // 播放队列：整屏展开，和鸿蒙端一致（点条目直接切歌并收起重回播放页）
+    if (showQueue) {
+        Dialog(
+            onDismissRequest = { showQueue = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF07070A))
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(58.dp).padding(start = 4.dp, end = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { showQueue = false }) {
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "收起",
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("播放队列", color = GYText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        DimText("${queue.size} 首", 10)
+                    }
+                    Text(
+                        "收起",
+                        color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showQueue = false }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    itemsIndexed(queue) { i, t ->
+                        val on = t.id == track.id
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) GYPrimary.copy(alpha = 0.12f) else Color.Transparent)
+                                .clickable {
+                                    onQueuePlay(t)
+                                    showQueue = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (on) "▮▮" else "${i + 1}",
+                                color = if (on) GYPrimary else GYDim,
+                                fontSize = 10.sp,
+                                modifier = Modifier.width(22.dp),
+                                textAlign = TextAlign.Center,
+                            )
+                            CoverBox(t.title, 40, t.id.toInt(), api.coverOf(t), radius = 9)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.title,
+                                    color = if (on) GYPrimary else GYText,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                DimText(t.artist, 10)
+                            }
+                            DimText(t.durationLabel, 10)
+                        }
+                    }
+                }
             }
         }
     }
