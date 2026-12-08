@@ -15,9 +15,18 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.18';
+const APP_VERSION: string = '0.10.19';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.19',
+    date: '2026-12-08',
+    title: '播放页补齐封面与音质切换',
+    notes: [
+      '在线歌的封面会一路带到播放页',
+      '进度下方显示格式、码率与在线音质，点一下换档'
+    ]
+  },
   {
     version: '0.10.18',
     date: '2026-12-08',

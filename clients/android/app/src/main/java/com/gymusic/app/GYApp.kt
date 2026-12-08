@@ -9,6 +9,7 @@ import com.gymusic.app.data.AudioStore
 import com.gymusic.app.data.Logs
 import com.gymusic.app.data.OfflineCache
 import com.gymusic.app.data.Store
+import okhttp3.OkHttpClient
 import java.io.File
 
 class GYApp : Application(), ImageLoaderFactory {
@@ -35,15 +36,43 @@ class GYApp : Application(), ImageLoaderFactory {
      * respectCacheHeaders(false)：封面是外链，很多源带 no-cache 头，
      * 不忽略的话每张图都要回源，离线时必然加载失败。
      */
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .diskCache {
-            DiskCache.Builder()
-                .directory(File(filesDir, "offline/images"))
-                .maxSizeBytes(256L * 1024 * 1024)
-                .build()
-        }
-        .respectCacheHeaders(false)
-        .build()
+    override fun newImageLoader(): ImageLoader {
+        // 封面都是各家音源的 CDN 直链，多数带防盗链：没有 Referer / UA
+        // 会直接 403，界面上就只剩「首字 + 渐变」的占位块。
+        // 榜单页此前偶尔能出图是因为那张恰好缓存过，播放页换个大尺寸重新取就空了。
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host.lowercase()
+                val referer = when {
+                    host.contains("kuwo") || host.contains("kwcdn") -> "https://www.kuwo.cn/"
+                    host.contains("qq.com") || host.contains("gtimg") || host.contains("y.qq") -> "https://y.qq.com/"
+                    host.contains("kugou") || host.contains("kgimg") || host.contains("kglink") -> "https://www.kugou.com/"
+                    host.contains("126.net") || host.contains("163.com") -> "https://music.163.com/"
+                    host.contains("migu") -> "https://music.migu.cn/"
+                    else -> ""
+                }
+                val b = req.newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                    )
+                if (referer.isNotEmpty() && req.header("Referer") == null) b.header("Referer", referer)
+                chain.proceed(b.build())
+            }
+            .build()
+        return ImageLoader.Builder(this)
+            .okHttpClient(client)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(filesDir, "offline/images"))
+                    .maxSizeBytes(256L * 1024 * 1024)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .build()
+    }
 
     /**
      * 崩溃落盘。

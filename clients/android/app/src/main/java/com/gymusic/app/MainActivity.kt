@@ -115,6 +115,7 @@ import com.gymusic.app.data.RankData
 import com.gymusic.app.data.ServerLog
 import com.gymusic.app.data.Store
 import com.gymusic.app.data.Track
+import com.gymusic.app.data.TrackDetail
 import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.player.PlaybackService
 import com.gymusic.app.ui.CoverBox
@@ -390,6 +391,42 @@ private fun Root(controller: MediaController?) {
                 cacheTick += 1
             }
         }
+    }
+
+    /**
+     * 在线歌切音质：128k → 320k → 无损 → 128k。
+     *
+     * 换码率必须重新向服务端要流，而且不能走 [playUrl]——那里会先命中缓存，
+     * 拿回的还是旧码率那份文件，切了跟没切一样。
+     * 从当前位置接着放，听感不断；服务端没有这一档时会自己降到最接近的。
+     */
+    fun switchQuality() {
+        val t = current ?: return
+        if (!t.online) {
+            error = "本地文件的音质由源文件决定，无法切换"
+            return
+        }
+        if (api.offline) {
+            error = "离线状态，切不了音质"
+            return
+        }
+        val codes = qualityCodes(t.onlineSource)
+        val labels = listOf("128k", "320k", "无损")
+        val step = (qualityStepOf(t) + 1) % codes.size
+        val pos = controller?.currentPosition ?: 0L
+        val next = t.copy(onlineQuality = codes[step])
+        current = next
+        // 队列里同一首要一起换，否则上一首/下一首又回到旧码率
+        queue = queue.map { if (it.id == next.id) next else it }
+        Store.saveLast(next, pos)
+        error = "音质切到「${labels[step]}」，从 ${fmtMs(pos)} 接着放"
+        Logs.add("player", "切音质：${t.title} → ${codes[step]}")
+        controller?.apply {
+            setMediaItem(MediaItem.fromUri(api.onlineStreamUrl(next)), pos)
+            prepare()
+            play()
+        }
+        playing = true
     }
 
     /** 每日推荐换一批：salt 递增，服务端按不同盐重排。 */
@@ -1085,6 +1122,7 @@ private fun Root(controller: MediaController?) {
             onPrev = { prev() },
             onNext = { next(false) },
             onSeek = { ms -> controller?.seekTo(ms) },
+            onQuality = { switchQuality() },
             onFav = { current?.let { toggleFav(it) } },
             onAdd = { playlistTarget = current; showPlaylists = true },
             onOpenDetail = {
@@ -2299,6 +2337,7 @@ private fun NowPlayingScreen(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
+    onQuality: () -> Unit,
     onFav: () -> Unit,
     onAdd: () -> Unit,
     onOpenDetail: () -> Unit,
@@ -2325,29 +2364,28 @@ private fun NowPlayingScreen(
     var offset by remember { mutableStateOf(Store.lyricOffset) }
     var showSleep by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    // 进度条下方那排「MP3 · 44.1 kHz · 直接播放」。
-    // 本地歌的采样率要读文件头，走一次详情接口；在线歌只有音源与码率枚举。
-    var formatChips by remember(track.id) {
-        mutableStateOf(listOf(if (track.online) "在线试听" else "直接播放"))
-    }
+    // 进度条下方那行「MP3 · 320 kbps · 44.1 kHz」。
+    // 本地歌的技术信息要服务端读一次音频头；在线歌只有音源与码率枚举。
+    var detail by remember(track.id) { mutableStateOf<TrackDetail?>(null) }
     LaunchedEffect(track.id) {
-        formatChips = if (track.online) {
-            val q = when {
-                track.onlineQuality.contains("FLAC", true) -> "FLAC"
-                track.onlineQuality.contains("APE", true) -> "APE"
-                track.onlineQuality.contains("MP3", true) -> "MP3"
-                track.onlineQuality.isBlank() -> ""
-                else -> track.onlineQuality
-            }
-            listOf(track.onlineSource.uppercase(), q, "在线试听").filter { it.isNotBlank() }
-        } else {
-            val d = runCatching { api.trackDetail(track.id) }.getOrNull()
-            listOf(
-                track.format.uppercase(),
-                d?.sampleRateLabel.orEmpty(),
-                if (d != null && d.bitrateKbps > 0) "${d.bitrateKbps} kbps" else "",
-                "直接播放",
-            ).filter { it.isNotBlank() }
+        detail = null
+        if (!track.online) {
+            detail = runCatching { api.trackDetail(track.id) }.getOrNull()
+        }
+    }
+    // 在线歌的封面兜底：热榜/歌单条目偶尔只带 songId 不带图，
+    // 这里按「歌名 + 歌手」现搜一次补上，别让播放页只剩首字占位。
+    var coverFix by remember(track.id) { mutableStateOf("") }
+    LaunchedEffect(track.id) {
+        coverFix = ""
+        if (!track.online || api.coverOf(track) != null) return@LaunchedEffect
+        val r = runCatching {
+            api.onlineSearch("${track.title} ${track.artist}", track.onlineSource, 3)
+        }.getOrNull()
+        val hit = r?.first.orEmpty().firstOrNull { it.cover.isNotBlank() }
+        if (hit != null) {
+            coverFix = hit.cover
+            Logs.add("cover", "补到封面：${track.title}")
         }
     }
 
@@ -2439,7 +2477,7 @@ private fun NowPlayingScreen(
                     title = track.title,
                     size = side.value.toInt(),
                     hueSeed = track.id.toInt(),
-                    coverUrl = api.coverOf(track),
+                    coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
                     radius = (side.value * 0.13f).toInt(),
                 )
             }
@@ -2632,22 +2670,42 @@ private fun NowPlayingScreen(
                 DimText(fmtMs(showMs), 10)
                 DimText(fmtMs(durMs), 10)
             }
-            // 默认格式：一眼能看出这首是 MP3 还是无损、采样率多少
+            // 技术信息一行 + 在线音质切换（与鸿蒙端同款，放在进度下面，不抢视觉）
             Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.Center,
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 26.dp, end = 22.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val chips = formatChips
-                chips.forEachIndexed { i, c ->
-                    if (i > 0) Spacer(Modifier.width(6.dp))
+                Text(
+                    infoLineOf(track, detail),
+                    color = Color.White.copy(alpha = 0.42f),
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                if (track.online) {
                     Text(
-                        c,
-                        color = Color.White.copy(alpha = 0.55f),
+                        "音质 ${qualityTextOf(track)}  ⇄",
+                        color = GYPrimary,
                         fontSize = 9.5.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.07f))
+                            .background(GYPrimary.copy(alpha = 0.14f))
+                            .clickable { onQuality() }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                } else {
+                    Text(
+                        "本地",
+                        color = Color.White.copy(alpha = 0.35f),
+                        fontSize = 9.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .clickable { onOpenDetail() }
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -2843,6 +2901,70 @@ private fun fmtMs(ms: Long): String {
     } else {
         "%d:%02d".format(m, s)
     }
+}
+
+/* ------------------------------------------------------- 在线歌：信息条与音质切换 */
+
+/** 音源代号 → 平台中文名，和鸿蒙端保持同一套叫法。 */
+private fun platformName(src: String): String = when (src.lowercase()) {
+    "kw", "kuwo" -> "酷我音乐"
+    "qq" -> "QQ 音乐"
+    "kg", "kugou" -> "酷狗音乐"
+    "mg", "migu" -> "咪咕音乐"
+    "wy", "netease" -> "网易云音乐"
+    else -> if (src.isBlank()) "在线" else src.uppercase()
+}
+
+/** 音源对应的三档码率枚举名，顺序即点击顺序：128k → 320k → 无损。 */
+private fun qualityCodes(src: String): List<String> {
+    val p = src.uppercase().ifBlank { "KW" }
+    return listOf("${p}_MP3_128", "${p}_MP3_320", "${p}_FLAC_2000")
+}
+
+/** 当前处在第几档：0=128k 1=320k 2=无损。枚举里没有码率时按设置里的偏好猜。 */
+private fun qualityStepOf(t: Track): Int {
+    val q = t.onlineQuality.uppercase()
+    if (q.contains("FLAC") || q.contains("APE")) return 2
+    if (q.contains("320")) return 1
+    if (q.contains("128")) return 0
+    return when (Store.onlineQuality) {
+        "lossless", "flac", "flac24bit" -> 2
+        "high", "320k" -> 1
+        "standard" -> 0
+        // 自动：实际档位由服务端挑，这里当最高档，点一下从 128k 开始走循环
+        else -> 2
+    }
+}
+
+private fun qualityTextOf(t: Track): String {
+    // 榜单条目常常不带码率，此时显示「自动」比硬说 128k 诚实
+    if (t.onlineQuality.isBlank() && Store.onlineQuality == "auto") return "自动"
+    return when (qualityStepOf(t)) {
+        2 -> "无损"
+        1 -> "320k"
+        else -> "128k"
+    }
+}
+
+/**
+ * 进度条下面那行技术信息。
+ *
+ * 在线歌回答「这是从哪拉的、什么码率」；本地歌回答「什么格式、多少码率、多大」，
+ * 码率/采样率/位深要服务端读音频头，读不到就少显示几段，不写「—」占位。
+ */
+private fun infoLineOf(t: Track, d: TrackDetail?): String {
+    if (t.online) {
+        return listOf(platformName(t.onlineSource), "在线流", qualityTextOf(t)).joinToString(" · ")
+    }
+    val parts = mutableListOf<String>()
+    if (t.format.isNotBlank()) parts += t.format.uppercase()
+    if (d != null) {
+        if (d.bitrateKbps > 0) parts += "${d.bitrateKbps} kbps"
+        if (d.sampleRateLabel.isNotBlank()) parts += d.sampleRateLabel
+        if (d.bitDepth > 0) parts += "${d.bitDepth} bit"
+        if (d.sizeLabel.isNotBlank()) parts += d.sizeLabel
+    }
+    return if (parts.isEmpty()) "本地文件" else parts.joinToString(" · ")
 }
 
 /* ---------------------------------------------------------------- 歌单弹窗 */
