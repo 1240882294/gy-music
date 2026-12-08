@@ -15,7 +15,7 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.29';
+const APP_VERSION: string = '0.10.30';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
   {

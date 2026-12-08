@@ -328,6 +328,9 @@ func detectExtPlatform(link string) (platform, id string) {
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?details/playlist\.html\?.*?\bid=(\d+)`)},
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?[?&]disstid=(\d+)`)},
 		{srcQQ, regexp.MustCompile(`y\.qq\.com/.*?[?&]dirid=(\d+)`)},
+		// 酷狗：新版分享（m.kugou.com/songlist/gcid_xxx/）。
+		// 这类歌单是 UGC 集合，没有数字 specialid，ID 就是 gcid_ 加一串 base36。
+		{srcKugou, regexp.MustCompile(`kugou\.com/songlist/(gcid_[0-9a-z]+)`)},
 		// 酷狗：网页 special / 手机 plist
 		{srcKugou, regexp.MustCompile(`kugou\.com/yy/special/single/(\d+)`)},
 		{srcKugou, regexp.MustCompile(`kugou\.com/plist/list/(\d+)`)},
@@ -633,6 +636,9 @@ type kgPlaylistResp struct {
 }
 
 func fetchKugouPlaylist(ctx context.Context, id string) (ExtPlaylist, error) {
+	if strings.HasPrefix(id, "gcid_") {
+		return fetchKugouGcidPlaylist(ctx, id)
+	}
 	link := "http://mobilecdn.kugou.com/api/v3/special/song?specialid=" + url.QueryEscape(id) +
 		"&page=1&pagesize=500&version=8000&plat=0&area_code=1"
 	var r kgPlaylistResp
@@ -672,6 +678,180 @@ func fetchKugouPlaylist(ctx context.Context, id string) (ExtPlaylist, error) {
 		})
 	}
 	return pl, nil
+}
+
+// 酷狗新版分享页（m.kugou.com/songlist/gcid_xxx/）把整个歌单塞在
+// <script>window.$output = {...}</script> 里，比旧 special 接口还全：
+// 名字、封面、曲目、多码率 hash 一次给齐，不用再额外请求。
+//
+// 这类歌单是 UGC 集合，specialid 恒为 0，只能靠 gcid 定位。
+type kgGcidPage struct {
+	Info struct {
+		ListInfo struct {
+			Name string `json:"name"`
+			Pic  string `json:"pic"`
+		} `json:"listinfo"`
+		Songs []struct {
+			Hash    string `json:"hash"`
+			Name    string `json:"name"` // 形如 "歌手 - 歌名"
+			Remark  string `json:"remark"`
+			Timelen int64  `json:"timelen"`
+			Cover   string `json:"cover"`
+			Album   struct {
+				Name string `json:"name"`
+			} `json:"albuminfo"`
+			Singers []struct {
+				Name string `json:"name"`
+			} `json:"singerinfo"`
+		} `json:"songs"`
+	} `json:"info"`
+}
+
+func fetchKugouGcidPlaylist(ctx context.Context, id string) (ExtPlaylist, error) {
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet,
+		"https://m.kugou.com/songlist/"+id+"/", nil)
+	if err != nil {
+		return ExtPlaylist{}, err
+	}
+	req.Header.Set("User-Agent", mobileUA)
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	resp, err := importClient.Do(req)
+	if err != nil {
+		return ExtPlaylist{}, fmt.Errorf("打开酷狗分享页失败：%v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return ExtPlaylist{}, err
+	}
+	raw, ok := extractJSONObject(string(body), "window.$output")
+	if !ok {
+		return ExtPlaylist{}, errors.New("酷狗分享页里没有歌单数据，可能是私密歌单或链接已失效")
+	}
+	var page kgGcidPage
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		return ExtPlaylist{}, errors.New("酷狗歌单数据解析失败，稍后再试试")
+	}
+
+	name := strings.TrimSpace(page.Info.ListInfo.Name)
+	if name == "" {
+		name = "酷狗歌单 " + id
+	}
+	pl := ExtPlaylist{Name: name, Cover: kgCoverURL(page.Info.ListInfo.Pic)}
+	for _, s := range page.Info.Songs {
+		hash := strings.TrimSpace(s.Hash)
+		if hash == "" {
+			continue
+		}
+		title, artist := splitKugouName(s.Name)
+		if artist == "" {
+			var names []string
+			for _, a := range s.Singers {
+				if n := strings.TrimSpace(a.Name); n != "" {
+					names = append(names, n)
+				}
+			}
+			artist = strings.Join(names, " / ")
+		}
+		if title == "" {
+			title = strings.TrimSpace(s.Remark)
+		}
+		if title == "" {
+			continue
+		}
+		cover := kgCoverURL(s.Cover)
+		if cover == "" {
+			cover = pl.Cover
+		}
+		pl.Tracks = append(pl.Tracks, ExtTrack{
+			Source:     srcKugou,
+			SongID:     hash,
+			Title:      title,
+			Artist:     artist,
+			Album:      strings.TrimSpace(s.Album.Name),
+			Cover:      cover,
+			DurationMs: s.Timelen,
+		})
+	}
+	if len(pl.Tracks) == 0 {
+		return ExtPlaylist{}, errors.New("酷狗没有返回曲目，可能是私密歌单、付费歌单或链接已失效")
+	}
+	return pl, nil
+}
+
+// splitKugouName 拆 "歌手 - 歌名"。只切第一处，避免歌名里本来就有 " - "。
+func splitKugouName(s string) (title, artist string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	if i := strings.Index(s, " - "); i > 0 {
+		return strings.TrimSpace(s[i+3:]), strings.TrimSpace(s[:i])
+	}
+	return s, ""
+}
+
+// kgCoverURL 把酷狗封面里的 {size} 占位换成实际尺寸，并统一走 https
+// （安卓 9 以后默认禁明文，http 封面会被客户端直接丢掉）。
+func kgCoverURL(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for _, size := range []string{"{size}", "{Size}", "{SIZE}"} {
+		s = strings.ReplaceAll(s, size, "480")
+	}
+	if strings.HasPrefix(s, "http://") {
+		s = "https://" + s[len("http://"):]
+	}
+	return s
+}
+
+// extractJSONObject 从 html 里 anchor 出现位置之后，抠出第一个完整的 JSON 对象。
+// 页面的 $output 里含歌名、简介，可能出现引号与花括号，所以要按字符串状态配平，
+// 不能简单地找最后一个 "}"。
+func extractJSONObject(html, anchor string) (string, bool) {
+	i := strings.Index(html, anchor)
+	if i < 0 {
+		return "", false
+	}
+	start := strings.IndexByte(html[i:], '{')
+	if start < 0 {
+		return "", false
+	}
+	start += i
+	depth := 0
+	inStr, esc := false, false
+	for j := start; j < len(html); j++ {
+		c := html[j]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			switch c {
+			case '\\':
+				esc = true
+			case '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return html[start : j+1], true
+			}
+		}
+	}
+	return "", false
 }
 
 var (
