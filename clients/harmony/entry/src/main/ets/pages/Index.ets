@@ -14,9 +14,22 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.14';
+const APP_VERSION: string = '0.10.15';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.15',
+    date: '2026-12-08',
+    title: '播放页显示歌曲技术信息，在线歌可切换音质',
+    notes: [
+      '进度条上方新增一行信息：格式、平均码率、采样率、位深、文件大小',
+      '本地歌的码率与采样率由服务端读音频头实时算出，读不到就只显示格式',
+      '在线歌显示来源平台（酷我 / QQ / 酷狗 / 咪咕）与当前音质',
+      '在线歌右侧多一个音质按钮，点一下按 128k → 320k → 无损循环切换',
+      '切换音质从当前位置接着放，不打断；服务端不支持该码率时自动降级到可用的最优码率',
+      '本地歌右侧显示「本地」，点一下进详情页看完整文件信息'
+    ]
+  },
   {
     version: '0.10.14',
     date: '2026-12-08',
@@ -196,6 +209,12 @@ struct Index {
   @State detailTrack: Track | null = null;
   @State detailList: Track[] = [];
   @State detailInfo: TrackDetail | null = null;
+  /** 播放页那条技术信息（本地歌要现读文件头才知道码率） */
+  @State nowInfo: TrackDetail | null = null;
+  /** 当前在线音质的可读名，切完立刻回显，不用等重新解析 */
+  @State nowQuality: string = '';
+  /** 读过的曲目详情缓存，同一首来回切不重复请求 */
+  private infoCache: Map<number, TrackDetail> = new Map();
   @State playlistTarget: Track | null = null;
 
   // ---------------- 播放 ----------------
@@ -629,6 +648,9 @@ struct Index {
     const url = local.length > 0 ? local : this.api.streamUrl(t);
     // 第 6 个参数是封面：桌面卡片 / 锁屏 / 灵动岛要用它转 PixelMap
     await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverOf(t));
+    // 进度条上方那条技术信息：本地歌要读文件头才知道码率/采样率
+    this.loadNowInfo(t);
+    this.nowQuality = this.qualityTextOf(t);
     // 卡片的爱心要和页面上的收藏状态一致，否则点了看不出变化
     this.player.setFavoriteState(online(t) ? this.isOnlineFav(t) : this.isFav(t));
     this.afterPlay(t);
@@ -1269,6 +1291,133 @@ struct Index {
   }
 
   /** 播放页封面边长：占屏宽 60%，上限 300vp，小屏不溢出、宽屏不傻大 */
+  // ---------------------------------------------------------------- 歌曲信息 / 音质
+
+  /** 音源代号 → 平台中文名 */
+  platformName(src: string): string {
+    const s = src.toLowerCase();
+    if (s === 'kw' || s === 'kuwo') return '酷我音乐';
+    if (s === 'qq') return 'QQ 音乐';
+    if (s === 'kg' || s === 'kugou') return '酷狗音乐';
+    if (s === 'mg' || s === 'migu') return '咪咕音乐';
+    if (s === 'wy' || s === 'netease') return '网易云音乐';
+    return src.length > 0 ? src.toUpperCase() : '在线';
+  }
+
+  /** 把音源枚举名（KW_MP3_320 / kw_FLAC_2000）翻成能看的两个字 */
+  qualityTextOf(t: Track): string {
+    const q = str(t.onlineQuality).toUpperCase();
+    if (q.indexOf('FLAC') >= 0 || q.indexOf('APE') >= 0) return '无损';
+    if (q.indexOf('320') >= 0) return '320k';
+    if (q.indexOf('128') >= 0) return '128k';
+    // 榜单条目不一定带码率，退回设置里的偏好
+    if (this.onlineQuality === 'flac' || this.onlineQuality === 'flac24bit') return '无损';
+    if (this.onlineQuality === '320k') return '320k';
+    return '128k';
+  }
+
+  qualityText(): string {
+    if (this.nowQuality.length > 0) return this.nowQuality;
+    return this.current === null ? '—' : this.qualityTextOf(this.current);
+  }
+
+  /** 音源对应的三档枚举名，顺序即点击顺序 */
+  qualityCodes(t: Track): string[] {
+    const src = str(t.onlineSource).length > 0 ? str(t.onlineSource).toUpperCase() : 'KW';
+    return [src + '_MP3_128', src + '_MP3_320', src + '_FLAC_2000'];
+  }
+
+  /** 当前处在第几档：0=128k 1=320k 2=无损 */
+  qualityStepOf(t: Track): number {
+    const q = str(t.onlineQuality).toUpperCase();
+    if (q.indexOf('FLAC') >= 0 || q.indexOf('APE') >= 0) return 2;
+    if (q.indexOf('320') >= 0) return 1;
+    if (q.indexOf('128') >= 0) return 0;
+    if (this.onlineQuality === 'flac' || this.onlineQuality === 'flac24bit') return 2;
+    if (this.onlineQuality === '320k') return 1;
+    return 0;
+  }
+
+  infoLine(): string {
+    const t = this.current;
+    if (t === null) return '';
+    if (online(t)) {
+      // 在线歌：平台 + 在线流 + 当前音质，够回答「这是从哪拉的」
+      return this.platformName(str(t.onlineSource)) + ' · 在线流 · ' + this.qualityTextOf(t);
+    }
+    const parts: string[] = [];
+    const fmt = t.format.length > 0 ? t.format.toUpperCase() : '';
+    if (fmt.length > 0) parts.push(fmt);
+    const d = this.nowInfo;
+    if (d !== null) {
+      if (d.bitrateKbps > 0) parts.push(String(d.bitrateKbps) + ' kbps');
+      if (d.sampleRateHz > 0) parts.push(sampleRateLabel(d.sampleRateHz));
+      if (d.bitDepth > 0) parts.push(String(d.bitDepth) + ' bit');
+      if (d.sizeBytes > 0) parts.push(fmtSize(d.sizeBytes));
+    }
+    if (parts.length === 0) return '本地文件';
+    return parts.join(' · ');
+  }
+
+  /**
+   * 读这首歌的技术信息。
+   * 在线歌不需要：平台和音质都在 Track 里，服务端也没法探别人的流。
+   */
+  loadNowInfo(t: Track): void {
+    this.nowInfo = null;
+    if (online(t)) return;
+    const hit = this.infoCache.get(t.id);
+    if (hit !== undefined) {
+      this.nowInfo = hit;
+      return;
+    }
+    const id = t.id;
+    this.api.trackDetail(id).then((d: TrackDetail | null) => {
+      if (d === null) return;
+      this.infoCache.set(id, d);
+      // 读文件期间可能已经换歌，只认当前这首
+      if (this.current !== null && !online(this.current) && this.current.id === id) {
+        this.nowInfo = d;
+      }
+    }).catch(() => {
+      // 老服务端没有这个接口：少显示码率，不影响播放
+    });
+  }
+
+  /**
+   * 切换音质：128k → 320k → 无损 → 128k。
+   * 在线歌换码率必须重新向服务端要流，所以直接起一次播放（不读本地缓存），
+   * 从当前位置接着放，不打断听感。
+   */
+  async switchQuality(): Promise<void> {
+    const t = this.current;
+    if (t === null) return;
+    if (!online(t)) {
+      this.toast('本地文件的音质由源文件决定，无法切换');
+      return;
+    }
+    if (this.offline) {
+      this.toast('离线状态，切不了音质');
+      return;
+    }
+    const codes = this.qualityCodes(t);
+    const labels: string[] = ['128k', '320k', '无损'];
+    const step = (this.qualityStepOf(t) + 1) % codes.length;
+    const pos = this.posMs;
+    t.onlineQuality = codes[step];
+    this.current = t;
+    this.nowQuality = labels[step];
+    this.toast('音质切到 ' + labels[step]);
+    try {
+      // 绕开本地缓存，否则会拿旧的码率文件顶上
+      const url = this.api.streamUrl(t);
+      await this.player.play(url, t.title, t.artist, trackKey(t), pos, this.coverOf(t));
+      this.persistQueue();
+    } catch (e) {
+      this.toast('切换失败：' + (e as Error).message);
+    }
+  }
+
   cw(): number {
     /*
      * 宽屏按 60% 宽走，但也要看高度：底部固定区（进度+控制+工具栏）大约 190vp，
@@ -1276,7 +1425,8 @@ struct Index {
      * 只按宽度算的话，360×780 这种屏上封面会把标题顶出可视区。
      */
     const byW = this.winW * 0.6;
-    const byH = this.winH - 54 - 190 - 70;
+    // 底部固定区现在含「信息条 + 进度 + 控制 + 工具栏」，约 216vp
+    const byH = this.winH - 54 - 216 - 70;
     return Math.max(120, Math.min(byW, byH, 300));
   }
 
@@ -3094,6 +3244,43 @@ struct Index {
       .edgeEffect(EdgeEffect.Spring)
 
       Column() {
+        // 歌曲技术信息 + 音质切换（进度条上方一条，不抢视觉）
+        Row() {
+          Text(this.infoLine())
+            .fontSize(10)
+            .fontColor('#7E7E8C')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.current !== null && online(this.current)) {
+            Text('音质 ' + this.qualityText() + '  ⇄')
+              .fontSize(10)
+              .fontColor('#C4B5FD')
+              .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+              .borderRadius(10)
+              .backgroundColor('#1FFFFFFF')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.switchQuality();
+              })
+          } else if (this.current !== null) {
+            Text('本地')
+              .fontSize(9.5)
+              .fontColor('#6B6B78')
+              .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+              .borderRadius(9)
+              .backgroundColor('#0DFFFFFF')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.openDetail(this.current as Track, this.queue);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 26, right: 22, bottom: 6 })
+        .justifyContent(FlexAlign.Center)
+
         // 进度
         Column() {
           Slider({
