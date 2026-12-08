@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -249,6 +251,164 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ------------------------------------------------------------ 后台预取安装包
+
+// 为什么需要这段：CI 的 server 镜像和 android 包是并行构建的，镜像里
+// COPY dist/ 的那份往往是几版前的旧包，于是 localAPK 永远不命中，
+// 客户端只能走「服务端实时代理 GitHub」——服务器到 objects.githubusercontent.com
+// 经常只有几十 KB/s，13MB 要下十几分钟，手机上看起来就是卡在 0%。
+//
+// 现在换成：清单里一出现新版本，服务端就自己先在后台把包装到本机
+// （优先走 ghfast 这类加速前缀）。装好之后 localAPK 命中，
+// 所有设备都从自家服务器直取，几十 MB/s，也不再依赖手机到 GitHub 的线路。
+
+var prefetchMu sync.Mutex
+var prefetching = map[string]bool{}
+
+// prefetchDir 找一个能写的目录放安装包。
+// /data/updates 是挂载点（重建容器不丢），/app/dist 是镜像内目录（重启丢，但可用）。
+func prefetchDir() string {
+	if v := strings.TrimSpace(os.Getenv("UPDATE_APK_DIR")); v != "" {
+		return v
+	}
+	for _, d := range []string{"/data/updates", "/app/dist"} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			continue
+		}
+		probe := filepath.Join(d, ".write-test")
+		f, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			continue
+		}
+		f.Close()
+		os.Remove(probe)
+		return d
+	}
+	return ""
+}
+
+// mirrorCandidates 把「加速前缀 + 原始地址」和原始地址排成一列，加速源在前。
+func mirrorCandidates(raw string) []string {
+	out := make([]string, 0, len(mirrorPrefixes())+1)
+	for _, m := range mirrorPrefixes() {
+		out = append(out, strings.TrimRight(m, "/")+"/"+raw)
+	}
+	return append(out, raw)
+}
+
+// fetchToFile 单连接把 url 整个写到 path。失败会删掉半截文件。
+func fetchToFile(url, path string, want int64) error {
+	cctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "gy-music-updater/1.0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, resp.Body)
+	cerr := f.Close()
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	if cerr != nil {
+		os.Remove(path)
+		return cerr
+	}
+	if want > 0 && n != want {
+		os.Remove(path)
+		return fmt.Errorf("长度不符：期望 %d 实际 %d", want, n)
+	}
+	return nil
+}
+
+// prefetchAPK 在后台把指定版本的安装包拉到本机。失败只是少一次缓存，不影响任何请求。
+func (a *App) prefetchAPK(ver, rawURL, sum string, size int64) {
+	ver = strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if ver == "" || rawURL == "" || !strings.HasPrefix(rawURL, "http") {
+		return
+	}
+	if apk, ok := localAPK(ver); ok && (size <= 0 || apk.Size == size) {
+		return
+	}
+
+	prefetchMu.Lock()
+	if prefetching[ver] {
+		prefetchMu.Unlock()
+		return
+	}
+	prefetching[ver] = true
+	prefetchMu.Unlock()
+	defer func() {
+		prefetchMu.Lock()
+		delete(prefetching, ver)
+		prefetchMu.Unlock()
+	}()
+
+	dir := prefetchDir()
+	if dir == "" {
+		log.Printf("预取安装包跳过：没有可写目录")
+		return
+	}
+	dest := filepath.Join(dir, "gy-music-"+ver+".apk")
+	if st, err := os.Stat(dest); err == nil && st.Size() > 0 && (size <= 0 || st.Size() == size) {
+		return
+	}
+	part := dest + ".part"
+	start := time.Now()
+	for _, u := range mirrorCandidates(rawURL) {
+		if err := fetchToFile(u, part, size); err != nil {
+			log.Printf("预取安装包失败（%s）：%v", u, err)
+			continue
+		}
+		if sum != "" {
+			got, err := fileSHA256(part)
+			if err != nil || !strings.EqualFold(got, sum) {
+				os.Remove(part)
+				log.Printf("预取安装包校验不符（%s）：期望 %s", u, sum)
+				continue
+			}
+		}
+		if err := os.Rename(part, dest); err != nil {
+			os.Remove(part)
+			log.Printf("预取安装包落盘失败：%v", err)
+			continue
+		}
+		log.Printf("安装包已缓存：%s（%d 字节，耗时 %s）", dest, size, time.Since(start).Round(time.Second))
+		return
+	}
+	os.Remove(part)
+}
+
+// maybePrefetch 从清单里挑安卓包，后台预取。已是本机包就不动。
+func (a *App) maybePrefetch(m *UpdateManifest) {
+	for _, as := range m.Assets {
+		if as.Platform != "android" {
+			continue
+		}
+		if strings.HasPrefix(as.URL, "/") {
+			return
+		}
+		if as.URL == "" {
+			return
+		}
+		go a.prefetchAPK(m.Version, as.URL, as.SHA256, as.Size)
+		return
+	}
+}
+
 // handleUpdateApk 把本地安装包直接吐给客户端。
 // http.ServeFile 自带 Range，客户端的分片下载能原样用上。
 func (a *App) handleUpdateApk(w http.ResponseWriter, r *http.Request) {
@@ -337,11 +497,15 @@ func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
 			if apk.SHA256 != "" {
 				info.Assets[i].SHA256 = apk.SHA256
 			}
-			if info.Assets[i].URL == "" {
-				info.Assets[i].URL = "/api/v1/system/update/apk"
-			}
+			// 本机有包就一律指向本机：客户端不必再去试 GitHub 或加速源，
+			// 少一次几秒的探测失败，也少一次下到一半换源的折腾。
+			info.Assets[i].URL = "/api/v1/system/update/apk"
 			break
 		}
+	} else {
+		// 本机还没有这一版的包：后台开始拉，用户这一轮可能还是要等，
+		// 但重试或第二台设备就能从本机直取。
+		a.maybePrefetch(m)
 	}
 	return info
 }
@@ -518,20 +682,20 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 
 	// 本机有就绝不绕外网：NAS 在内网，客户端从服务器拉是几十 MB/s，
 	// 走 GitHub 加速源则可能只有几 KB/s，还经常断。
+	// 注意版本要用「清单里的最新版」，不能用服务端自己的版本——
+	// 服务端镜像常常落后一版，按自己的版本找会把旧包当成新包发出去。
+	info := a.buildUpdateInfo(r.Context(), "")
 	if platform == "android" {
-		if apk, ok := localAPK(strings.TrimPrefix(version, "v")); ok {
-			if arch == "" || arch == "arm64-v8a" {
-				if apk.SHA256 != "" {
-					w.Header().Set("X-Checksum-SHA256", apk.SHA256)
-				}
-				w.Header().Set("Content-Type", "application/vnd.android.package-archive")
-				http.ServeFile(w, r, apk.Path)
-				return
+		if apk, ok := localAPK(info.Latest); ok && (arch == "" || arch == "arm64-v8a") {
+			if apk.SHA256 != "" {
+				w.Header().Set("X-Checksum-SHA256", apk.SHA256)
 			}
+			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+			http.ServeFile(w, r, apk.Path)
+			return
 		}
 	}
 
-	info := a.buildUpdateInfo(r.Context(), "")
 	var hit *UpdateAsset
 	for i := range info.Assets {
 		if info.Assets[i].Platform == platform && (arch == "" || info.Assets[i].Arch == arch) {
@@ -563,6 +727,10 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_url", "清单里的下载地址不在允许范围")
 		return
 	}
+
+	// 走到这里说明本机没有包，只能实时代理。顺手在后台把包拉下来，
+	// 当前这个用户重试、或者第二台设备再来，就命中本机了。
+	go a.prefetchAPK(info.Latest, hit.URL, hit.SHA256, hit.Size)
 
 	cctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()

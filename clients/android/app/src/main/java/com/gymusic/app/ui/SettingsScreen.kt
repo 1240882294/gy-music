@@ -200,9 +200,16 @@ fun SettingsScreen(
                     }
                 }.distinct()
                 msg = "选择最快线路…"
-                val best = Updater.race(urls) ?: urls.last()
+                val cand = Updater.ranked(urls)
                 msg = "下载中…"
-                val apk = Updater.download(ctx, best, asset.size, asset.sha256) { p -> progress = p }
+                val apk = Updater.download(
+                    ctx = ctx,
+                    urls = cand,
+                    size = asset.size,
+                    sha256 = asset.sha256,
+                    onProgress = { p -> progress = p },
+                    onNote = { n -> msg = n },
+                )
                 msg = "下载完成，正在打开安装程序"
                 Updater.install(ctx, apk)
             } catch (e: Exception) {

@@ -15,9 +15,18 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.19';
+const APP_VERSION: string = '0.10.20';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.20',
+    date: '2026-12-08',
+    title: '修好更新包下载不动',
+    notes: [
+      '安装包改由服务端本地缓存，客户端直取',
+      '换源与进度显示一并修好'
+    ]
+  },
   {
     version: '0.10.19',
     date: '2026-12-08',
