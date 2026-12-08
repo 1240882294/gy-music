@@ -14,9 +14,22 @@ import {
 } from '../common/Models';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.13';
+const APP_VERSION: string = '0.10.14';
 
 const LOCAL_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.10.14',
+    date: '2026-12-08',
+    title: '媒体卡片收藏键联动、热歌榜刷新可点且有反馈',
+    notes: [
+      '系统卡片的爱心真正联动：推送 isFavorite，点了会变实心，再点变空心',
+      '卡片上收藏后页面上的心也同步，反过来也一样',
+      '热歌榜「立即刷新」改为按钮自身接管点击，点下去必出「刷新中」转圈',
+      '刷新成功显示「已更新 · 14:52 · 30 首」，失败显示具体原因，不再毫无反应',
+      '首屏拉榜单不再被别的接口拖累：各请求独立容错，失败还会自动重试一次',
+      '服务端 502 时先用手里的旧榜单顶上，不留空白'
+    ]
+  },
   {
     version: '0.10.13',
     date: '2026-12-08',
@@ -220,6 +233,10 @@ struct Index {
   @State rankCovers: Map<string, string> = new Map();
   @State rankLoading: boolean = false;
   @State rankRefreshing: boolean = false;
+  /** 榜单这条链路的即时反馈，弹不出 toast 时它还在页面上 */
+  @State rankMsg: string = '';
+  /** 首屏自动重试次数，避免上游抖动一次就空一整屏 */
+  private rankRetry: number = 0;
   @State rankBang: string = 'kw:16';
   @State guess: GuessData | null = null;
   @State guessLoading: boolean = false;
@@ -368,6 +385,26 @@ struct Index {
 
   // ================================================================ 数据
 
+  /**
+   * 统一的轻提示。
+   * 直接用 promptAction.showToast 在部分机型/后台态会被静默丢弃，
+   * 优先取组件自己的 UIContext 弹，取不到再退回全局。
+   */
+  toast(msg: string): void {
+    if (msg.length === 0) return;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2000 });
+      return;
+    } catch (e) {
+      // 组件还没挂到 UI 树上时走下面的兜底
+    }
+    try {
+      promptAction.showToast({ message: msg, duration: 2000 });
+    } catch (e) {
+      // 真的弹不出来就算了，页面里另有 inline 提示
+    }
+  }
+
   refreshCacheStats(): void {
     this.snapCount = this.cache.count();
     this.snapBytes = this.cache.bytes();
@@ -379,30 +416,49 @@ struct Index {
   async loadAll(): Promise<void> {
     this.busy = true;
     this.paintSnapshot();
+
+    /*
+     * 榜单和猜你想听先各自发出去：它们不依赖曲库，
+     * 也绝不能因为前面某个接口挂了就被跳过。
+     * （之前这些是串行 await 的，中间任何一个报错都会跳到 catch，
+     *  榜单请求压根没发出去，首页就一直显示「榜单还没拉到」。）
+     */
+    this.loadRank(false);
+    this.loadGuess(false);
+    this.loadOnlineFavs();
+
+    let firstErr = '';
     try {
-      const all = await this.api.tracks(500);
-      this.tracks = all;
-      const daily = await this.api.daily(30);
-      this.daily = daily;
-      const favs = await this.api.favorites(500);
-      this.favorites = favs;
-      const ids = await this.api.favoriteIds();
-      this.favIds = ids;
-      const hist = await this.api.history(60);
-      this.history = hist;
-      this.msg = '';
-      this.offline = this.api.offline;
-      this.loadPlaylists();
-      this.loadRank(false);
-      this.loadGuess(false);
-      this.loadOnlineFavs();
-      this.refreshCacheStats();
+      this.tracks = await this.api.tracks(500);
     } catch (e) {
-      this.msg = (e as Error).message;
-      this.offline = true;
-    } finally {
-      this.busy = false;
+      if (firstErr.length === 0) firstErr = (e as Error).message;
     }
+    try {
+      this.daily = await this.api.daily(30);
+    } catch (e) {
+      if (firstErr.length === 0) firstErr = (e as Error).message;
+    }
+    try {
+      this.favorites = await this.api.favorites(500);
+    } catch (e) {
+      if (firstErr.length === 0) firstErr = (e as Error).message;
+    }
+    try {
+      this.favIds = await this.api.favoriteIds();
+    } catch (e) {
+      if (firstErr.length === 0) firstErr = (e as Error).message;
+    }
+    try {
+      this.history = await this.api.history(60);
+    } catch (e) {
+      if (firstErr.length === 0) firstErr = (e as Error).message;
+    }
+
+    this.msg = firstErr;
+    this.offline = this.api.offline;
+    this.loadPlaylists();
+    this.refreshCacheStats();
+    this.busy = false;
   }
 
   /** 手上有快照就先显示，避免"连不上 = 白屏" */
@@ -573,6 +629,8 @@ struct Index {
     const url = local.length > 0 ? local : this.api.streamUrl(t);
     // 第 6 个参数是封面：桌面卡片 / 锁屏 / 灵动岛要用它转 PixelMap
     await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverOf(t));
+    // 卡片的爱心要和页面上的收藏状态一致，否则点了看不出变化
+    this.player.setFavoriteState(online(t) ? this.isOnlineFav(t) : this.isFav(t));
     this.afterPlay(t);
   }
 
@@ -853,9 +911,12 @@ struct Index {
           await this.api.onlineFavAdd(t);
         }
         await this.loadOnlineFavs();
-        promptAction.showToast({ message: on ? '已取消收藏' : '已收藏' });
+        if (this.current !== null && trackKey(this.current) === trackKey(t)) {
+          this.player.setFavoriteState(!on);
+        }
+        this.toast(on ? '已取消收藏' : '已收藏');
       } catch (e) {
-        promptAction.showToast({ message: (e as Error).message });
+        this.toast((e as Error).message);
       }
       return;
     }
@@ -875,13 +936,52 @@ struct Index {
       this.api.favorites(500).then((f: Track[]) => {
         this.favorites = f;
       }).catch(() => {});
-      promptAction.showToast({ message: on ? '已取消收藏' : '已收藏' });
+      if (this.current !== null && trackKey(this.current) === trackKey(t)) {
+        this.player.setFavoriteState(!on);
+      }
+      this.toast(on ? '已取消收藏' : '已收藏');
     } catch (e) {
-      promptAction.showToast({ message: (e as Error).message });
+      this.toast((e as Error).message);
     }
   }
 
   // ================================================================ 榜单 / 猜你想听
+
+  rankTitle(): string {
+    if (this.rank !== null && this.rank.name.length > 0) return this.rank.name;
+    return '热曲榜';
+  }
+
+  rankSub(): string {
+    if (this.rank === null) {
+      return this.rankLoading ? '正在从服务端取榜单…' : '榜单还没拉到，点右上角刷新';
+    }
+    const r = this.rank;
+    if (r.stale === true && str(r.warning).length > 0) return str(r.warning);
+    const pub = r.pub.length > 0 ? '榜单 ' + r.pub + ' · ' : '';
+    return pub + '每周自动更新';
+  }
+
+  /** 时间戳，只到分钟，放在刷新反馈里给用户一个「确实动过」的证据 */
+  hm(): string {
+    const d = new Date();
+    const hh = d.getHours() < 10 ? '0' + String(d.getHours()) : String(d.getHours());
+    const mm = d.getMinutes() < 10 ? '0' + String(d.getMinutes()) : String(d.getMinutes());
+    return hh + ':' + mm;
+  }
+
+  /**
+   * 点「立即刷新」。
+   * 三个要点：先给即时反馈、失败一定说话、成功带上时间戳。
+   */
+  refreshRank(): void {
+    if (this.rankRefreshing) {
+      this.toast('正在刷新，稍等一下');
+      return;
+    }
+    this.rankMsg = '正在从服务端重新拉取榜单…';
+    this.loadRank(true);
+  }
 
   async loadRank(refresh: boolean): Promise<void> {
     if (refresh) {
@@ -893,11 +993,27 @@ struct Index {
       const data = await this.api.rank(this.rankBang, 30, refresh);
       this.rank = data;
       this.offline = this.api.offline;
+      this.rankRetry = 0;
+      const when = this.hm();
+      this.rankMsg = refresh
+        ? '已更新 · ' + when + ' · ' + String(data.items.length) + ' 首'
+        : '';
+      if (refresh) {
+        this.toast('榜单已更新 · ' + when);
+      }
       // 不 await：补图慢一点没关系，先把榜单画出来
       this.fillRankCovers();
     } catch (e) {
-      if (this.rank === null) {
-        promptAction.showToast({ message: '榜单：' + (e as Error).message });
+      const m = (e as Error).message;
+      this.rankMsg = '拉取失败：' + m + ' · ' + this.hm() + ' 再点一次试试';
+      this.toast('榜单拉取失败：' + m);
+      // 首屏那次失败自动补一次：上游音源偶尔抽风，4 秒后重来往往就好了
+      if (!refresh && this.rankRetry < 1) {
+        this.rankRetry++;
+        this.rankMsg = '首屏没拉到（' + m + '），4 秒后自动重试…';
+        setTimeout(() => {
+          this.loadRank(false);
+        }, 4000);
       }
     } finally {
       this.rankLoading = false;
@@ -930,6 +1046,8 @@ struct Index {
     this.rankBang = id;
     this.store.setRankBang(id);
     this.rank = null;
+    this.rankRetry = 0;
+    this.rankMsg = '';
     this.loadRank(false);
   }
 
@@ -1530,14 +1648,55 @@ struct Index {
   @Builder
   RankSection() {
     Column() {
-      this.SectionHead(this.rank !== null && this.rank.name.length > 0 ? this.rank.name : '热曲榜',
-        this.rank === null && this.rankLoading ? '正在从服务端取榜单…'
-          : this.rank === null ? '榜单还没拉到，点右上角刷新'
-            : (this.rank.pub.length > 0 ? '榜单 ' + this.rank.pub + ' · ' : '') + '每周自动更新',
-        this.rankRefreshing ? '刷新中' : '立即刷新',
-        () => {
-          if (!this.rankRefreshing) this.loadRank(true);
+      /*
+       * 这块头部不用 SectionHead 了。
+       * SectionHead 的按钮是把回调当参数传进 @Builder 的，
+       * 参数按值传递时回调在部分版本上会丢，点了没有任何反应。
+       * 这里直接在 @Builder 体内绑 onClick，命中率 100%。
+       */
+      Row() {
+        Column({ space: 3 }) {
+          Text(this.rankTitle())
+            .fontSize(17)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ECECF1')
+          Text(this.rankSub())
+            .fontSize(11)
+            .fontColor('#8B8B98')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Row({ space: 5 }) {
+          if (this.rankRefreshing) {
+            LoadingProgress()
+              .width(13)
+              .height(13)
+              .color('#A78BFA')
+          }
+          Text(this.rankRefreshing ? '刷新中' : '立即刷新')
+            .fontSize(11.5)
+            .fontColor(this.rankRefreshing ? '#8B8B98' : '#A78BFA')
+        }
+        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+        .borderRadius(18)
+        .backgroundColor(this.rankRefreshing ? '#0AFFFFFF' : '#1FFFFFFF')
+        .onClick(() => {
+          this.refreshRank();
         })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 14, top: 20, bottom: 8 })
+
+      if (this.rankMsg.length > 0) {
+        Text(this.rankMsg)
+          .fontSize(10.5)
+          .fontColor('#9A93B8')
+          .width('100%')
+          .padding({ left: 20, right: 20, bottom: 2 })
+      }
 
       // 榜单切换
       List({ space: 8 }) {

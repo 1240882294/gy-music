@@ -158,7 +158,7 @@ export class Api {
   }
 
   private async request(path: string, method: http.RequestMethod, body: string,
-    cacheKey: string = ''): Promise<string> {
+    cacheKey: string = '', readTimeout: number = 15000): Promise<string> {
     if (this.base.length === 0) {
       throw new Error('还没有配置服务器地址');
     }
@@ -174,7 +174,7 @@ export class Api {
         header: header,
         extraData: body,
         connectTimeout: 8000,
-        readTimeout: 15000
+        readTimeout: readTimeout
       });
       text = resp.result as string;
       if (resp.responseCode >= 200 && resp.responseCode < 300) {
@@ -362,7 +362,25 @@ export class Api {
   async rank(bang: string = 'kw:16', limit: number = 30, refresh: boolean = false): Promise<RankData> {
     const q = '/api/v1/plugins/sqmusic/rank?bang=' + encodeURIComponent(bang) +
       '&limit=' + limit + (refresh ? '&refresh=1' : '');
-    const text = await this.request(q, http.RequestMethod.GET, '', 'rank_' + bang);
+    /*
+     * 强制刷新时服务端要回源 + 补封面，比平时慢得多，
+     * 给它 25 秒；平时 15 秒就够。
+     */
+    let text = '';
+    try {
+      text = await this.request(q, http.RequestMethod.GET, '', 'rank_' + bang, refresh ? 25000 : 15000);
+    } catch (e) {
+      /*
+       * 服务端回 502（上游音源挂了、被风控）时不要再甩给用户一个空榜单，
+       * 手里有上次的快照就先顶上，界面会显示「这次没连上…」。
+       */
+      const cached = this.cache === null ? '' : this.cache.get('rank_' + bang);
+      if (cached.length === 0) {
+        throw e as Error;
+      }
+      text = cached;
+      this.offline = true;
+    }
     const r = JSON.parse(text) as RankResp;
     const items: OnlineSong[] = r.items === undefined ? [] : r.items;
     const bangs: RankBoard[] = r.bangs === undefined ? [] : r.bangs;

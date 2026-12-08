@@ -46,6 +46,12 @@ export class Player {
   private coverPix: image.PixelMap | null = null;
   /** 已推给系统的时长，变了才重推元数据，避免每首都打一次 */
   private metaDuration: number = 0;
+  /**
+   * 当前这首在系统卡片上是不是「已收藏」。
+   * 卡片的爱心是双向的：不推 isFavorite，系统就一直画空心，
+   * 用户点了明明收藏成功了，界面却没变化，看起来就是「点了没反应」。
+   */
+  private favState: boolean = false;
   /** 当前音源（http 地址或本地绝对路径），用于判断「是不是同一首」 */
   private curSource: string = '';
   /** 本地播放时打开的 fd，换歌前必须关掉，否则泄漏 */
@@ -120,6 +126,13 @@ export class Player {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
       this.ready = false;
     }
+  }
+
+  /** 页面收藏成功/取消后同步过来，卡片上的心才会跟着亮或灭 */
+  setFavoriteState(v: boolean): void {
+    if (this.favState === v) return;
+    this.favState = v;
+    this.pushState();
   }
 
   private closeFd(): void {
@@ -267,7 +280,9 @@ export class Player {
         elapsedTime: p.currentTime,
         updateTime: Date.now()
       },
-      bufferedTime: p.duration
+      bufferedTime: p.duration,
+      // 爱心状态：卡片靠它决定画空心还是实心
+      isFavorite: this.favState
     };
     this.session.setAVPlaybackState(state).then(() => {}).catch(() => {});
   }
@@ -367,6 +382,8 @@ export class Player {
     this.metaId = id;
     // 时长是上一首的，先清零；prepared 之后拿到新时长再补推
     this.metaDuration = 0;
+    // 爱心也先灭掉，页面 play 之后会按真实收藏状态再推一次
+    this.favState = false;
     if (coverUrl !== this.coverUrl) {
       // 换歌先清掉旧封面，避免卡片上出现上一首的脸
       this.coverPix = null;
