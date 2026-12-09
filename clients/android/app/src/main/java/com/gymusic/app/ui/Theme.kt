@@ -114,8 +114,8 @@ fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? 
 /**
  * 黑胶唱片：播放页封面。
  *
- * 盘面 = 盘体渐变 + 11 圈沟槽 + 斜向扫光；有海报就把海报裁圆贴中央，
- * 没有就铺一层 CD 那样的光谱（纯黑盘面在手机上看不出转没转）。
+ * 盘面 = 彩色盘体（整圈彩虹环）+ 边缘压暗 + 11 圈沟槽 + 斜向扫光；
+ * 有海报就把海报裁圆贴中央，没有就留一块黑色圆标，盘面照样是彩色的。
  *
  * 旋转用 Animatable 而不是 infiniteTransition：后者停不下来，
  * 暂停时得停在当前角度，恢复播放从原处接着转，和记录机一个手感。
@@ -154,37 +154,43 @@ fun VinylDisc(
             Canvas(Modifier.fillMaxSize()) {
                 val r = size.minDimension / 2f
                 val c = center
+                // 彩色盘体：低明度高饱和的整圈色环，转起来是流动的彩虹黑胶
                 drawCircle(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF26262E), Color(0xFF111116), Color(0xFF1B1B22), Color(0xFF08080B)),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height),
+                    Brush.sweepGradient(
+                        listOf(
+                            Color(0xFF8B1E37), Color(0xFF8B471E), Color(0xFF8B7E1E),
+                            Color(0xFF428B1E), Color(0xFF1E8B50), Color(0xFF1E8B85),
+                            Color(0xFF1E548B), Color(0xFF321E8B), Color(0xFF6E1E8B),
+                            Color(0xFF8B1E68), Color(0xFF8B1E37),
+                        ),
+                        center = c,
                     ),
                     radius = r,
                     center = c,
                 )
-                if (coverUrl == null) {
-                    drawCircle(
-                        Brush.linearGradient(
-                            listOf(
-                                Color(0x00FF5C93), Color(0x4DFF5C93), Color(0x00FFB35C),
-                                Color(0x4DF7FF5C), Color(0x0038FFA8), Color(0x4D38C4FF),
-                                Color(0x008A5CFF), Color(0x4DFF5CE0), Color(0x00FF5C93),
-                            ),
-                            start = Offset(size.width * 0.08f, 0f),
-                            end = Offset(size.width * 0.92f, size.height),
-                        ),
-                        radius = r,
+                // 边缘压暗 + 中心微亮：让彩色像真黑胶，而不是一张色卡
+                drawCircle(
+                    Brush.radialGradient(
+                        0.00f to Color(0x26FFFFFF),
+                        0.30f to Color(0x0DFFFFFF),
+                        0.38f to Color(0x00000000),
+                        0.62f to Color(0x4D000000),
+                        0.78f to Color(0x8C000000),
+                        0.88f to Color(0xCC000000),
+                        0.96f to Color(0xF0000000),
+                        1.00f to Color(0xFA000000),
                         center = c,
-                        alpha = 0.62f,
-                    )
-                }
+                        radius = r,
+                    ),
+                    radius = r,
+                    center = c,
+                )
                 for (p in listOf(0.96f, 0.92f, 0.88f, 0.84f, 0.80f, 0.76f, 0.72f, 0.68f, 0.64f, 0.60f, 0.56f)) {
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.07f),
+                        color = Color.Black.copy(alpha = 0.22f),
                         radius = r * p,
                         center = c,
-                        style = Stroke(width = 1f),
+                        style = Stroke(width = 1.2f),
                     )
                 }
                 drawCircle(
@@ -208,12 +214,17 @@ fun VinylDisc(
                     modifier = Modifier.size(sizeDp * 0.47f).clip(CircleShape),
                 )
             } else {
+                // 没海报：中央保留黑色圆标，盘面仍然是彩色的
                 Box(
                     Modifier
                         .size(sizeDp * 0.47f)
                         .clip(CircleShape)
-                        .background(Color(0xFF0A0A0D))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF17171F), Color(0xFF08080C), Color(0xFF020204)),
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape),
                 )
             }
             Box(

@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.49';
+const APP_VERSION: string = '0.10.50';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1890,9 +1890,10 @@ struct Index {
   /**
    * 黑胶盘面（不含唱臂）。
    *
-   * 由外到内：盘体 → 光谱 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
-   * 有海报就把海报裁圆贴在中央；没有就铺一层 CD 那样的光谱反光——
-   * 纯黑盘面上只看得到一道扫光，手机屏上几乎分不出转没转。
+   * 由外到内：彩色盘体 → 边缘压暗 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
+   * 盘面按「彩色黑胶」做：整片彩虹环，边缘压暗收进阴影里。
+   * 有海报就把海报裁圆贴在中央；没有海报中央留黑圆标，盘面照样是彩色的，
+   * 转起来颜色会流动，一眼能看出在放。
    *
    * 角度、海报都直接读页面上的状态，不走参数：
    * @Builder 的入参是按值传的，传进来就定死了，spinAngle 变了也不会重绘。
@@ -1900,42 +1901,45 @@ struct Index {
   @Builder
   Vinyl(size: number, shadow: boolean) {
     Stack({ alignContent: Alignment.Center }) {
+      // 彩色盘体：低明度高饱和的整圈色环，转起来是流动的彩虹黑胶
       Column()
         .width(size)
         .height(size)
         .borderRadius(size / 2)
-        .linearGradient({
-          angle: 150,
-          colors: [['#26262E', 0.0], ['#111116', 0.42], ['#1B1B22', 0.68], ['#08080B', 1.0]]
+        .sweepGradient({
+          center: [size / 2, size / 2],
+          start: 0,
+          end: 360,
+          rotation: 0,
+          colors: [['#8B1E37', 0.0], ['#8B471E', 0.10], ['#8B7E1E', 0.20], ['#428B1E', 0.30],
+            ['#1E8B50', 0.40], ['#1E8B85', 0.50], ['#1E548B', 0.60], ['#321E8B', 0.70],
+            ['#6E1E8B', 0.80], ['#8B1E68', 0.90], ['#8B1E37', 1.0]]
         })
-        .border({ width: 1, color: '#1FFFFFFF' })
 
-      // 无海报：光谱反光，转起来能看见色带扫过
-      if (this.current === null || this.coverFor(this.current).length === 0 ||
-        this.coverFailed === this.coverFor(this.current)) {
-        Column()
-          .width(size)
-          .height(size)
-          .borderRadius(size / 2)
-          .linearGradient({
-            angle: 32,
-            colors: [['#00FF5C93', 0.0], ['#4DFF5C93', 0.12], ['#00FFB35C', 0.24],
-              ['#4DF7FF5C', 0.36], ['#0038FFA8', 0.48], ['#4D38C4FF', 0.60],
-              ['#008A5CFF', 0.72], ['#4DFF5CE0', 0.84], ['#00FF5C93', 1.0]]
-          })
-          .opacity(0.62)
-      }
+      // 边缘压暗 + 中心微亮：让彩色像真黑胶，而不是一张色卡
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .radialGradient({
+          center: [size / 2, size / 2],
+          radius: size / 2,
+          colors: [['#26FFFFFF', 0.0], ['#0DFFFFFF', 0.30], ['#00000000', 0.38],
+            ['#4D000000', 0.62], ['#8C000000', 0.78], ['#CC000000', 0.88],
+            ['#F0000000', 0.96], ['#FA000000', 1.0]]
+        })
+        .border({ width: 1, color: '#26FFFFFF' })
 
       ForEach(GROOVES, (p: number) => {
         Circle()
           .width(size * p)
           .height(size * p)
           .fill('#00000000')
-          .stroke('#14FFFFFF')
-          .strokeWidth(0.7)
+          .stroke('#38000000')
+          .strokeWidth(1)
       }, (p: number) => 'g' + String(p))
 
-      // 扫光：斜向亮带，有海报时靠它、没海报时靠它和光谱一起
+      // 扫光：斜向亮带，压在彩色盘面上当反光
       Column()
         .width(size)
         .height(size)
@@ -1955,7 +1959,7 @@ struct Index {
           .borderRadius(size * 0.235)
           .border({ width: 1, color: '#26FFFFFF' })
           .onError(() => {
-            // 直链挂了也走一次服务端；问过还没有就退回光谱盘面
+            // 直链挂了也走一次服务端；问过还没有就退回黑标
             if (this.current !== null) {
               const k = trackKey(this.current);
               if (this.coverAsked.indexOf(k) < 0) {
@@ -1966,12 +1970,13 @@ struct Index {
             }
           })
       } else {
+        // 没海报：中央保留黑色圆标，盘面仍然是彩色的
         Column()
           .width(size * 0.47)
           .height(size * 0.47)
           .borderRadius(size * 0.235)
-          .backgroundColor('#0A0A0D')
-          .border({ width: 1, color: '#24FFFFFF' })
+          .linearGradient({ angle: 135, colors: [['#17171F', 0.0], ['#08080C', 0.55], ['#020204', 1.0]] })
+          .border({ width: 1, color: '#33FFFFFF' })
       }
 
       Column()
