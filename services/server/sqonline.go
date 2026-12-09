@@ -480,10 +480,16 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 		// 没找到就继续走下面的常规流程，万一上游其实认这个 id
 	}
 
-	// 偏好这档在上面已经试过了，这里只补「上游详情里的最高码率」。
-	if q := a.songQuality(ctx, source, id); q != "" && q != quality {
-		if u, ok := try(source, id, q); ok {
-			return u, nil
+	// 偏好这档在上面已经试过了。
+	//
+	// 只有「自动」才补上游详情里的最高码率；用户在设置里选了具体档位时
+	// 不主动往上跳——选了标准却回源到无损，正是这个开关「看起来没用」的
+	// 最后一个漏洞。
+	if pref == "" || pref == "auto" {
+		if q := a.songQuality(ctx, source, id); q != "" && q != quality {
+			if u, ok := try(source, id, q); ok {
+				return u, nil
+			}
 		}
 	}
 
@@ -500,7 +506,7 @@ func (a *App) playableURL(ctx context.Context, source, id, quality, pref, title,
 
 	// id 本身可能是对的，只是没人告诉过我们码率。
 	// 常见枚举名就那三个，挨个试一遍，比让用户看着"播放失败"强。
-	for _, q := range qualityLadder(source) {
+	for _, q := range ladderFor(source, pref) {
 		if u, ok := try(source, id, q); ok {
 			return u, nil
 		}
@@ -588,7 +594,7 @@ func qualityPrefRate(pref string, qualities []string, source string) string {
 // 用户偏好在前，其次上游给的最佳码率，最后是常见枚举名兜底。
 func candidateQualities(c OnlineSong, pref, fromDetail string) []string {
 	out := []string{qualityPrefRate(pref, c.Qualities, c.Source), pickQuality(c.Qualities), fromDetail}
-	out = append(out, qualityLadder(c.Source)...)
+	out = append(out, ladderFor(c.Source, pref)...)
 	seen := map[string]bool{}
 	uniq := make([]string, 0, len(out))
 	for _, q := range out {
@@ -605,6 +611,27 @@ func candidateQualities(c OnlineSong, pref, fromDetail string) []string {
 // <PLUG>_<KIND>_<RATE>，不认的会直接报错，调用方逐条往下试即可。
 func qualityLadder(source string) []string {
 	return []string{source + "_FLAC_2000", source + "_MP3_320", source + "_MP3_128"}
+}
+
+// ladderFor 按用户偏好重排码率阶梯：偏好那档先试，拿不到先往下退，
+// 真的都没有才往上兜底。
+//
+// 只按固定顺序试的话，选了「标准」也会先摸一遍无损，命中了就是
+// 「设置选标准、实际放无损」——正是用户反复反馈的那个现象。
+func ladderFor(source, pref string) []string {
+	lossless := source + "_FLAC_2000"
+	high := source + "_MP3_320"
+	standard := source + "_MP3_128"
+	switch pref {
+	case "lossless":
+		return []string{lossless, high, standard}
+	case "high":
+		return []string{high, standard, lossless}
+	case "standard":
+		return []string{standard, high, lossless}
+	default:
+		return qualityLadder(source)
+	}
 }
 
 // otherSources 是换源兜底要试的其它音源：取配置里启用的、排除当前这个，

@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.44';
+const APP_VERSION: string = '0.10.45';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -27,7 +27,10 @@ const FALLBACK_BANGS: RankBoard[] = [
   { id: 'kw:26', name: '酷我 经典' }
 ];
 
-const QUALITIES: string[] = ['省流', '标准', '高品', '无损'];
+const QUALITIES: string[] = ['自动', '省流', '标准', '高品', '无损'];
+/** 与 QUALITIES 一一对应；空串 = 自动，不干预音源给的档位 */
+const QUALITY_VALS: string[] = ['', '128k', '320k', 'flac', 'flac24bit'];
+const QUALITY_HINTS: string[] = ['跟随音源最高档', '128k', '320k', '无损', '无损 24bit'];
 
 /**
  * GY Music · 鸿蒙端
@@ -183,6 +186,16 @@ struct Index {
   @State updateTip: string = '尚未检查';
   @State updateNotes: string = '';
   @State onlineQuality: string = '';
+  /**
+   * 封面刷新计数。
+   *
+   * 主播放页的大封面挂在 Swiper 里，换歌时只改 current 的话，
+   * Image 组件不会重新加载——底部 dock 已经是新海报，主页面还停在上一张/空白。
+   * 每次起播把它 +1，封面那两处 if 都读它，逼着组件树重建一次。
+   */
+  @State coverTick: number = 0;
+  /** 加载失败的那张封面地址：同一首不再反复重试，直接显示首字占位 */
+  @State coverFailed: string = '';
 
   // ---------------- 缓存 ----------------
   @State snapCount: number = 0;
@@ -701,6 +714,8 @@ struct Index {
     this.current = t;
     // 换歌 = 换一张唱片，从 0 度重新转
     this.spinAngle = 0;
+    this.coverTick++;
+    this.coverFailed = '';
     this.playing = true;
     this.posMs = startMs;
     this.durMs = t.durationMs;
@@ -1633,13 +1648,26 @@ struct Index {
     return 0;
   }
 
+  /**
+   * 用探测到的实际平均码率给个档位名。
+   *
+   * 上游经常「要无损给 320k」，只按枚举名显示就会写着「无损」却放着 320k，
+   * 用户自然觉得设置没生效。体积÷时长算出来的码率不会撒谎。
+   */
+  bitrateLabel(kbps: number): string {
+    if (kbps >= 800) return '无损';
+    if (kbps >= 256) return '320k';
+    if (kbps >= 96) return '128k';
+    return String(kbps) + ' kbps';
+  }
+
   infoLine(): string {
     const t = this.current;
     if (t === null) return '';
     if (online(t)) {
       // 在线歌：平台 + 在线流 + 当前音质 + 格式 + 体积
       const parts: string[] = [
-        this.platformName(str(t.onlineSource)), '在线流', this.qualityTextOf(t)
+        this.platformName(str(t.onlineSource)), '在线流', this.qualityText()
       ];
       const p = this.nowProbe;
       if (p !== null) {
@@ -1676,6 +1704,10 @@ struct Index {
       this.api.onlineMediaInfo(t, this.prefCode()).then((p: OnlineMediaInfo) => {
         if (this.current !== null && trackKey(this.current) + '|' + str(this.current.onlineQuality) === key) {
           this.nowProbe = p;
+          // 实际码率和枚举名对不上时，以实际为准：宁可写 320k，也不写一个假的无损
+          if (p.bitrateKbps > 0) {
+            this.nowQuality = this.bitrateLabel(p.bitrateKbps);
+          }
         }
       }).catch(() => {
         // 老服务端没有 probe 接口：只显示平台和码率，不影响播放
@@ -3500,7 +3532,7 @@ struct Index {
         .height('100%')
         .backgroundColor('#07070A')
       // 中：封面铺满做氛围
-      if (this.current !== null && this.coverOf(this.current).length > 0) {
+      if (this.current !== null && this.coverOf(this.current).length > 0 && this.coverTick >= 0) {
         Image(this.coverOf(this.current))
           .width('100%')
           .height('100%')
@@ -3581,20 +3613,29 @@ struct Index {
         } else {
           // 左右各留 18vp：这段留给根层的边缘返回手势，Swiper 不抢
           Column() {
-            Swiper() {
-              this.NowCoverView()
-              this.NowLyricView()
+            /*
+             * 换歌要连 Swiper 一起重建。
+             *
+             * 只换 current 时，Swiper 会复用旧的子页，里面的 Image 抱着
+             * 上一首的地址不放——底部 dock 已经是新海报，播放页还停在旧图/空白。
+             * 让 if 读一下 coverTick，每次起播逼着这块重建一次。
+             */
+            if (this.coverTick >= 0) {
+              Swiper() {
+                this.NowCoverView()
+                this.NowLyricView()
+              }
+              .index(this.nowTab)
+              .indicator(false)
+              .loop(false)
+              .duration(240)
+              .curve(Curve.EaseOut)
+              .width('100%')
+              .height('100%')
+              .onChange((idx: number) => {
+                this.nowTab = idx;
+              })
             }
-            .index(this.nowTab)
-            .indicator(false)
-            .loop(false)
-            .duration(240)
-            .curve(Curve.EaseOut)
-            .width('100%')
-            .height('100%')
-            .onChange((idx: number) => {
-              this.nowTab = idx;
-            })
           }
           .width('100%')
           .layoutWeight(1)
@@ -3667,12 +3708,17 @@ struct Index {
       Scroll() {
         Column() {
         Stack() {
-          if (this.current !== null && this.coverOf(this.current).length > 0) {
+          if (this.current !== null && this.coverOf(this.current).length > 0 &&
+            this.coverFailed !== this.coverOf(this.current) && this.coverTick >= 0) {
             Image(this.coverOf(this.current))
               .width(this.cw())
               .height(this.cw())
               .objectFit(ImageFit.Cover)
               .borderRadius(18)
+              .onError(() => {
+                // 外链封面挂了（防盗链/超时）就退回首字占位，别留一块黑
+                if (this.current !== null) this.coverFailed = this.coverOf(this.current);
+              })
           } else {
             Column() {
               Text(this.current !== null && this.current.title.length > 0
@@ -5059,20 +5105,24 @@ struct Index {
           // 音质
           Column({ space: 8 }) {
             Text('在线音质').fontSize(12).fontColor('#8B8B98').width('100%')
-            Row({ space: 8 }) {
+            Row({ space: 6 }) {
               ForEach(QUALITIES, (q: string, i: number) => {
                 Text(q)
-                  .fontSize(11.5)
+                  .fontSize(11)
                   .fontColor(this.qualityIndex() === i ? '#0B0B10' : '#C9C9D4')
                   .backgroundColor(this.qualityIndex() === i ? '#C4B5FD' : '#12FFFFFF')
                   .borderRadius(16)
-                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .onClick(() => {
                     this.setQuality(i);
                   })
               }, (q: string, i: number) => q)
             }
             .width('100%')
+            Text('播放页信息条上的音质，是按文件体积算出来的实际档位')
+              .fontSize(9.5)
+              .fontColor('#5C5C68')
+              .width('100%')
           }
           .width('100%')
           .padding(16)
@@ -5245,15 +5295,16 @@ struct Index {
 
   qualityIndex(): number {
     const q = this.onlineQuality;
-    if (q === '128k') return 0;
-    if (q === '320k') return 1;
-    if (q === 'flac') return 2;
-    if (q === 'flac24bit') return 3;
-    return -1;
+    if (q === '128k') return 1;
+    if (q === '320k') return 2;
+    if (q === 'flac') return 3;
+    if (q === 'flac24bit') return 4;
+    // 没设过 = 自动；别让四个按钮全灰着，看着像坏了
+    return 0;
   }
 
   setQuality(i: number): void {
-    const vals: string[] = ['128k', '320k', 'flac', 'flac24bit'];
+    const vals: string[] = QUALITY_VALS;
     this.onlineQuality = vals[i];
     this.store.setOnlineQuality(vals[i]);
     this.syncPref();
@@ -5261,7 +5312,9 @@ struct Index {
     for (let k = 0; k < this.queue.length; k++) {
       this.prefQualityOf(this.queue[k]);
     }
-    promptAction.showToast({ message: '在线音质已设为「' + QUALITIES[i] + '」' });
+    promptAction.showToast({
+      message: '在线音质：' + QUALITIES[i] + '（' + QUALITY_HINTS[i] + '）'
+    });
     /*
      * 正在放的这首也当场换档：不换的话要等下一首才听得出差别，
      * 用户会当成「开关没生效」。从当前位置接着放，不打断听感。

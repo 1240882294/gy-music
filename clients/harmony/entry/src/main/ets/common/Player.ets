@@ -99,11 +99,23 @@ export class Player {
       });
 
       this.player.on('error', (err: Error) => {
-        hilog.error(0x0000, TAG, 'player error: %{public}s', err.message);
+        /*
+         * 换档 / 起播时的 seek 竞争会被 AVPlayer 报成 error，但它并不是
+         * 「这首歌放不了」——播放器还停在可恢复状态。这类错误只记日志，
+         * 不弹「播放失败」，否则用户切个音质就挨一记红字。
+         */
+        const m = err.message === undefined ? '' : err.message;
+        if (m.indexOf('Operate Not Permit') >= 0 || m.indexOf('seek operation') >= 0 ||
+          m.indexOf('current state is idle') >= 0) {
+          hilog.warn(0x0000, TAG, 'ignored transient error: %{public}s', m);
+          this.pushState();
+          return;
+        }
+        hilog.error(0x0000, TAG, 'player error: %{public}s', m);
         this.wantPlay = false;
         this.onPlayingChange(false);
         this.pushState();
-        this.onError(err.message);
+        this.onError(m);
       });
 
       // 锁屏 / 耳机 / 桌面卡片
@@ -217,19 +229,29 @@ export class Player {
       this.pushState();
       if (this.wantPlay) {
         this.wantPlay = false;
-        p.play().then(() => {}).catch((e: Error) => {
-          hilog.error(0x0000, TAG, 'play failed: %{public}s', e.message);
-          this.onError(e.message);
-        });
-        if (this.wantSeek > 0) {
-          const at = this.wantSeek;
-          this.wantSeek = 0;
+        const at = this.wantSeek;
+        this.wantSeek = 0;
+        /*
+         * 先 seek 再 play。prepared 是唯一能保证 seek 合法的状态；
+         * 以前是先 play()（异步）再立刻 seek，状态已经切走时系统会抛
+         * 「Operate Not Permit: The current state is idle, seek operation…」，
+         * 用户看到的就是一条「播放失败」。
+         */
+        const start = (): void => {
+          p.play().then(() => {}).catch((e: Error) => {
+            hilog.error(0x0000, TAG, 'play failed: %{public}s', e.message);
+            this.onError(e.message);
+          });
+        };
+        if (at > 0) {
+          // AVPlayer.seek 是同步接口：放在 play 之前调，状态一定还是 prepared
           try {
             p.seek(at);
           } catch (e) {
-            hilog.warn(0x0000, TAG, 'seek after prepare failed');
+            hilog.warn(0x0000, TAG, 'seek after prepare failed: %{public}s', (e as Error).message);
           }
         }
+        start();
       }
     } else if (state === 'playing') {
       this.onPlayingChange(true);
@@ -420,13 +442,21 @@ export class Player {
         return;
       }
       if (p.state === 'prepared') {
-        if (startMs > 0) await p.seek(startMs);
-        await p.play();
+        try {
+          if (startMs > 0) await p.seek(startMs);
+          await p.play();
+        } catch (e) {
+          hilog.warn(0x0000, TAG, 'resume failed: %{public}s', (e as Error).message);
+        }
         return;
       }
       if (p.state === 'completed') {
-        await p.seek(0);
-        await p.play();
+        try {
+          await p.seek(0);
+          await p.play();
+        } catch (e) {
+          hilog.warn(0x0000, TAG, 'replay failed: %{public}s', (e as Error).message);
+        }
         return;
       }
       if (p.state === 'initialized') {
