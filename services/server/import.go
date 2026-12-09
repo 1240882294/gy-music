@@ -74,19 +74,46 @@ var (
 	// 分享文案里的链接常常紧跟中文标点或省略号，先切干净再匹配
 	importTailTrim = "，。、；：！？）》】…·,.;:!?)>]"
 
-	importClient = &http.Client{
-		Timeout: 12 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 6 {
-				return errors.New("too many redirects")
-			}
-			return nil
-		},
-	}
+	// 抓取分享页 / 短链的客户端：目标是用户粘贴的地址，必须按 SSRF 处理。
+	// 内网、回环、云元数据一律不放行；跳转目标也逐跳校验。
+	importClient = newGuardedClient(12 * time.Second)
 
 	importCacheMu sync.Mutex
 	importCache   = map[string]cachedImport{}
 )
+
+// 允许「跟一次跳转」的域名。分享短链只会落在这些平台，
+// 白名单之外的一律不发起请求——这是 SSRF 的第一道闸。
+var importAllowedHosts = []string{
+	// QQ 音乐
+	"y.qq.com", "c6.y.qq.com", "i2.y.qq.com", "url.cn", "t.cn", "qq.com",
+	// 酷狗
+	"kugou.com", "m.kugou.com", "t1.kugou.com", "kugou.fm",
+	// 酷我
+	"kuwo.cn", "m.kuwo.cn", "www.kuwo.cn",
+	// 网易云
+	"163.com", "music.163.com", "y.music.163.com", "163cn.tv", "126.net",
+}
+
+func importHostAllowed(link string) bool {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	h := normHost(u.Hostname())
+	if h == "" {
+		return false
+	}
+	for _, allowed := range importAllowedHosts {
+		if h == allowed || strings.HasSuffix(h, "."+allowed) {
+			return true
+		}
+	}
+	return false
+}
 
 type cachedImport struct {
 	at time.Time
@@ -233,7 +260,17 @@ func (a *App) resolveExtPlaylist(ctx context.Context, raw string) (ExtPlaylist, 
 
 	platform, id := detectExtPlatform(link)
 	if platform == "" {
-		// 短链（163cn.tv、kugou.fm、url.cn…）：跟一次跳转再判断
+		// 短链（163cn.tv、kugou.fm、url.cn…）：跟一次跳转再判断。
+		//
+		// 这里以前对任意 URL 直接 GET：普通账号贴一个 http://127.0.0.1:8080/
+		// 或者云主机的 169.254.169.254，服务器就会替他去访问——标准 SSRF。
+		// 现在两道闸：域名必须在平台白名单里，且解析出的地址不能是内网。
+		if !importHostAllowed(link) {
+			return ExtPlaylist{}, errors.New("暂不认识这个链接，目前支持 QQ 音乐、酷狗、酷我、网易云的歌单分享")
+		}
+		if err := checkOutboundURL(ctx, link); err != nil {
+			return ExtPlaylist{}, err
+		}
 		if final, ok := expandShortURL(ctx, link); ok {
 			platform, id = detectExtPlatform(final)
 			if platform != "" {
@@ -353,7 +390,14 @@ func detectExtPlatform(link string) (platform, id string) {
 // ---------------------------------------------------------------- 短链兜底
 
 func isQQShareHost(link string) bool {
-	return strings.Contains(strings.ToLower(link), "y.qq.com")
+	// 以前是 strings.Contains(link, "y.qq.com")，http://evil.com/?y.qq.com
+	// 也能过——而这个函数的调用方会真的去 GET 那个地址。按主机名精确判断。
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return false
+	}
+	h := normHost(u.Hostname())
+	return h == "y.qq.com" || strings.HasSuffix(h, ".y.qq.com")
 }
 
 // platformHint 认出域名但认不出歌单 ID 时，用来把错误说得具体一点。
@@ -420,6 +464,14 @@ func qqPlaylistIDFromPage(ctx context.Context, link string) (string, bool) {
 }
 
 func expandShortURL(ctx context.Context, link string) (string, bool) {
+	// 双保险：调用方已经查过白名单，这里再查一次，
+	// 免得以后新增调用点忘了带闸。
+	if !importHostAllowed(link) {
+		return "", false
+	}
+	if err := checkOutboundURL(ctx, link); err != nil {
+		return "", false
+	}
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, link, nil)

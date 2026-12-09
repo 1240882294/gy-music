@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.58';
+const APP_VERSION: string = '0.10.59';
 
 
 const FALLBACK_BANGS: RankBoard[] = [

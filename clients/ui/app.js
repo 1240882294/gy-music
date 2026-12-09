@@ -80,11 +80,11 @@ function coverImg(t) {
   // 在线结果的封面是外部 URL；本地歌才走 /cover/{id}
   const src = t.coverUrl ? t.coverUrl : (t.hasCover ? coverUrl(t.id) : '');
   if (!src) return '';
-  return `<img src="${src}" alt="" loading="lazy" decoding="async">`;
+  return `<img src="${safeSrc(src)}" alt="" loading="lazy" decoding="async">`;
 }
 
 function cover(t, cls = '') {
-  return `<div class="cover ${cls}" style="${coverStyle(t.hue, t.title.length)}">${coverImg(t)}<span class="glyph">${t.title.slice(0, 1)}</span></div>`;
+  return `<div class="cover ${cls}" style="${coverStyle(t.hue, t.title.length)}">${coverImg(t)}<span class="glyph">${esc(t.title.slice(0, 1))}</span></div>`;
 }
 
 /* ---------------- 渲染 ---------------- */
@@ -1179,6 +1179,21 @@ setInterval(() => {
 /* ================= 真实数据接入 ================= */
 /* 上面是演示数据，下面是拿到服务器后覆盖。没配服务器时界面依然可看。 */
 
+/**
+ * 封面地址消毒：只放行 http(s) 与站内相对路径。
+ *
+ * 在线歌的 coverUrl 是上游音源返回的，属于不可信输入。
+ * 以前它被直接拼进 <img src="${src}">：一个带引号的地址就能闭合属性、
+ * 注入 onerror，等于在 WebView 里执行脚本——而 token 就在 localStorage 里。
+ * CSS 的 background-image: url(...) 同理会把外链当资源加载。
+ */
+function safeSrc(u) {
+  const s = String(u == null ? '' : u).trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s) && !s.startsWith('/')) return '';
+  return s.replace(/["'()\\\s<>]/g, (c) => encodeURIComponent(c));
+}
+
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -2062,7 +2077,7 @@ const Player = {
       const label = $('#now-label');
       if (label) {
         label.innerHTML = art
-          ? `<img src="${art}" alt="">`
+          ? `<img src="${safeSrc(art)}" alt="">`
           : `<span class="glyph">${esc(t.title.slice(0, 1))}</span>`;
       }
     }
@@ -2072,8 +2087,9 @@ const Player = {
       // 在线歌的图在 coverUrl 上，本地歌才走 /cover/{id}：两条都要试，
       // 否则在线歌背景永远只剩一层纯色渐变。
       const bgSrc = t.coverUrl || (t.hasCover ? coverUrl(t.id) : '');
-      bg.style.backgroundImage = bgSrc
-        ? `url("${bgSrc}")`
+      const bgSafe = safeSrc(bgSrc);
+      bg.style.backgroundImage = bgSafe
+        ? `url("${bgSafe}")`
         : gradientCss(t.hue, t.title.length);
     }
 
@@ -2970,7 +2986,7 @@ const GYLogs = {
  * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
  * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
  */
-let GY_VERSION = '0.10.58';
+let GY_VERSION = '0.10.59';
 
 /** 拿真实版本号：Tauri → 服务器系统信息 → 兜底常量。 */
 async function resolveVersion() {

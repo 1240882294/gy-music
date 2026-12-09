@@ -197,6 +197,11 @@ func (a *App) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Role == "admin" || in.Role == "user" {
 		_, _ = a.db.ExecContext(r.Context(), `UPDATE users SET role = $1 WHERE id = $2`, in.Role, id)
+		// 角色变了，立刻让 token 校验缓存失效，否则降级要等 5 秒才生效
+		var uname string
+		if err := a.db.QueryRowContext(r.Context(), `SELECT username FROM users WHERE id = $1`, id).Scan(&uname); err == nil {
+			a.dropRole(uname)
+		}
 	}
 	// 管理员恒可读；普通用户按这一列判断
 	if in.LibraryAccess != nil {
@@ -244,6 +249,7 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "用户不存在")
 		return
 	}
+	a.dropAllRoles() // 删号后旧 token 立即失效（缓存按用户名索引，直接整表清）
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

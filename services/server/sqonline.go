@@ -676,14 +676,11 @@ func (a *App) searchCandidates(ctx context.Context, source, title, artist string
 }
 
 // mediaClient 专门给代理用：没有整体超时（要一直传），只限制握手和响应头。
-var mediaClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ResponseHeaderTimeout: 20 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConnsPerHost:   8,
-	},
-}
+// 音频代理客户端。目标 URL 来自上游插件返回，理论上可信；
+// 但插件地址是可以改的，一旦被指向别处，这个代理就成了「读任意地址」的通道。
+// 所以拨号时统一过一遍守卫：私网放行（自建上游常在局域网），
+// 回环 / 链路本地 / 云元数据段封死。
+var mediaClient = newMediaClient()
 
 // proxyMedia 把上游音频透传给播放器，支持 Range，边收边发。
 //

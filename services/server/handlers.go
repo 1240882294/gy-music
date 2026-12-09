@@ -31,21 +31,32 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
-	stats, err := a.libraryStats(r.Context())
-	if err != nil {
-		writeErr(w, 500, "db_error", err.Error())
-		return
+	out := map[string]any{
+		"version": version,
+		"build":   buildTime,
 	}
 	p, _ := a.loadPlugin(r.Context())
-	writeJSON(w, 200, map[string]any{
-		"version":  version,
-		"build":    buildTime,
-		"musicDir": a.cfg.MusicDir,
-		"library":  stats,
-		"plugins": []map[string]any{{
-			"id": p.ID, "name": p.Name, "configured": p.BaseURL != "", "enabled": p.Enabled,
-		}},
-	})
+	out["plugins"] = []map[string]any{{
+		"id": p.ID, "name": p.Name, "configured": p.BaseURL != "", "enabled": p.Enabled,
+	}}
+
+	// 曲库规模、磁盘路径属于内部信息，不再对匿名请求开放：
+	// 这个接口是登录前就要调的（探活 / 查版本），以前会把「有多少首歌、
+	// 存在哪个目录」直接吐给任何能连上端口的人。带有效令牌时才补上。
+	if name, role, err := a.verifyToken(bearer(r)); err == nil && name != "" {
+		if role == "admin" {
+			if live, ok := a.liveRole(r.Context(), name); ok {
+				role = live
+			}
+		}
+		if role == "admin" || a.userLibraryAllowed(r.Context(), name) {
+			if stats, serr := a.libraryStats(r.Context()); serr == nil {
+				out["library"] = stats
+				out["musicDir"] = a.cfg.MusicDir
+			}
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -57,11 +68,20 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_request", err.Error())
 		return
 	}
+	key := loginKey(r, in.Username)
+	if left, locked := loginLimiter.blocked(key); locked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(left.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "too_many_attempts",
+			"登录尝试过于频繁，请 "+strconv.Itoa(int(left.Minutes())+1)+" 分钟后再试")
+		return
+	}
 	u, err := a.loginWithDB(r.Context(), strings.TrimSpace(in.Username), in.Password)
 	if err != nil {
+		loginLimiter.fail(key)
 		writeErr(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
 		return
 	}
+	loginLimiter.reset(key)
 	access := a.libraryAccessInfo(r.Context(), u.Username, u.Role)
 	writeJSON(w, 200, map[string]any{
 		"token":       a.signToken(u.Username, u.Role),
@@ -92,6 +112,13 @@ func (a *App) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleSavePlugin(w http.ResponseWriter, r *http.Request) {
+	// 插件配置里存着上游账号密码，BaseURL 还能指定请求去哪。
+	// 这两个能力叠加等于：改地址 + 让服务端把凭据发过去。
+	// 以前这里只看登录状态，普通账号即可改——必须收紧到管理员。
+	if roleOf(r) != "admin" {
+		writeErr(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+		return
+	}
 	id := params(r)["id"]
 	if id != "sqmusic" {
 		writeErr(w, 404, "not_found", "unknown plugin: "+id)
@@ -140,6 +167,11 @@ func (a *App) handleSavePlugin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleTestPlugin(w http.ResponseWriter, r *http.Request) {
+	// 测试会按配置的 BaseURL 发请求，并可能带上游凭据 —— 同 handleSavePlugin，管理员专属。
+	if roleOf(r) != "admin" {
+		writeErr(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+		return
+	}
 	if params(r)["id"] != "sqmusic" {
 		writeErr(w, 404, "not_found", "unknown plugin")
 		return
@@ -191,6 +223,12 @@ func (a *App) handleTestPlugin(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- library
 
 func (a *App) handleScan(w http.ResponseWriter, r *http.Request) {
+	// 全盘重扫是重 IO 操作，普通账号反复触发能把磁盘打满。
+	// 以前只靠「曲库可见」这一层挡，有曲库权限的家人账号也能按。
+	if roleOf(r) != "admin" {
+		writeErr(w, http.StatusForbidden, "forbidden", "需要管理员权限")
+		return
+	}
 	if !a.startScan() {
 		writeErr(w, http.StatusConflict, "scan_running", "已有扫描任务在进行")
 		return

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +23,7 @@ import (
 )
 
 var (
-	version   = "0.10.58"
+	version   = "0.10.59"
 	buildTime = "dev"
 )
 
@@ -45,6 +47,8 @@ type App struct {
 	scan *Scanner
 	lyr  *LyricIndex
 	acc  accessCache
+	// rc 缓存「用户名 → 当前角色」，防止旧 token 在账号降级/删除后继续生效
+	rc roleCache
 }
 
 // ---------------------------------------------------------------- router
@@ -112,6 +116,19 @@ func main() {
 		AdminUser:   env("ADMIN_USER", "admin"),
 		AdminPass:   env("ADMIN_PASSWORD", "admin"),
 		Secret:      env("JWT_SECRET", "dev-secret-change-me"),
+	}
+
+	// 令牌的签名密钥必须够强，否则等于谁都能签发一个 admin token。
+	// 没配 / 用了默认值 / 太短，就地换一把随机密钥：重启后所有人重新登录，
+	// 但比「用一个全世界都知道的字符串签 token」安全得多。
+	if cfg.Secret == "" || cfg.Secret == "dev-secret-change-me" || len(cfg.Secret) < 16 {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			log.Fatalf("random secret: %v", err)
+		}
+		cfg.Secret = base64.RawURLEncoding.EncodeToString(buf)
+		log.Printf("警告: JWT_SECRET 未设置或长度不足 16 位，已临时生成随机密钥；" +
+			"重启后需要重新登录。生产环境请在 .env 配置 32 位以上的随机串")
 	}
 
 	db, err := connectDB(cfg.DatabaseURL)
@@ -229,10 +246,20 @@ func migrate(db *sql.DB) error {
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
-	// CORS（M0 允许全部，生产收紧到管理后台域名）
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	// CORS：回显来源而不是写死 *，并带上 Vary。
+	// 这里不用 Cookie 鉴权（Bearer 头 + query token），所以不存在 CSRF；
+	// 但回显 + Vary 让后续要收紧成白名单时只需要改这一处。
+	if origin := r.Header.Get("Origin"); origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	}
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	// 基础安全头：接口是纯 JSON，这几条不会影响任何客户端，
+	// 但能挡掉「把 JSON 当 HTML 渲染」和「被 iframe 套住」这类边角问题。
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -258,6 +285,14 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized", err.Error())
 			return
 		}
+		// token 里的 role 是签发时的快照。管理员被降级、账号被删，
+		// 旧 token 原本还能用满 7 天——这里按库里的最新角色覆盖。
+		live, ok := a.liveRole(r.Context(), name)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "账号不存在或已被删除")
+			return
+		}
+		role = live
 		r = r.WithContext(context.WithValue(r.Context(), ctxUser, name))
 		r = r.WithContext(context.WithValue(r.Context(), ctxRole, role))
 	}
