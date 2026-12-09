@@ -144,6 +144,7 @@ import com.gymusic.app.ui.GYPrimary
 import com.gymusic.app.ui.GYPrimaryDeep
 import com.gymusic.app.ui.GYText
 import com.gymusic.app.ui.GYTheme
+import com.gymusic.app.ui.VinylDisc
 import com.gymusic.app.ui.greetingText
 import com.gymusic.app.ui.ProgressLine
 import com.gymusic.app.ui.SettingsScreen
@@ -3097,19 +3098,14 @@ private fun NowPlayingScreen(
                 ) {
                     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val side = if (maxWidth < 380.dp) (maxWidth * 0.74f).coerceAtMost(258.dp) else 266.dp
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape((side.value * 0.06f).toInt()))
-                                .clickable { onOpenDetail() },
-                        ) {
-                            CoverBox(
-                                title = track.title,
-                                size = side.value.toInt(),
-                                hueSeed = track.id.toInt(),
-                                coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
-                                radius = (side.value * 0.06f).toInt(),
-                            )
-                        }
+                        // 黑胶：有海报贴中央圆标，没海报是光谱盘面；暂停停在当前角度
+                        VinylDisc(
+                            title = track.title,
+                            sizeDp = side,
+                            coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
+                            playing = playing,
+                            modifier = Modifier.clickable { onOpenDetail() },
+                        )
                     }
                     Spacer(Modifier.height(24.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

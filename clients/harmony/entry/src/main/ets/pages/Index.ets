@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.48';
+const APP_VERSION: string = '0.10.49';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1890,13 +1890,15 @@ struct Index {
   /**
    * 黑胶盘面（不含唱臂）。
    *
-   * 由外到内：盘体 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
-   * 有海报就把海报裁圆贴在中央；没有就是纯黑一片，只留极淡的沟槽——
-   * 和真唱片一样，转不转全看那道扫光扫过去。
-   * 角度由外部传（spinAngle）：暂停时定时器停表，盘面停在最后一帧，不回弹。
+   * 由外到内：盘体 → 光谱 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
+   * 有海报就把海报裁圆贴在中央；没有就铺一层 CD 那样的光谱反光——
+   * 纯黑盘面上只看得到一道扫光，手机屏上几乎分不出转没转。
+   *
+   * 角度、海报都直接读页面上的状态，不走参数：
+   * @Builder 的入参是按值传的，传进来就定死了，spinAngle 变了也不会重绘。
    */
   @Builder
-  Vinyl(size: number, cover: string, angle: number, shadow: boolean) {
+  Vinyl(size: number, shadow: boolean) {
     Stack({ alignContent: Alignment.Center }) {
       Column()
         .width(size)
@@ -1908,6 +1910,22 @@ struct Index {
         })
         .border({ width: 1, color: '#1FFFFFFF' })
 
+      // 无海报：光谱反光，转起来能看见色带扫过
+      if (this.current === null || this.coverFor(this.current).length === 0 ||
+        this.coverFailed === this.coverFor(this.current)) {
+        Column()
+          .width(size)
+          .height(size)
+          .borderRadius(size / 2)
+          .linearGradient({
+            angle: 32,
+            colors: [['#00FF5C93', 0.0], ['#4DFF5C93', 0.12], ['#00FFB35C', 0.24],
+              ['#4DF7FF5C', 0.36], ['#0038FFA8', 0.48], ['#4D38C4FF', 0.60],
+              ['#008A5CFF', 0.72], ['#4DFF5CE0', 0.84], ['#00FF5C93', 1.0]]
+          })
+          .opacity(0.62)
+      }
+
       ForEach(GROOVES, (p: number) => {
         Circle()
           .width(size * p)
@@ -1917,7 +1935,7 @@ struct Index {
           .strokeWidth(0.7)
       }, (p: number) => 'g' + String(p))
 
-      // 扫光：斜向亮带，旋转的唯一视觉依据
+      // 扫光：斜向亮带，有海报时靠它、没海报时靠它和光谱一起
       Column()
         .width(size)
         .height(size)
@@ -1928,15 +1946,16 @@ struct Index {
             ['#18FFFFFF', 0.62], ['#00FFFFFF', 0.82], ['#0AFFFFFF', 1.0]]
         })
 
-      if (cover.length > 0) {
-        Image(cover)
+      if (this.current !== null && this.coverFor(this.current).length > 0 &&
+        this.coverFailed !== this.coverFor(this.current)) {
+        Image(this.coverFor(this.current))
           .width(size * 0.47)
           .height(size * 0.47)
           .objectFit(ImageFit.Cover)
           .borderRadius(size * 0.235)
           .border({ width: 1, color: '#26FFFFFF' })
           .onError(() => {
-            // 直链挂了也走一次服务端；问过还没有就退回纯黑盘面
+            // 直链挂了也走一次服务端；问过还没有就退回光谱盘面
             if (this.current !== null) {
               const k = trackKey(this.current);
               if (this.coverAsked.indexOf(k) < 0) {
@@ -1952,7 +1971,7 @@ struct Index {
           .height(size * 0.47)
           .borderRadius(size * 0.235)
           .backgroundColor('#0A0A0D')
-          .border({ width: 1, color: '#12FFFFFF' })
+          .border({ width: 1, color: '#24FFFFFF' })
       }
 
       Column()
@@ -1964,53 +1983,54 @@ struct Index {
     }
     .width(size)
     .height(size)
-    .rotate({ angle: angle })
+    .rotate({ angle: this.spinAngle })
     .shadow({ radius: shadow ? 44 : 0, color: '#B3000000', offsetY: 16 })
   }
 
   /**
-   * 唱臂：轴座在盘外右上，针头搭在一点钟位置。
+   * 唱臂：轴座在盘外右上，针头落在盘面上。
    *
    * 杆和唱头放在同一个 Row 里整体旋转，轴心取左端中点——
    * 这样调"抬起 / 落下"只改一个角度，不用分别算两处坐标。
+   * 暂停时退到最外圈（104°），播放时落到中间偏内（136°），中间带 0.4s 补间。
    */
   @Builder
   VinylArm(size: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       Column()
-        .width(size * 0.085)
-        .height(size * 0.085)
-        .borderRadius(size * 0.043)
+        .width(size * 0.075)
+        .height(size * 0.075)
+        .borderRadius(size * 0.0375)
         .linearGradient({ angle: 135, colors: [['#33333E', 0.0], ['#16161C', 1.0]] })
         .border({ width: 1, color: '#33FFFFFF' })
-        .position({ x: size * 0.905, y: size * 0.072 })
+        .position({ x: size * 0.912, y: size * 0.078 })
 
       Row() {
         Column()
           .layoutWeight(1)
-          .height(2.6)
-          .borderRadius(1.3)
+          .height(2.2)
+          .borderRadius(1.1)
           .linearGradient({
             angle: 90,
             colors: [['#EDEDF5', 0.0], ['#A8A8B8', 0.45], ['#5A5A67', 1.0]]
           })
         Column()
-          .width(size * 0.05)
-          .height(size * 0.062)
-          .borderRadius(size * 0.012)
+          .width(size * 0.044)
+          .height(size * 0.054)
+          .borderRadius(size * 0.011)
           .linearGradient({ angle: 135, colors: [['#8E8E9C', 0.0], ['#2A2A33', 1.0]] })
           .border({ width: 1, color: '#40FFFFFF' })
       }
-      .width(size * 0.40)
-      .height(size * 0.07)
+      .width(size * 0.355)
+      .height(size * 0.06)
       .alignItems(VerticalAlign.Center)
-      .position({ x: size * 0.945, y: size * 0.072 })
+      .position({ x: size * 0.948, y: size * 0.078 })
       .rotate({
-        // 暂停时抬起 6°，播放时落回盘面
-        angle: this.playing ? 122 : 116,
+        angle: this.playing ? 136 : 104,
         centerX: 0,
-        centerY: size * 0.035
+        centerY: size * 0.03
       })
+      .animation({ duration: 420, curve: Curve.EaseInOut })
     }
     .width(size)
     .height(size)
@@ -3255,7 +3275,7 @@ struct Index {
                 if (this.current !== null) this.coverFailed = this.coverFor(this.current);
               })
           } else {
-            // 没海报：同一张黑胶片缩小版，不带唱臂
+            // 没海报：同一张光谱黑胶缩小版，不带唱臂
             Column()
               .width(52)
               .height(52)
@@ -3264,6 +3284,17 @@ struct Index {
                 angle: 150,
                 colors: [['#26262E', 0.0], ['#111116', 0.45], ['#08080B', 1.0]]
               })
+            Column()
+              .width(52)
+              .height(52)
+              .borderRadius(26)
+              .linearGradient({
+                angle: 32,
+                colors: [['#00FF5C93', 0.0], ['#4DFF5C93', 0.12], ['#00FFB35C', 0.24],
+                  ['#4DF7FF5C', 0.36], ['#0038FFA8', 0.48], ['#4D38C4FF', 0.60],
+                  ['#008A5CFF', 0.72], ['#4DFF5CE0', 0.84], ['#00FF5C93', 1.0]]
+              })
+              .opacity(0.62)
             ForEach(GROOVES_SM, (p: number) => {
               Circle()
                 .width(52 * p)
@@ -3950,14 +3981,8 @@ struct Index {
       Scroll() {
         Column() {
         Stack({ alignContent: Alignment.Center }) {
-          // 盘面：有海报就贴中央圆标，没有就是纯黑胶片
-          this.Vinyl(
-            this.discSize(),
-            this.current !== null && this.coverFailed !== this.coverFor(this.current)
-              ? this.coverFor(this.current) : '',
-            this.spinAngle,
-            true
-          )
+          // 盘面：有海报就贴中央圆标，没有就是光谱黑胶
+          this.Vinyl(this.discSize(), true)
           // 唱臂压在最上层，不跟着转
           this.VinylArm(this.discSize())
         }

@@ -2053,10 +2053,18 @@ const Player = {
     const t = this.track;
     if (!t) return;
 
-    const cv = $('#now-cover');
-    if (cv) {
-      cv.style.cssText = coverStyle(t.hue, t.title.length);
-      cv.innerHTML = coverImg(t) + `<span class="glyph">${esc(t.title.slice(0, 1))}</span>`;
+    const vinyl = $('#now-vinyl');
+    if (vinyl) {
+      // 在线歌只有 coverUrl（可能后补），本地歌走 /cover/{id}。
+      // 在线 id 是负的，拿它去请求本地封面接口只会 404。
+      const art = t.coverUrl || (t.online ? '' : (t.hasCover ? coverUrl(t.id) : ''));
+      vinyl.classList.toggle('noart', !art);
+      const label = $('#now-label');
+      if (label) {
+        label.innerHTML = art
+          ? `<img src="${art}" alt="">`
+          : `<span class="glyph">${esc(t.title.slice(0, 1))}</span>`;
+      }
     }
 
     const bg = $('#now-bg');
@@ -2105,6 +2113,9 @@ const Player = {
   paintPlayState() {
     if (!this.audio) return;
     const paused = this.audio.paused;
+    // 唱片跟着转 / 停，唱臂一起抬起落下
+    const vinyl = $('#now-vinyl');
+    if (vinyl) vinyl.classList.toggle('playing', !paused);
     const html = paused ? I.play : I.pause;
     const btn = $('#btn-play');
     if (btn) btn.innerHTML = svg(html);

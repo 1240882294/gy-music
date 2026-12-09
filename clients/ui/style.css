@@ -1124,3 +1124,155 @@ body.app-window .device.desktop { width: 100%; height: 100vh; }
 
 .side-tabs b, .side-tabs span { color: var(--dim); font-weight: 400; }
 .side-tabs [data-sidetab].on { color: var(--text); font-weight: 600; }
+
+/* ---------------------------------------------------------------- 黑胶唱片 */
+
+.now-art .vinyl {
+  position: relative;
+  width: min(232px, 62vw);
+  aspect-ratio: 1;
+  filter: drop-shadow(0 30px 58px rgba(0, 0, 0, .85));
+}
+.device.desktop .now-art .vinyl { width: 300px; }
+
+.vinyl-disc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 32% 26%, #2b2b34 0%, #14141a 42%, #1b1b22 66%, #08080b 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07);
+  animation: vinyl-spin 9s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+.vinyl.playing .vinyl-disc { animation-play-state: running; }
+
+/* 沟槽：越靠外越密，这里用等距重复环，手机/桌面上都够看 */
+.vinyl-grooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle at 50% 50%,
+    rgba(255, 255, 255, .055) 0 1px, rgba(0, 0, 0, 0) 1px 4.6px);
+  opacity: .8;
+}
+
+/* 光谱：只在没有海报时出现，否则纯黑盘面看不出在转 */
+.vinyl-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(35deg,
+    rgba(255, 92, 147, 0) 0%, rgba(255, 92, 147, .30) 12%,
+    rgba(255, 179, 92, 0) 24%, rgba(247, 255, 92, .28) 36%,
+    rgba(56, 255, 168, 0) 48%, rgba(56, 196, 255, .30) 60%,
+    rgba(138, 92, 255, 0) 72%, rgba(255, 92, 224, .28) 84%,
+    rgba(255, 92, 147, 0) 100%);
+  opacity: 0;
+  transition: opacity .3s;
+}
+.vinyl.noart .vinyl-sheen { opacity: .62; }
+
+/* 扫光 */
+.vinyl-disc::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(118deg,
+    rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .12) 24%,
+    rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, .09) 62%,
+    rgba(255, 255, 255, 0) 82%, rgba(255, 255, 255, .04) 100%);
+}
+
+.vinyl-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 47%;
+  height: 47%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  background: #0a0a0d;
+  border: 1px solid rgba(255, 255, 255, .16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+.vinyl-label img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.vinyl-label .glyph {
+  position: relative;
+  z-index: 1;
+  font-size: 40px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, .45);
+}
+
+.vinyl-hole {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4.2%;
+  height: 4.2%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #17171d;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28);
+  z-index: 3;
+}
+
+/* 唱臂：暂停退到最外圈（104°），播放落到中间（136°） */
+.vinyl-arm {
+  position: absolute;
+  left: 94.8%;
+  top: 10.8%;
+  width: 35.5%;
+  height: 3px;
+  transform-origin: 0 50%;
+  transform: rotate(104deg);
+  transition: transform .42s cubic-bezier(.4, 0, .2, 1);
+  z-index: 4;
+  pointer-events: none;
+}
+.vinyl.playing .vinyl-arm { transform: rotate(136deg); }
+.vinyl-arm i {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ededf5, #a8a8b8 45%, #5a5a67);
+}
+.vinyl-arm::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: linear-gradient(135deg, #34343f, #16161c);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .18);
+}
+.vinyl-arm::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: linear-gradient(135deg, #8e8e9c, #2a2a33);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .22);
+}
+
+@keyframes vinyl-spin { to { transform: rotate(360deg); } }
