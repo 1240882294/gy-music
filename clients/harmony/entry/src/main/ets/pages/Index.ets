@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.47';
+const APP_VERSION: string = '0.10.48';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -31,6 +31,10 @@ const QUALITIES: string[] = ['自动', '省流', '标准', '高品', '无损'];
 /** 与 QUALITIES 一一对应；空串 = 自动，不干预音源给的档位 */
 const QUALITY_VALS: string[] = ['', '128k', '320k', 'flac', 'flac24bit'];
 const QUALITY_HINTS: string[] = ['跟随音源最高档', '128k', '320k', '无损', '无损 24bit'];
+/** 黑胶沟槽：盘面直径的百分比，由外到内。再多会糊成一层灰雾 */
+const GROOVES: number[] = [0.96, 0.92, 0.88, 0.84, 0.80, 0.76, 0.72, 0.68, 0.64, 0.60, 0.56];
+/** Dock 那颗只有 52vp，圈数要减，否则挤成一片灰 */
+const GROOVES_SM: number[] = [0.92, 0.82, 0.72, 0.62];
 
 /**
  * GY Music · 鸿蒙端
@@ -1876,6 +1880,142 @@ struct Index {
     .height(size)
   }
 
+  // ---------------------------------------------------------------- 黑胶唱片
+
+  /** 播放页唱片的直径：比原来的方形封面略大一圈，圆形视觉面积小，不补会显空 */
+  discSize(): number {
+    return this.cw() * 1.06;
+  }
+
+  /**
+   * 黑胶盘面（不含唱臂）。
+   *
+   * 由外到内：盘体 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
+   * 有海报就把海报裁圆贴在中央；没有就是纯黑一片，只留极淡的沟槽——
+   * 和真唱片一样，转不转全看那道扫光扫过去。
+   * 角度由外部传（spinAngle）：暂停时定时器停表，盘面停在最后一帧，不回弹。
+   */
+  @Builder
+  Vinyl(size: number, cover: string, angle: number, shadow: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .linearGradient({
+          angle: 150,
+          colors: [['#26262E', 0.0], ['#111116', 0.42], ['#1B1B22', 0.68], ['#08080B', 1.0]]
+        })
+        .border({ width: 1, color: '#1FFFFFFF' })
+
+      ForEach(GROOVES, (p: number) => {
+        Circle()
+          .width(size * p)
+          .height(size * p)
+          .fill('#00000000')
+          .stroke('#14FFFFFF')
+          .strokeWidth(0.7)
+      }, (p: number) => 'g' + String(p))
+
+      // 扫光：斜向亮带，旋转的唯一视觉依据
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .linearGradient({
+          angle: 118,
+          colors: [['#00FFFFFF', 0.0], ['#1FFFFFFF', 0.24], ['#00FFFFFF', 0.42],
+            ['#18FFFFFF', 0.62], ['#00FFFFFF', 0.82], ['#0AFFFFFF', 1.0]]
+        })
+
+      if (cover.length > 0) {
+        Image(cover)
+          .width(size * 0.47)
+          .height(size * 0.47)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(size * 0.235)
+          .border({ width: 1, color: '#26FFFFFF' })
+          .onError(() => {
+            // 直链挂了也走一次服务端；问过还没有就退回纯黑盘面
+            if (this.current !== null) {
+              const k = trackKey(this.current);
+              if (this.coverAsked.indexOf(k) < 0) {
+                this.ensureCover(this.current);
+              } else {
+                this.coverFailed = this.coverFor(this.current);
+              }
+            }
+          })
+      } else {
+        Column()
+          .width(size * 0.47)
+          .height(size * 0.47)
+          .borderRadius(size * 0.235)
+          .backgroundColor('#0A0A0D')
+          .border({ width: 1, color: '#12FFFFFF' })
+      }
+
+      Column()
+        .width(size * 0.042)
+        .height(size * 0.042)
+        .borderRadius(size * 0.021)
+        .backgroundColor('#17171D')
+        .border({ width: 1, color: '#3DFFFFFF' })
+    }
+    .width(size)
+    .height(size)
+    .rotate({ angle: angle })
+    .shadow({ radius: shadow ? 44 : 0, color: '#B3000000', offsetY: 16 })
+  }
+
+  /**
+   * 唱臂：轴座在盘外右上，针头搭在一点钟位置。
+   *
+   * 杆和唱头放在同一个 Row 里整体旋转，轴心取左端中点——
+   * 这样调"抬起 / 落下"只改一个角度，不用分别算两处坐标。
+   */
+  @Builder
+  VinylArm(size: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width(size * 0.085)
+        .height(size * 0.085)
+        .borderRadius(size * 0.043)
+        .linearGradient({ angle: 135, colors: [['#33333E', 0.0], ['#16161C', 1.0]] })
+        .border({ width: 1, color: '#33FFFFFF' })
+        .position({ x: size * 0.905, y: size * 0.072 })
+
+      Row() {
+        Column()
+          .layoutWeight(1)
+          .height(2.6)
+          .borderRadius(1.3)
+          .linearGradient({
+            angle: 90,
+            colors: [['#EDEDF5', 0.0], ['#A8A8B8', 0.45], ['#5A5A67', 1.0]]
+          })
+        Column()
+          .width(size * 0.05)
+          .height(size * 0.062)
+          .borderRadius(size * 0.012)
+          .linearGradient({ angle: 135, colors: [['#8E8E9C', 0.0], ['#2A2A33', 1.0]] })
+          .border({ width: 1, color: '#40FFFFFF' })
+      }
+      .width(size * 0.40)
+      .height(size * 0.07)
+      .alignItems(VerticalAlign.Center)
+      .position({ x: size * 0.945, y: size * 0.072 })
+      .rotate({
+        // 暂停时抬起 6°，播放时落回盘面
+        angle: this.playing ? 122 : 116,
+        centerX: 0,
+        centerY: size * 0.035
+      })
+    }
+    .width(size)
+    .height(size)
+  }
+
   /** 宽度自适应、1:1 的封面：给等分网格用，不写死像素。 */
   @Builder
   CoverFill(t: Track) {
@@ -3103,8 +3243,48 @@ struct Index {
           .backgroundColor('#17FFFFFF')
           .style({ strokeWidth: 2.4 })
 
-        Stack() {
-          this.Cover(this.current, 52)
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.coverFor(this.current).length > 0 &&
+            this.coverFailed !== this.coverFor(this.current)) {
+            Image(this.coverFor(this.current))
+              .width(52)
+              .height(52)
+              .objectFit(ImageFit.Cover)
+              .borderRadius(26)
+              .onError(() => {
+                if (this.current !== null) this.coverFailed = this.coverFor(this.current);
+              })
+          } else {
+            // 没海报：同一张黑胶片缩小版，不带唱臂
+            Column()
+              .width(52)
+              .height(52)
+              .borderRadius(26)
+              .linearGradient({
+                angle: 150,
+                colors: [['#26262E', 0.0], ['#111116', 0.45], ['#08080B', 1.0]]
+              })
+            ForEach(GROOVES_SM, (p: number) => {
+              Circle()
+                .width(52 * p)
+                .height(52 * p)
+                .fill('#00000000')
+                .stroke('#16FFFFFF')
+                .strokeWidth(0.6)
+            }, (p: number) => 'sg' + String(p))
+            Column()
+              .width(24)
+              .height(24)
+              .borderRadius(12)
+              .backgroundColor('#0A0A0D')
+              .border({ width: 1, color: '#14FFFFFF' })
+            Column()
+              .width(2.4)
+              .height(2.4)
+              .borderRadius(1.2)
+              .backgroundColor('#17171D')
+              .border({ width: 0.6, color: '#3DFFFFFF' })
+          }
           // 一圈扫光：圆形封面本身对称，光靠它转很难看出在转还是停住了
           Column()
             .width(52)
@@ -3769,51 +3949,21 @@ struct Index {
     Column() {
       Scroll() {
         Column() {
-        Stack() {
-          if (this.current !== null && this.coverFor(this.current).length > 0 &&
-            this.coverFailed !== this.coverFor(this.current) && this.coverTick >= 0) {
-            Image(this.coverFor(this.current))
-              .width(this.cw())
-              .height(this.cw())
-              .objectFit(ImageFit.Cover)
-              .borderRadius(18)
-              .onError(() => {
-                /*
-                 * 上游直链挂了（防盗链 / 过期）也走一次服务端：
-                 * 它那边还会拿 detail 或换源再捞，捞到就是一张能用的图。
-                 * 已经问过还是不行，就老实显示首字占位。
-                 */
-                if (this.current !== null) {
-                  const k = trackKey(this.current);
-                  if (this.coverAsked.indexOf(k) < 0) {
-                    this.ensureCover(this.current);
-                  } else {
-                    this.coverFailed = this.coverFor(this.current);
-                  }
-                }
-              })
-          } else {
-            Column() {
-              Text(this.current !== null && this.current.title.length > 0
-                ? this.current.title.substring(0, 1) : '♪')
-                .fontSize(this.cw() * 0.3)
-                .fontColor('#ECE8FF')
-                .fontWeight(FontWeight.Bold)
-            }
-            .width(this.cw())
-            .height(this.cw())
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(18)
-            .linearGradient({
-              angle: 135,
-              colors: [['#4B3E8A', 0.0], ['#1D1A2E', 1.0]]
-            })
-          }
+        Stack({ alignContent: Alignment.Center }) {
+          // 盘面：有海报就贴中央圆标，没有就是纯黑胶片
+          this.Vinyl(
+            this.discSize(),
+            this.current !== null && this.coverFailed !== this.coverFor(this.current)
+              ? this.coverFor(this.current) : '',
+            this.spinAngle,
+            true
+          )
+          // 唱臂压在最上层，不跟着转
+          this.VinylArm(this.discSize())
         }
-        .width(this.cw())
-        .height(this.cw())
-        .shadow({ radius: 42, color: '#99000000', offsetY: 14 })
-        .margin({ top: 8, bottom: 20 })
+        .width(this.discSize())
+        .height(this.discSize())
+        .margin({ top: 12, bottom: 22 })
         .onClick(() => {
           this.nowTab = 1;
         })
