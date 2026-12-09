@@ -91,6 +91,10 @@ const GY = (() => {
       // token 过期：用存下的账号密码静默重登一次
       const ok = await relogin();
       if (ok) return request(path, { ...opts, _retried: true });
+      // 重登也失败（没存密码 / 密码被改）：把令牌清掉并通知界面弹登录窗，
+      // 否则接下来所有请求都是 401，界面看着像"连上了但什么都不能用"
+      store.del(KEY.token);
+      try { window.dispatchEvent(new CustomEvent('gy-unauthorized')); } catch {}
     }
     const text = await res.text();
     let data;
@@ -123,6 +127,8 @@ const GY = (() => {
       const r = await request('/api/v1/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username: u, password: atob(p) }),
+        // 登录请求本身再 401 就别再触发一次重登，否则会绕回来打转
+        _retried: true,
       });
       store.set(KEY.token, r.token);
       if (r.displayName) store.set('gy.displayName', r.displayName);

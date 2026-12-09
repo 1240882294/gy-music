@@ -2478,12 +2478,31 @@ function parseDur(label) {
 
 /* ---------------- 连接 ---------------- */
 
+let loginRequired = false;
+
 const GYConnect = {
-  open() {
+  /**
+   * 打开登录窗。
+   *
+   * required=true 表示还没登录：这时候不给「取消」——关掉就是一个没有数据的空壳界面，
+   * 用户会以为应用坏了。登录成功后才允许关闭。
+   */
+  open(required = false) {
+    loginRequired = required;
     document.getElementById('conn-modal').classList.remove('hidden');
     document.getElementById('c-user').value = GY.store.get(GY.KEY.user, '');
+    const title = document.querySelector('#conn-modal h3');
+    if (title) title.textContent = required ? '登录 GY Music' : '连接服务器';
+    const cancel = document.getElementById('c-cancel');
+    if (cancel) cancel.style.display = required ? 'none' : '';
+    const ok = document.getElementById('c-ok');
+    if (ok) ok.textContent = required ? '登录' : '连接';
+    const msg = document.getElementById('c-msg');
+    if (msg) msg.textContent = required ? '请输入账号密码' : '';
+    setTimeout(() => document.getElementById('c-user').focus(), 60);
   },
   close() {
+    if (loginRequired) return;
     document.getElementById('conn-modal').classList.add('hidden');
   },
   async submit() {
@@ -2502,6 +2521,7 @@ const GYConnect = {
     GY.store.set('gy.lastBase', base);
     try {
       await GY.login(user, pass);
+      loginRequired = false;
       msg.textContent = `已连接 · ${hit.ms}ms`;
       this.close();
       updateConnLabel(`已连接 · ${hit.ms}ms`);
@@ -2762,8 +2782,36 @@ async function maybeAutoConnect() {
   }
 }
 
+/**
+ * 退出登录：清掉令牌、账号、显示名与本地记住的密码，然后整页重载。
+ *
+ * 不在这里逐块清界面状态——曲库快照、队列、收藏高亮都是跟着上个账号的，
+ * 一个个还原容易漏；重载之后没有令牌，登录窗会自己弹出来。
+ */
+const GYLogout = {
+  run() {
+    let ok = true;
+    try {
+      ok = window.confirm('退出登录后需要重新输入账号密码，确定退出？');
+    } catch { ok = true; }
+    if (!ok) return;
+    ['gy.token', 'gy.user', 'gy.displayName', 'gy.role', 'gy.pw'].forEach((k) => GY.store.del(k));
+    location.reload();
+  },
+};
+
 (async () => {
   await maybeAutoConnect();
+  // 版本号先落地：设置页、更新检查都要用，晚一步就会先显示旧常量
+  GY_VERSION = await resolveVersion();
+  GYUpdate.renderBasics();
+
+  // 没有令牌 = 还没登录：直接把登录窗摆上，别让人对着一个空壳界面
+  if (!GY.store.get(GY.KEY.token)) {
+    GYConnect.open(true);
+    updateConnLabel('未登录');
+    return;
+  }
   await bootstrap();
   const params = new URLSearchParams(location.search);
   const nav = params.get('nav');
@@ -2912,7 +2960,44 @@ const GYLogs = {
 
 /* ---------------- 版本与更新 ---------------- */
 
-const GY_VERSION = '0.10.29';
+/**
+ * 客户端版本号。
+ *
+ * 这里只是兜底常量：桌面端从 Tauri 的 CARGO_PKG_VERSION 取（跟安装包是同一份），
+ * 网页端问服务器的 /api/v1/system/info。
+ * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
+ * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
+ */
+let GY_VERSION = '0.10.53';
+
+/** 拿真实版本号：Tauri → 服务器系统信息 → 兜底常量。 */
+async function resolveVersion() {
+  const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
+  if (tauri && typeof tauri.invoke === 'function') {
+    try {
+      const v = await tauri.invoke('app_version');
+      if (v) return String(v);
+    } catch {}
+  }
+  try {
+    const base = (GY.getBase() || '').replace(/\/$/, '');
+    if (base) {
+      // 服务器慢的时候不能让登录窗跟着等，2.5 秒拿不到就先用常量顶上
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 2500);
+      try {
+        const r = await fetch(base + '/api/v1/system/info', { cache: 'no-store', signal: ctrl.signal });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.version) return String(d.version);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  } catch {}
+  return GY_VERSION;
+}
 
 /**
  * 版本与更新。
@@ -3093,7 +3178,9 @@ const GYUpdate = {
         if (hint) hint.textContent = d.error ? '检查失败' : '已是最新';
       }
     } catch (e) {
-      if (hint) hint.textContent = manual ? '检查失败' : '›';
+      // 失败原因写出来：没登录、服务端连不上、清单拉不到，处理方式完全不同
+      const why = (e && e.message) ? e.message : '网络错误';
+      if (hint) hint.textContent = manual ? '检查失败：' + why : '›';
     }
   },
 
@@ -3207,6 +3294,23 @@ const GYUpdate = {
 };
 
 GYUpdate.renderBasics();
+
+// 令牌过期且自动重登失败：把登录窗摆出来，别让人对着一排 401 干等
+window.addEventListener('gy-unauthorized', () => {
+  if (!GY.store.get(GY.KEY.token)) GYConnect.open(true);
+});
+
+// 登录窗：回车就当点「登录」，第一次装完不用先找鼠标
+{
+  const u = document.getElementById('c-user');
+  const p = document.getElementById('c-pass');
+  if (u) u.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); (p || u).focus(); }
+  });
+  if (p) p.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); GYConnect.submit(); }
+  });
+}
 
 {
   const sec = document.getElementById('cg-sec-title');

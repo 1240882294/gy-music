@@ -411,9 +411,8 @@
         <h2 class="sec-title">账号</h2>
         <div class="list-group">
           <div class="list-row"><span>用户名</span><b id="acc-user">—</b></div>
-          <div class="list-row"><span>修改密码</span><span class="dim">›</span></div>
           <div class="list-row" onclick="GYLogs.open()"><span>运行日志</span><span class="dim">›</span></div>
-          <div class="list-row"><span>退出登录</span><span class="dim">›</span></div>
+          <div class="list-row" onclick="GYLogout.run()"><span>退出登录</span><span class="dim">›</span></div>
         </div>
 
         <h2 class="sec-title">离线与缓存</h2>
@@ -582,8 +581,8 @@
     <label class="fld"><span>密码</span><input id="c-pass" type="password"></label>
     <div id="c-msg" class="dim small" style="min-height:18px"></div>
     <div class="modal-foot">
-      <button class="ghost-btn" onclick="GYConnect.close()">取消</button>
-      <button class="ghost-btn" onclick="GYConnect.submit()" style="background:#8b7cf6;color:#fff">连接</button>
+      <button class="ghost-btn" id="c-cancel" onclick="GYConnect.close()">取消</button>
+      <button class="ghost-btn" id="c-ok" onclick="GYConnect.submit()" style="background:#8b7cf6;color:#fff">连接</button>
     </div>
   </div>
 </div>
