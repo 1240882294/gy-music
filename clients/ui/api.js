@@ -107,6 +107,8 @@ const GY = (() => {
     });
     store.set(KEY.token, r.token);
     store.set(KEY.user, r.user);
+    // 显示名是给人看的（首页问候、侧栏），账号名只用来登录
+    store.set('gy.displayName', r.displayName || '');
     // 角色决定界面上能不能看到「删服务器」这类高危操作
     store.set('gy.role', r.role || 'user');
     if (password) store.set('gy.pw', btoa(password));
@@ -123,6 +125,7 @@ const GY = (() => {
         body: JSON.stringify({ username: u, password: atob(p) }),
       });
       store.set(KEY.token, r.token);
+      if (r.displayName) store.set('gy.displayName', r.displayName);
       return true;
     } catch { return false; }
   }
@@ -131,13 +134,16 @@ const GY = (() => {
 
   // 对同一个文件的所有候选地址同时发 1 字节 Range 请求，
   // 谁先回来用谁。比"按顺序试"快一个数量级，也比写死一个源可靠。
-  async function raceSources(urls, timeout = 2500) {
+  async function raceSources(urls, timeout = 2500, headers = {}) {
     const attempts = urls.map(async (u) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeout);
       const t0 = performance.now();
       try {
-        const r = await fetch(u, { headers: { Range: 'bytes=0-0' }, signal: ctrl.signal, cache: 'no-store' });
+        const r = await fetch(u, {
+          headers: { ...headers, Range: 'bytes=0-0' },
+          signal: ctrl.signal, cache: 'no-store',
+        });
         if (!r.ok && r.status !== 206) throw new Error(String(r.status));
         return { url: u, ms: Math.round(performance.now() - t0) };
       } catch {
@@ -156,9 +162,9 @@ const GY = (() => {
   //   1. 绕过 CDN 的单连接限速（实测 4 倍）
   //   2. 某段失败只重试该段，不用从头来
   async function downloadChunked(url, opts = {}) {
-    const { size, concurrency = 8, onProgress, signal } = opts;
+    const { size, concurrency = 8, onProgress, signal, headers = {} } = opts;
     if (!size || size <= 0) {
-      const r = await fetch(url, { signal });
+      const r = await fetch(url, { signal, headers });
       const blob = await r.blob();
       onProgress?.(blob.size, blob.size);
       return blob;
@@ -173,7 +179,7 @@ const GY = (() => {
         const start = i * chunk;
         const end = Math.min(start + chunk - 1, size - 1);
         if (start > end) return;
-        const buf = await fetchRangeWithRetry(url, start, end, 3, signal);
+        const buf = await fetchRangeWithRetry(url, start, end, 3, signal, headers);
         parts[i] = buf;
         done += buf.byteLength;
         onProgress?.(done, size);
@@ -183,11 +189,14 @@ const GY = (() => {
     return new Blob(parts);
   }
 
-  async function fetchRangeWithRetry(url, start, end, retries, signal) {
+  async function fetchRangeWithRetry(url, start, end, retries, signal, headers = {}) {
     let lastErr;
     for (let i = 0; i <= retries; i++) {
       try {
-        const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal });
+        const r = await fetch(url, {
+          headers: { ...headers, Range: `bytes=${start}-${end}` },
+          signal,
+        });
         if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
         const buf = await r.arrayBuffer();
         // 服务器若忽略 Range 返回整包，只在第一段时接受

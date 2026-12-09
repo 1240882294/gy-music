@@ -38,20 +38,6 @@ const LYRICS = [
   { t: '也至少给我们怀念的勇气', cls: '' },
 ];
 
-const PLUGINS = [
-  { ico: 'puzzle', name: '音乐插件', desc: '2 个插件可用' },
-  { ico: 'cloud', name: '搜索下载', desc: '1 个音源可用', to: '../admin/index.html' },
-  { ico: 'list', name: '导入歌单', desc: '1 个插件可用' },
-  { ico: 'broom', name: '查重去重', desc: '查找并清理曲库重复歌曲' },
-];
-
-const PROBES = [
-  { url: 'http://192.168.1.20:8080', ms: 12, tag: '内网', ok: true },
-  { url: 'http://lyra.lan:8080', ms: 21, tag: '内网', ok: true },
-  { url: 'https://music.example.com', ms: 86, tag: '公网', ok: true },
-  { url: 'http://lyra.local:8080', ms: null, tag: 'mDNS', ok: false },
-];
-
 /* ---------------- 图标 ---------------- */
 const I = {
   puzzle: '<path d="M9 4a2 2 0 014 0v1h3a1 1 0 011 1v3h1a2 2 0 010 4h-1v3a1 1 0 01-1 1h-3v-1a2 2 0 00-4 0v1H6a1 1 0 01-1-1v-3H4a2 2 0 010-4h1V6a1 1 0 011-1h3z"/>',
@@ -954,22 +940,35 @@ const Stats = {
 
 function renderStats() { Stats.render(); }
 
-function renderPlugins() {
-  $('#plugin-list').innerHTML = PLUGINS.map((p) => `
-    <div class="plugin-row">
-      <div class="pico">${svg(I[p.ico])}</div>
-      <div class="ptxt"><b>${p.name}</b><span>${p.desc}</span></div>
-      <span class="chev">›</span>
-    </div>`).join('');
-}
+/**
+ * 连接信息：只显示当前真正在用的那台服务器。
+ *
+ * 以前这里铺四条写死的候选（192.168.1.20 / lyra.lan / example.com / lyra.local），
+ * 全是模板占位，跟用户实际连的地址毫无关系，看着像"有四个服务器"。
+ */
+function renderConn(ms) {
+  const base = GY.getBase() || '';
+  const url = $('#conn-url');
+  if (url) url.textContent = base.replace(/^https?:\/\//, '') || '未连接';
 
-function renderProbes() {
-  $('#probe-list').innerHTML = PROBES.map((p) => `
-    <div class="probe">
-      <span class="tag">${p.tag}</span>
-      <span class="u">${p.url}</span>
-      <span class="t ${p.ok ? 'ok' : 'bad'}">${p.ok ? p.ms + ' ms' : '超时'}</span>
-    </div>`).join('');
+  // undefined = 还没探过，null = 探了但连不上，数字 = 延迟
+  const lat = $('#conn-lat');
+  if (lat) {
+    if (ms === undefined) {
+      lat.textContent = '—';
+      lat.className = 't';
+    } else if (ms === null) {
+      lat.textContent = '超时';
+      lat.className = 't bad';
+    } else {
+      lat.textContent = ms === 0 ? '<1 ms' : ms + ' ms';
+      lat.className = 't ok';
+    }
+  }
+  const dot = $('#conn-dot');
+  if (dot) dot.className = 'net-dot ' + (ms === null ? 'bad' : ms === undefined ? '' : 'ok');
+  const title = $('#conn-title');
+  if (title) title.textContent = ms === null ? '当前：连不上' : '当前连接';
 }
 
 /* ---------------- 导航 ---------------- */
@@ -988,7 +987,6 @@ const RAIL_DEF = [
   { id: 'playlists', label: '歌单', ico: 'list' },
   { id: 'lyrics', label: '正在播放', ico: 'play' },
   { id: 'stats', label: '聆听报告', ico: 'chart' },
-  { id: 'plugins', label: '插件', ico: 'grid' },
   { id: 'account', label: '账号与连接', ico: 'user' },
 ];
 
@@ -1814,7 +1812,7 @@ const Player = {
     this.renderQueue();
     this.sync();
     this.ensureCover(t);
-    loadLyrics(t.id);
+    loadLyrics(t);
     if (opts.open !== false) go('lyrics');
 
     // 历史在起播时就记，不等播完——大部分人不会听完每一首
@@ -2785,19 +2783,41 @@ async function maybeAutoConnect() {
  * 歌词来自服务端 /api/v1/lyrics/{id}：优先同目录 .lrc，其次内嵌歌词。
  * 拿不到就明确写一句，而不是留着上一首的歌词误导人。
  */
-async function loadLyrics(id) {
+async function loadLyrics(track) {
   const base = GY.getBase();
   const token = GY.store.get(GY.KEY.token);
   LYRICS.length = 0;
 
+  // 兼容老的 loadLyrics(id) 调用
+  const t = track && typeof track === 'object' ? track : { id: track };
+
   if (base && token) {
     try {
-      const res = await fetch(`${base}/api/v1/lyrics/${id}`, {
+      // 在线歌没有本地 track id：/api/v1/lyrics/{id} 只认曲库数字 id，
+      // 拿 "online-xxx" 去请求只会 400，最后就变成一句「没有歌词」。
+      // 在线歌改走插件歌词接口，让服务端去上游取词（有缓存）。
+      let url;
+      if (t.onlineId) {
+        const q = new URLSearchParams({
+          source: t.onlineSource || '',
+          id: String(t.onlineId),
+          title: t.title || '',
+          artist: t.artist || '',
+        });
+        url = `${base}/api/v1/plugins/sqmusic/lyric?${q.toString()}`;
+      } else {
+        url = `${base}/api/v1/lyrics/${t.id}`;
+      }
+      const res = await fetch(url, {
         headers: { Authorization: 'Bearer ' + token },
       });
       if (res.ok) {
         const d = await res.json();
         (d.lines || []).forEach((l) => LYRICS.push({ t: l.text, cls: '', timeMs: l.timeMs }));
+        // 服务端说清了卡在哪一步（音源没词 / 接口报错），比干巴巴一句更有用
+        if (!LYRICS.length && d.hint) {
+          LYRICS.push({ t: d.hint, cls: 'dim', timeMs: -1 });
+        }
       }
     } catch (e) {
       console.warn('歌词加载失败', e);
@@ -2900,10 +2920,31 @@ const GY_VERSION = '0.10.29';
  * 网页端没有安装包可换，但用户同样需要知道"服务端出了新版没有"，
  * 以及自己这一版改了什么。桌面端（Tauri）复用这份 UI，所以这里做一次就够。
  */
+/**
+ * 首页问候与侧栏用户：显示 displayName，没有才退回账号名。
+ * 账号名（admin 之类）是登录用的，摆在首屏像没做完。
+ */
+function renderUser() {
+  const name = GY.store.get('gy.displayName', '') || GY.store.get(GY.KEY.user, '') || '—';
+  const rail = $('#rail-user');
+  if (rail) rail.textContent = name;
+  const greet = $('#greet-name');
+  if (greet) greet.textContent = name;
+  const hello = $('#greet-hello');
+  if (hello) {
+    const h = new Date().getHours();
+    hello.textContent = h < 6 ? '夜深了' : h < 12 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+  }
+  const acc = $('#acc-user');
+  if (acc) acc.textContent = name;
+}
+
 const GYUpdate = {
   info: null,
   history: [],
   showAll: false,
+  open: false,
+  latency: null,
   downloading: false,
 
   platform() {
@@ -2934,49 +2975,73 @@ const GYUpdate = {
   renderBasics() {
     const v = document.getElementById('about-version');
     if (v) v.textContent = GY_VERSION;
-    const s = document.getElementById('about-server');
-    if (s) {
-      const base = (GY.getBase() || '').replace(/^https?:\/\//, '');
-      s.textContent = base || '未连接';
-    }
-    const u = document.getElementById('acc-user');
-    if (u) u.textContent = GY.store.get(GY.KEY.user, '') || '—';
+    renderUser();
+    renderConn(this.latency);
+  },
+
+  /** 重新探一次当前服务器：只测这一条，不再搞一屏候选地址。 */
+  async reprobe() {
+    const base = GY.getBase();
+    const hint = document.getElementById('conn-lat');
+    if (hint) hint.textContent = '探测中…';
+    const r = await GY.probe(base);
+    this.latency = r ? r.ms : null;
+    renderConn(this.latency);
+    if (r && typeof this.latency === 'number') updateConnLabel('已连接 · ' + this.latency + ' ms');
   },
 
   afterConnect() {
     this.renderBasics();
     this.loadChangelog();
     this.check(false);
+    this.reprobe();
   },
 
   async loadChangelog() {
     const box = document.getElementById('changelog');
     if (!box) return;
+    const toggle = document.getElementById('cg-sec-toggle');
+
+    // 整块默认收起：设置页本来就长，58 条日志铺开要把「账号」「播放」全挤到看不见
+    box.classList.toggle('hidden', !this.open);
+    if (toggle) toggle.textContent = this.open ? '收起' : '展开';
+
+    if (!this.open) {
+      // 收起时也把条数拿到，标题上显示「58 条」，用户知道里面有多少
+      if (this.history.length) {
+        const n = document.getElementById('changelog-count');
+        if (n) n.textContent = `${this.history.length} 条`;
+        return;
+      }
+    }
+
     try {
       const d = await GY.request('/api/v1/system/changelog');
       this.history = d.history || [];
       const n = document.getElementById('changelog-count');
       if (n) n.textContent = this.history.length ? `${this.history.length} 条` : '';
+      if (!this.open) return;
       if (!this.history.length) {
         box.innerHTML = '<p class="dim small" style="padding:8px 2px">暂无更新记录</p>';
         return;
       }
-      // 默认只摊开最新一版，其余折叠在「查看全部」后面
-      const list = this.showAll ? this.history : this.history.slice(0, 1);
+      // 展开后每条也只露标题，点一下才看这一版改了什么
+      const list = this.showAll ? this.history : this.history.slice(0, 5);
       box.innerHTML = list.map((h, i) => `
         <div class="cg-item" data-cg="${i}">
           <div class="cg-head">
             <span class="cg-ver">v${esc(h.version)}</span>
             <span class="cg-title">${esc(h.title || '')}</span>
-            <span class="cg-toggle dim">${i === 0 ? '收起' : '展开'}</span>
+            <span class="cg-toggle dim">展开</span>
           </div>
-          <ul class="cg-notes ${i === 0 ? '' : 'hidden'}">
+          <ul class="cg-notes hidden">
             ${(h.notes || []).map((x) => `<li>${esc(x)}</li>`).join('')}
           </ul>
-        </div>`).join('') + (this.history.length > 1
-          ? `<button class="ghost-btn" id="cg-more" style="width:100%;margin-top:8px">${
-              this.showAll ? '收起更新记录' : `查看全部 ${this.history.length} 个版本`}</button>`
-          : '');
+        </div>`).join('') + (this.history.length > list.length
+          ? `<button class="ghost-btn" id="cg-more" style="width:100%;margin-top:8px">查看全部 ${this.history.length} 个版本</button>`
+          : (this.showAll && this.history.length > 5
+            ? '<button class="ghost-btn" id="cg-more" style="width:100%;margin-top:8px">收起</button>'
+            : ''));
       const more = document.getElementById('cg-more');
       if (more) {
         more.onclick = () => {
@@ -2984,6 +3049,7 @@ const GYUpdate = {
           this.loadChangelog();
         };
       }
+      box.classList.remove('hidden');
     } catch (e) {
       box.innerHTML = '<p class="dim small" style="padding:8px 2px">更新记录加载失败</p>';
     }
@@ -3037,51 +3103,120 @@ const GYUpdate = {
     const a = (this.info && this.info.assets || []).find((x) => x.platform === p.platform)
       || (this.info && this.info.assets || [])[0];
     if (!a) return;
+
     const hint = document.getElementById('update-hint');
+    const btn = document.getElementById('btn-update-download');
     this.downloading = true;
+    if (btn) { btn.disabled = true; btn.textContent = '下载中 0%'; }
     if (hint) hint.textContent = '下载中…';
+
+    const paint = (got, total) => {
+      const pct = total ? Math.min(100, Math.round((got / total) * 100)) : 0;
+      if (btn) btn.textContent = `下载中 ${pct}%`;
+      if (hint) hint.textContent = `下载中 ${pct}%`;
+    };
+
     try {
-      // 接口要鉴权，浏览器直接跳转带不上 Authorization，所以走一次 fetch 再落盘
       const base = GY.getBase();
       const token = GY.store.get(GY.KEY.token);
-      const res = await fetch(
-        `${base}/api/v1/system/update/download?platform=${encodeURIComponent(a.platform)}&arch=${encodeURIComponent(a.arch)}`,
-        { headers: token ? { Authorization: 'Bearer ' + token } : {} },
-      );
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      // 桌面端（Tauri）里 <a download> 不一定生效：走本地命令落盘并拉起安装程序，
-      // 用户点一下就从「发现新版本」走到安装界面，不用自己去下载目录里找。
-      const tauri = window.__TAURI__ && window.__TAURI__.core;
+      const q = `platform=${encodeURIComponent(a.platform)}&arch=${encodeURIComponent(a.arch || '')}`;
+
+      // 两条路：自己的服务器代理（快、稳，但要鉴权）→ GitHub 原站（兜底）。
+      // 以前只发一次整包请求，服务器那头正在从 GitHub 拉包时会几十秒没响应，
+      // WebView 直接判失败；现在先各测一个字节，挑先回来的那条分片并发下。
+      const cands = [];
+      if (base) cands.push({ url: `${base}/api/v1/system/update/download?${q}`,
+        headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      if (a.url) cands.push({ url: a.url, headers: {} });
+
+      const tested = await Promise.all(cands.map(async (c) => {
+        try {
+          const t0 = performance.now();
+          const r = await fetch(c.url, {
+            headers: { ...c.headers, Range: 'bytes=0-0' }, cache: 'no-store',
+          });
+          if (!r.ok && r.status !== 206) return null;
+          return { ...c, ms: performance.now() - t0 };
+        } catch { return null; }
+      }));
+      const ok = tested.filter(Boolean).sort((x, y) => x.ms - y.ms);
+      const order = ok.length ? ok : cands;
+
+      let blob = null;
+      let lastErr = null;
+      for (const c of order) {
+        try {
+          blob = await GY.downloadChunked(c.url, {
+            size: a.size, concurrency: 8, headers: c.headers,
+            onProgress: (got, total) => paint(got, total || a.size),
+          });
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (!blob) throw lastErr || new Error('没有可用的下载地址');
+
+      if (a.sha256) {
+        const got = await GY.sha256Hex(blob);
+        // 非安全上下文拿不到 subtle，拿不到就跳过校验，别把能装的包拦下来
+        if (got && got.toLowerCase() !== String(a.sha256).toLowerCase()) {
+          throw new Error('安装包校验失败，已丢弃');
+        }
+      }
+
+      const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
       if (tauri && typeof tauri.invoke === 'function') {
-        const buf = await res.arrayBuffer();
+        const buf = await blob.arrayBuffer();
         if (hint) hint.textContent = '下载完成，正在启动安装…';
+        if (btn) btn.textContent = '正在启动安装…';
         await tauri.invoke('install_update', {
           data: Array.from(new Uint8Array(buf)),
           name: a.name || 'gy-music-setup.exe',
         });
         if (hint) hint.textContent = '已启动安装程序';
+        if (btn) btn.textContent = '已启动安装，按提示下一步';
         return;
       }
-      const blob = await res.blob();
+
       const url = URL.createObjectURL(blob);
       const el = document.createElement('a');
       el.href = url;
-      el.download = a.name || 'gy-music';
+      el.download = a.name || 'gy-music-setup.exe';
       document.body.appendChild(el);
       el.click();
       el.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       if (hint) hint.textContent = '已开始下载';
+      if (btn) btn.textContent = '重新下载';
     } catch (e) {
-      if (hint) hint.textContent = '下载失败，转到下载页';
-      if (a.url) window.open(a.url, '_blank');
+      console.warn('更新下载失败', e);
+      const msg = e && e.message ? e.message : '网络错误';
+      if (hint) hint.textContent = '下载失败：' + msg;
+      if (btn) {
+        btn.textContent = '重试下载';
+        btn.disabled = false;
+      }
+      // 不再自动弹浏览器：桌面端浏览器打不开也别乱跳，给个手动下载入口
+      this.failUrl = a.url || '';
     } finally {
       this.downloading = false;
+      if (btn && btn.textContent.indexOf('已启动') < 0) btn.disabled = false;
     }
   },
 };
 
 GYUpdate.renderBasics();
+
+{
+  const sec = document.getElementById('cg-sec-title');
+  if (sec) {
+    sec.onclick = () => {
+      GYUpdate.open = !GYUpdate.open;
+      GYUpdate.loadChangelog();
+    };
+  }
+}
 
 document.addEventListener('click', (e) => {
   const head = e.target.closest('.cg-head');
@@ -3118,8 +3253,8 @@ renderNav();
 paintQuality();
 renderHome();
 renderStats();
-renderPlugins();
-renderProbes();
+renderConn(undefined);
+renderUser();
 {
   const sc = $('#side-cover');
   if (sc) {

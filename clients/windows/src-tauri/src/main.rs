@@ -1,11 +1,15 @@
 // GY Music · Windows 客户端入口
 //
-// 这个壳只做三件事：开窗口、放行外部链接、把版本号暴露给前端。
+// 这个壳负责开窗口、托盘常驻、放行外部链接、把版本号暴露给前端。
 // UI 全部在 ../ui 里，Android / 鸿蒙共用同一套设计语言。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::Manager;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
+};
 
 #[tauri::command]
 fn app_version() -> String {
@@ -72,6 +76,15 @@ fn install_update(data: Vec<u8>, name: String) -> Result<String, String> {
     Ok(path.to_string_lossy().to_string())
 }
 
+/// 把主窗口叫回来：从托盘、从任务栏点击都走这里。
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -85,6 +98,54 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
+
+            // 托盘常驻：点叉号只是收起来，右键托盘才有「退出 GY Music」。
+            // 播放器是长期开着的程序，误点一次叉号就把音乐掐了很恼人。
+            let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "退出 GY Music", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("GY Music")
+                .menu(&menu)
+                // 左键点图标 = 显示窗口，菜单留给右键
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+
+            // 关窗拦截：第一次点叉号只缩到任务栏，音乐继续放；
+            // 已经缩下去了，再从任务栏右键「关闭窗口」就会真的退出。
+            // （Windows 的关闭请求不带来源，只能靠窗口当前是否最小化来分辨这两步）
+            if let Some(w) = app.get_webview_window("main") {
+                let win = w.clone();
+                w.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if win.is_minimized().unwrap_or(false) {
+                            return;
+                        }
+                        api.prevent_close();
+                        let _ = win.minimize();
+                    }
+                });
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!())

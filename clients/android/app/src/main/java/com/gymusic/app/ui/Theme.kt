@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -114,7 +115,8 @@ fun CoverBox(title: String, size: Int = 48, hueSeed: Int = 0, coverUrl: String? 
 /**
  * 黑胶唱片：播放页封面。
  *
- * 盘面 = 彩色盘体（整圈彩虹环）+ 边缘压暗 + 11 圈沟槽 + 斜向扫光；
+ * 盘面 = 暗色径向底 + 两层斜向彩虹干涉带 + 左上柔光 + 边缘压暗 + 11 圈沟槽 + 斜向扫光。
+ * 彩色是全息胶片那种"镀"上去的，不是一圈色轮；整块跟着唱片转，色带会流动。
  * 有海报就把海报裁圆贴中央，没有就留一块黑色圆标，盘面照样是彩色的。
  *
  * 旋转用 Animatable 而不是 infiniteTransition：后者停不下来，
@@ -154,45 +156,96 @@ fun VinylDisc(
             Canvas(Modifier.fillMaxSize()) {
                 val r = size.minDimension / 2f
                 val c = center
-                // 彩色盘体：低明度高饱和的整圈色环，转起来是流动的彩虹黑胶
+
+                // 1) 盘体：暗色径向底。颜色不靠它，靠上面两层彩虹带染出来，
+                //    底子留暗，彩色才像"镀"在胶片上而不是印在纸板上。
                 drawCircle(
-                    Brush.sweepGradient(
-                        listOf(
-                            Color(0xFF8B1E37), Color(0xFF8B471E), Color(0xFF8B7E1E),
-                            Color(0xFF428B1E), Color(0xFF1E8B50), Color(0xFF1E8B85),
-                            Color(0xFF1E548B), Color(0xFF321E8B), Color(0xFF6E1E8B),
-                            Color(0xFF8B1E68), Color(0xFF8B1E37),
-                        ),
-                        center = c,
+                    Brush.radialGradient(
+                        0.00f to Color(0xFF2B2B34),
+                        0.42f to Color(0xFF14141A),
+                        0.66f to Color(0xFF1B1B22),
+                        1.00f to Color(0xFF08080B),
+                        center = Offset(size.width * 0.32f, size.height * 0.26f),
+                        radius = r * 1.3f,
                     ),
                     radius = r,
                     center = c,
                 )
-                // 边缘压暗 + 中心微亮：让彩色像真黑胶，而不是一张色卡
+
+                // 2) 彩虹干涉带：两条方向不同的斜向渐变叠在盘面上。
+                //    这是彩色的主要来源；整块跟着唱片一起转，色带就会流动。
+                fun diagonal(deg: Float): Pair<Offset, Offset> {
+                    val a = Math.toRadians(deg.toDouble())
+                    val dx = sin(a).toFloat()
+                    val dy = -cos(a).toFloat()
+                    return Offset(c.x - dx * r, c.y - dy * r) to Offset(c.x + dx * r, c.y + dy * r)
+                }
+
+                val (a1, a2) = diagonal(35f)
+                drawCircle(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0x00FF5C93), Color(0x70FF5C93), Color(0x00FF9650),
+                            Color(0x6BF7FF5C), Color(0x0038FFA8), Color(0x7538C4FF),
+                            Color(0x008A5CFF), Color(0x70FF5CE0), Color(0x00FF5C93),
+                        ),
+                        start = a1,
+                        end = a2,
+                    ),
+                    radius = r,
+                    center = c,
+                )
+                val (b1, b2) = diagonal(-30f)
+                drawCircle(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0x0038C4FF), Color(0x4238C4FF), Color(0x00000000),
+                            Color(0x3DFF783C), Color(0x00000000),
+                        ),
+                        start = b1,
+                        end = b2,
+                    ),
+                    radius = r,
+                    center = c,
+                )
+
+                // 3) 左上柔光：让盘面有层玻璃，不是一张平涂
                 drawCircle(
                     Brush.radialGradient(
-                        0.00f to Color(0x26FFFFFF),
-                        0.30f to Color(0x0DFFFFFF),
-                        0.38f to Color(0x00000000),
-                        0.62f to Color(0x4D000000),
-                        0.78f to Color(0x8C000000),
-                        0.88f to Color(0xCC000000),
-                        0.96f to Color(0xF0000000),
-                        1.00f to Color(0xFA000000),
+                        0.00f to Color(0x24FFFFFF),
+                        0.42f to Color(0x00FFFFFF),
+                        center = Offset(size.width * 0.34f, size.height * 0.26f),
+                        radius = r * 1.1f,
+                    ),
+                    radius = r,
+                    center = c,
+                )
+
+                // 4) 外缘压暗：彩色收进边缘阴影里，看着才像唱片
+                drawCircle(
+                    Brush.radialGradient(
+                        0.00f to Color(0x00000000),
+                        0.70f to Color(0x00000000),
+                        0.86f to Color(0x57000000),
+                        0.95f to Color(0x9E000000),
+                        1.00f to Color(0xD1000000),
                         center = c,
                         radius = r,
                     ),
                     radius = r,
                     center = c,
                 )
+
                 for (p in listOf(0.96f, 0.92f, 0.88f, 0.84f, 0.80f, 0.76f, 0.72f, 0.68f, 0.64f, 0.60f, 0.56f)) {
                     drawCircle(
-                        color = Color.Black.copy(alpha = 0.22f),
+                        color = Color.Black.copy(alpha = 0.20f),
                         radius = r * p,
                         center = c,
                         style = Stroke(width = 1.2f),
                     )
                 }
+
+                // 5) 斜向反光带：压在彩色盘面上，转起来有一道亮光扫过
                 drawCircle(
                     Brush.linearGradient(
                         listOf(
@@ -219,11 +272,21 @@ fun VinylDisc(
                     Modifier
                         .size(sizeDp * 0.47f)
                         .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF17171F), Color(0xFF08080C), Color(0xFF020204)),
+                        .drawBehind {
+                            val lr = size.minDimension / 2f
+                            val lc = center
+                            drawCircle(
+                                Brush.radialGradient(
+                                    0.00f to Color(0xFF1B1B24),
+                                    0.55f to Color(0xFF0A0A0F),
+                                    1.00f to Color(0xFF020204),
+                                    center = Offset(size.width * 0.34f, size.height * 0.28f),
+                                    radius = lr * 1.2f,
+                                ),
+                                radius = lr,
+                                center = lc,
                             )
-                        )
+                        }
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape),
                 )
             }

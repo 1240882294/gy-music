@@ -46,7 +46,7 @@
         <div class="net-badge" id="rail-net">
           <span class="pulse"></span><span>内网直连 · 12ms</span>
         </div>
-        <div class="rail-user">admin</div>
+        <div class="rail-user" id="rail-user">—</div>
       </div>
     </aside>
 
@@ -58,8 +58,8 @@
         <header class="home-head">
           <div class="avatar"></div>
           <div class="greet">
-            <p class="dim small">下午好</p>
-            <h1>admin</h1>
+            <p class="dim small" id="greet-hello">你好</p>
+            <h1 id="greet-name">—</h1>
           </div>
           <div class="head-actions">
             <button class="round" title="主题"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4a7 7 0 1010.5 10.5z"/></svg></button>
@@ -363,17 +363,6 @@
         <div class="rank-list" id="rank-list"></div>
       </section>
 
-      <!-- ============ 插件 ============ -->
-      <section class="screen" id="s-plugins">
-        <header class="home-head">
-          <div class="avatar"></div>
-          <div class="greet"><p class="dim small">扩展</p><h1>插件</h1></div>
-          <div class="head-actions"><button class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 014.9.9c0 1.6-2.5 1.9-2.5 3.5"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/></svg></button><button class="round"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg></button></div>
-        </header>
-        <div class="plugin-list" id="plugin-list"></div>
-        <p class="footnote dim">插件通过 API 与主服务通信，不共享数据库。</p>
-      </section>
-
       <!-- ============ 账号 / 网络 ============ -->
       <section class="screen" id="s-account">
         <header class="home-head">
@@ -382,13 +371,19 @@
 
         <div class="net-panel">
           <div class="net-head">
-            <span class="net-dot ok"></span>
-            <b>当前：内网直连</b>
-            <span class="chip">12 ms</span>
+            <span class="net-dot ok" id="conn-dot"></span>
+            <b id="conn-title">当前连接</b>
+            <span class="chip" id="conn-ms">—</span>
           </div>
-          <p class="dim small">客户端启动时并发探测所有候选地址，取最快可达的一条。</p>
-          <div class="probe-list" id="probe-list"></div>
-          <button class="btn-line">重新探测</button>
+          <p class="dim small">客户端连着下面这台服务器；要换地址用顶部的「连接服务器」。</p>
+          <div class="probe-list">
+            <div class="probe">
+              <span class="tag">服务器</span>
+              <span class="u" id="conn-url">—</span>
+              <span class="t ok" id="conn-lat">—</span>
+            </div>
+          </div>
+          <button class="btn-line" onclick="GYUpdate.reprobe()">重新探测</button>
         </div>
 
         <h2 class="sec-title">关于与更新</h2>
@@ -408,8 +403,11 @@
           <button class="btn-line" id="btn-update-download" onclick="GYUpdate.download()">下载安装包</button>
         </div>
 
-        <h2 class="sec-title">更新内容 <span class="dim small" id="changelog-count"></span></h2>
-        <div class="changelog" id="changelog"></div>
+        <h2 class="sec-title cg-sec" id="cg-sec-title">
+          更新内容 <span class="dim small" id="changelog-count"></span>
+          <span class="cg-sec-toggle dim small" id="cg-sec-toggle">展开</span>
+        </h2>
+        <div class="changelog hidden" id="changelog"></div>
         <h2 class="sec-title">账号</h2>
         <div class="list-group">
           <div class="list-row"><span>用户名</span><b id="acc-user">—</b></div>

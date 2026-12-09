@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.50';
+const APP_VERSION: string = '0.10.51';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1890,8 +1890,9 @@ struct Index {
   /**
    * 黑胶盘面（不含唱臂）。
    *
-   * 由外到内：彩色盘体 → 边缘压暗 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
-   * 盘面按「彩色黑胶」做：整片彩虹环，边缘压暗收进阴影里。
+   * 由外到内：暗色盘体 + 两层彩虹干涉带 → 左上柔光 → 边缘压暗 → 沟槽 → 扫光 → 中央圆标 → 轴孔。
+   * 盘面按「彩色黑胶」做：整片盘面都被彩虹带染上色，底子仍是暗的，
+   * 看起来像全息胶片，而不是一张色卡。
    * 有海报就把海报裁圆贴在中央；没有海报中央留黑圆标，盘面照样是彩色的，
    * 转起来颜色会流动，一眼能看出在放。
    *
@@ -1901,22 +1902,54 @@ struct Index {
   @Builder
   Vinyl(size: number, shadow: boolean) {
     Stack({ alignContent: Alignment.Center }) {
-      // 彩色盘体：低明度高饱和的整圈色环，转起来是流动的彩虹黑胶
+      // 1) 盘体：暗色径向底。颜色不靠它，靠上面两层彩虹带染出来，
+      //    底子留暗，彩色才像"镀"在胶片上，而不是印在纸板上。
       Column()
         .width(size)
         .height(size)
         .borderRadius(size / 2)
-        .sweepGradient({
-          center: [size / 2, size / 2],
-          start: 0,
-          end: 360,
-          rotation: 0,
-          colors: [['#8B1E37', 0.0], ['#8B471E', 0.10], ['#8B7E1E', 0.20], ['#428B1E', 0.30],
-            ['#1E8B50', 0.40], ['#1E8B85', 0.50], ['#1E548B', 0.60], ['#321E8B', 0.70],
-            ['#6E1E8B', 0.80], ['#8B1E68', 0.90], ['#8B1E37', 1.0]]
+        .radialGradient({
+          center: [size * 0.32, size * 0.26],
+          radius: size * 0.65,
+          colors: [['#2B2B34', 0.0], ['#14141A', 0.42], ['#1B1B22', 0.66], ['#08080B', 1.0]]
         })
 
-      // 边缘压暗 + 中心微亮：让彩色像真黑胶，而不是一张色卡
+      // 2) 彩虹干涉带：两条方向不同的斜向渐变叠在盘面上，这是彩色的主要来源。
+      //    整块跟着唱片一起转，色带就会流动。
+      //    注意鸿蒙的 8 位色是 #AARRGGBB（alpha 在前），写成 #RRGGBBAA 会变成荧光怪色。
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .linearGradient({
+          angle: 35,
+          colors: [['#00FF5C93', 0.0], ['#70FF5C93', 0.10], ['#00FF9650', 0.20],
+            ['#6BF7FF5C', 0.30], ['#0038FFA8', 0.42], ['#7538C4FF', 0.54],
+            ['#008A5CFF', 0.68], ['#70FF5CE0', 0.80], ['#00FF5C93', 1.0]]
+        })
+
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .linearGradient({
+          angle: 330,
+          colors: [['#0038C4FF', 0.0], ['#4238C4FF', 0.22], ['#00000000', 0.40],
+            ['#3DFF783C', 0.66], ['#00000000', 0.88]]
+        })
+
+      // 3) 左上柔光：让盘面有层玻璃，不是一张平涂
+      Column()
+        .width(size)
+        .height(size)
+        .borderRadius(size / 2)
+        .radialGradient({
+          center: [size * 0.34, size * 0.26],
+          radius: size * 0.55,
+          colors: [['#24FFFFFF', 0.0], ['#00FFFFFF', 0.42]]
+        })
+
+      // 4) 外缘压暗：彩色收进边缘阴影里，看着才像唱片
       Column()
         .width(size)
         .height(size)
@@ -1924,11 +1957,10 @@ struct Index {
         .radialGradient({
           center: [size / 2, size / 2],
           radius: size / 2,
-          colors: [['#26FFFFFF', 0.0], ['#0DFFFFFF', 0.30], ['#00000000', 0.38],
-            ['#4D000000', 0.62], ['#8C000000', 0.78], ['#CC000000', 0.88],
-            ['#F0000000', 0.96], ['#FA000000', 1.0]]
+          colors: [['#00000000', 0.0], ['#00000000', 0.70], ['#57000000', 0.86],
+            ['#9E000000', 0.95], ['#D1000000', 1.0]]
         })
-        .border({ width: 1, color: '#26FFFFFF' })
+        .border({ width: 1, color: '#1AFFFFFF' })
 
       ForEach(GROOVES, (p: number) => {
         Circle()
