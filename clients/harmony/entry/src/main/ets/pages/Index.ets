@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.55';
+const APP_VERSION: string = '0.10.56';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -141,8 +141,12 @@ struct Index {
   private lyricKey: string = '';
   @State activeLyric: number = -1;
   @State lyricOffset: number = 0;
-  @State shuffle: boolean = false;
-  @State repeatMode: number = 0;
+  /**
+   * 播放模式：0 列表循环 / 1 单曲循环 / 2 随机播放。
+   * 和安卓一致，三态合成一个键，点一下换一种；
+   * 原来占两个键的「随机 + 循环」空出来的位置放当前播放列表。
+   */
+  @State playMode: number = 0;
   @State radio: boolean = true;
   @State speedIdx: number = 0;
   @State extending: boolean = false;
@@ -1116,7 +1120,7 @@ struct Index {
     if (cur === null) return;
     const q = this.queue.length > 0 ? this.queue : this.tracks;
     if (q.length === 0) return;
-    if (this.shuffle && q.length > 1) {
+    if (this.playMode === 2 && q.length > 1) {
       let idx = Math.floor(Math.random() * q.length);
       if (trackKey(q[idx]) === trackKey(cur)) {
         idx = (idx + 1) % q.length;
@@ -1133,7 +1137,7 @@ struct Index {
       this.extendRadio();
       return;
     }
-    if (this.repeatMode === 0 || !auto) {
+    if (this.playMode === 0 || !auto) {
       this.playTrack(q[0], q);
     }
   }
@@ -1145,7 +1149,7 @@ struct Index {
       this.sleepLabel = '';
       return;
     }
-    if (this.repeatMode === 1 && this.current !== null) {
+    if (this.playMode === 1 && this.current !== null) {
       this.player.play(this.urlOf(this.current), this.current.title,
         this.current.artist, trackKey(this.current), 0);
       return;
@@ -1739,6 +1743,14 @@ struct Index {
     return String(kbps) + ' kbps';
   }
 
+  /** 播放页标题下面那行：歌手 · 专辑（和安卓一致，专辑为空就只留歌手） */
+  nowArtistLine(): string {
+    const t = this.current;
+    if (t === null) return '';
+    const album = str(t.album);
+    return album.length > 0 ? t.artist + ' · ' + album : t.artist;
+  }
+
   infoLine(): string {
     const t = this.current;
     if (t === null) return '';
@@ -1850,14 +1862,14 @@ struct Index {
 
   cw(): number {
     /*
-     * 宽屏按 60% 宽走，但也要看高度：底部固定区（进度+控制+工具栏）大约 190vp，
-     * 顶栏 54vp，再留 30vp 给歌名歌手，封面最多占剩下的部分。
-     * 只按宽度算的话，360×780 这种屏上封面会把标题顶出可视区。
+     * 和安卓同一套尺子：窄屏取屏宽的 74%（上限 258），宽屏固定 266。
+     * 以前按 60% + 高度反算，360 宽的手机上盘面只有 216，比安卓小一圈，
+     * 下面歌名那块也被顶得偏高。
      */
-    const byW = this.winW * 0.6;
-    // 底部固定区现在含「信息条 + 进度 + 控制 + 工具栏」，约 216vp
+    const side = this.winW < 380 ? Math.min(this.winW * 0.74, 258) : 266;
+    // 特别矮的屏（横屏、折叠展开的一半）再让一步，别把控制区挤出屏幕
     const byH = this.winH - 54 - 216 - 70;
-    return Math.max(120, Math.min(byW, byH, 300));
+    return Math.max(120, Math.min(side, byH));
   }
 
   // ================================================================ 组件
@@ -3888,15 +3900,16 @@ struct Index {
 
           Column({ space: 3 }) {
             Text(this.current !== null ? this.current.title : '')
-              .fontSize(14.5)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
               .fontColor('#ECECF1')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
               .textAlign(TextAlign.Center)
             Text(this.current !== null ? this.current.artist : '')
-              .fontSize(10.5)
-              .fontColor('#8B8B98')
+              .fontSize(10)
+              .fontColor('#6B6B78')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -3905,19 +3918,10 @@ struct Index {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Center)
 
-          Stack() {
-            Image($rawfile('ic/list.svg'))
-              .width(21)
-              .height(21)
-              .objectFit(ImageFit.Contain)
-              .fillColor('#8B8B98')
-          }
-          .width(44)
-          .height(44)
-          .onClick(() => {
-            // 和安卓一致：右上角直接开播放队列，菜单从首页的 ☰ 进
-            this.openQueue();
-          })
+          // 右上角不再放播放列表（已挪到控制行最右边），留等宽空位让歌名真正居中
+          Row()
+            .width(44)
+            .height(44)
         }
         .width('100%')
         .height(54)
@@ -3965,17 +3969,17 @@ struct Index {
         }
 
         // 两页指示器
-        Row({ space: 7 }) {
+        Row({ space: 6 }) {
           Row()
-            .width(this.nowTab === 0 ? 18 : 6)
-            .height(4)
-            .borderRadius(2)
-            .backgroundColor(this.nowTab === 0 ? '#C4B5FD' : '#3A3A46')
+            .width(this.nowTab === 0 ? 16 : 6)
+            .height(6)
+            .borderRadius(3)
+            .backgroundColor(this.nowTab === 0 ? '#C4B5FD' : '#383842')
           Row()
-            .width(this.nowTab === 1 ? 18 : 6)
-            .height(4)
-            .borderRadius(2)
-            .backgroundColor(this.nowTab === 1 ? '#C4B5FD' : '#3A3A46')
+            .width(this.nowTab === 1 ? 16 : 6)
+            .height(6)
+            .borderRadius(3)
+            .backgroundColor(this.nowTab === 1 ? '#C4B5FD' : '#383842')
         }
         .height(20)
         .margin({ bottom: 4 })
@@ -4037,33 +4041,57 @@ struct Index {
         }
         .width(this.discSize())
         .height(this.discSize())
-        .margin({ top: 12, bottom: 22 })
+        .margin({ top: 8, bottom: 24 })
         .onClick(() => {
           this.nowTab = 1;
         })
 
-        Text(this.current !== null ? this.current.title : '')
-          .fontSize(21)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#F4F2FA')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Center)
-          .padding({ left: 26, right: 26 })
+        // 标题行：左边歌名 + 歌手/专辑，右边收藏（和安卓同一版式）
+        Row() {
+          Column({ space: 4 }) {
+            Text(this.current !== null ? this.current.title : '')
+              .fontSize(21)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#F4F2FA')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+              .textAlign(TextAlign.Start)
+            Text(this.nowArtistLine())
+              .fontSize(11)
+              .fontColor('#8B8B98')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+              .textAlign(TextAlign.Start)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
 
-        Text(this.current !== null ? this.current.artist : '')
-          .fontSize(12)
-          .fontColor('#8B8B98')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Center)
-          .margin({ top: 6 })
-          .padding({ left: 26, right: 26 })
+          Stack() {
+            Image($rawfile('ic/heart.svg'))
+              .width(22)
+              .height(22)
+              .objectFit(ImageFit.Contain)
+              .fillColor((this.current !== null &&
+                (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id)))
+                ? '#F472B6' : '#7A7A86')
+          }
+          .width(44)
+          .height(44)
+          .onClick(() => {
+            if (this.current !== null) this.toggleFav(this.current);
+          })
+        }
+        .width('100%')
+        .padding({ left: 22, right: 10 })
+        .alignItems(VerticalAlign.Center)
         }
         .width('100%')
         .padding({ top: 2, bottom: 6 })
+        // 内容比视口矮时整体居中（安卓也是居中的），高了才从顶部开始滚
+        .constraintSize({ minHeight: '100%' })
+        .justifyContent(FlexAlign.Center)
       }
       .layoutWeight(1)
       .width('100%')
@@ -4071,44 +4099,7 @@ struct Index {
       .edgeEffect(EdgeEffect.Spring)
 
       Column() {
-        // 歌曲技术信息 + 音质切换（进度条上方一条，不抢视觉）
-        Row() {
-          Text(this.infoLine())
-            .fontSize(10)
-            .fontColor('#7E7E8C')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          if (this.current !== null && online(this.current)) {
-            Text('音质 ' + this.qualityText() + '  ⇄')
-              .fontSize(10)
-              .fontColor('#C4B5FD')
-              .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-              .borderRadius(10)
-              .backgroundColor('#1FFFFFFF')
-              .margin({ left: 8 })
-              .onClick(() => {
-                this.switchQuality();
-              })
-          } else if (this.current !== null) {
-            Text('本地')
-              .fontSize(9.5)
-              .fontColor('#6B6B78')
-              .padding({ left: 7, right: 7, top: 4, bottom: 4 })
-              .borderRadius(9)
-              .backgroundColor('#0DFFFFFF')
-              .margin({ left: 8 })
-              .onClick(() => {
-                this.openDetail(this.current as Track, this.queue);
-              })
-          }
-        }
-        .width('100%')
-        .padding({ left: 26, right: 22, bottom: 6 })
-        .justifyContent(FlexAlign.Center)
-
-        // 进度
+        // 进度（和安卓同序：先进度条，技术信息在它下面）
         Column() {
           Slider({
             value: this.dragging ? this.dragMs : this.posMs,
@@ -4120,7 +4111,7 @@ struct Index {
             .selectedColor('#C4B5FD')
             .trackColor('#20FFFFFF')
             .blockColor('#F4F2FA')
-            .blockSize({ width: 11, height: 11 })
+            .blockSize({ width: 14, height: 14 })
             .width('100%')
             .onChange((v: number, mode: SliderChangeMode) => {
               if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
@@ -4145,139 +4136,222 @@ struct Index {
           .padding({ top: 2 })
         }
         .width('100%')
-        .padding({ left: 22, right: 22, top: 12 })
+        .padding({ left: 18, right: 18, top: 2 })
 
-        // 主控制：随机 / 上一首 / 播放 / 下一首 / 循环
+        // 技术信息 + 音质切换（进度下方，9.5vp，和安卓一致）
         Row() {
-          Stack() {
-            Image(this.shuffle ? $rawfile('ic/shuffle_on.svg') : $rawfile('ic/shuffle_off.svg'))
-              .width(22)
-              .height(22)
-              .objectFit(ImageFit.Contain)
+          Text(this.infoLine())
+            .fontSize(9.5)
+            .fontColor('#7E7E8C')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.current !== null && online(this.current)) {
+            Text('音质 ' + this.qualityText() + '  ⇄')
+              .fontSize(9.5)
+              .fontColor('#C4B5FD')
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(10)
+              .backgroundColor('#24C4B5FD')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.switchQuality();
+              })
+          } else if (this.current !== null) {
+            Text('本地')
+              .fontSize(9)
+              .fontColor('#6B6B78')
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(9)
+              .backgroundColor('#0DFFFFFF')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.openDetail(this.current as Track, this.queue);
+              })
           }
-          .width(52)
-          .height(52)
+        }
+        .width('100%')
+        .padding({ left: 26, right: 22, top: 6, bottom: 2 })
+        .justifyContent(FlexAlign.Center)
+
+        // 主控制：播放模式 / 上一首 / 播放 / 下一首 / 当前播放列表（和安卓同一套排列）
+        // 模式键三态循环：列表循环 → 单曲循环 → 随机播放。原来「随机 + 循环」占两个键，
+        // 现在合成一个，空出来的右边放队列；右上角那颗列表按钮去掉了。
+        Row() {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(this.playMode === 2 ? $rawfile('ic/shuffle_on.svg') : $rawfile('ic/repeat_on.svg'))
+              .width(23)
+              .height(23)
+              .objectFit(ImageFit.Contain)
+            if (this.playMode === 1) {
+              Text('1')
+                .fontSize(8)
+                .fontColor('#C4B5FD')
+                .fontWeight(FontWeight.Bold)
+                .margin({ left: 13, top: 11 })
+            }
+          }
+          .width(46)
+          .height(46)
           .onClick(() => {
-            this.shuffle = !this.shuffle;
+            this.playMode = (this.playMode + 1) % 3;
           })
 
           Stack() {
             Image($rawfile('ic/prev.svg'))
-              .width(28)
-              .height(28)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
               .fillColor('#ECECF1')
           }
-          .width(56)
-          .height(56)
+          .width(46)
+          .height(46)
           .onClick(() => {
             this.prev();
           })
 
-          Stack() {
-            Circle()
-              .width(64)
-              .height(64)
-              .fill('#C4B5FD')
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(62)
+              .height(62)
+              .borderRadius(31)
+              .linearGradient({
+                angle: 135,
+                colors: [['#C4B5FD', 0.0], ['#7C5CF5', 1.0]]
+              })
             Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-              .width(26)
-              .height(26)
+              .width(30)
+              .height(30)
               .objectFit(ImageFit.Contain)
-              .fillColor('#0B0B10')
+              .fillColor('#FFFFFF')
           }
-          .width(72)
-          .height(72)
-          .margin({ left: 6, right: 6 })
+          .width(62)
+          .height(62)
+          .margin({ left: 2, right: 2 })
           .onClick(() => {
             this.togglePlay();
           })
 
           Stack() {
             Image($rawfile('ic/next.svg'))
-              .width(28)
-              .height(28)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
               .fillColor('#ECECF1')
           }
-          .width(56)
-          .height(56)
+          .width(46)
+          .height(46)
           .onClick(() => {
             this.next(false);
           })
 
-          Stack({ alignContent: Alignment.Center }) {
-            Image(this.repeatMode === 2 ? $rawfile('ic/repeat_off.svg') : $rawfile('ic/repeat_on.svg'))
+          Stack() {
+            Image($rawfile('ic/list.svg'))
               .width(22)
               .height(22)
               .objectFit(ImageFit.Contain)
-            if (this.repeatMode === 1) {
-              Text('1')
-                .fontSize(8)
-                .fontColor('#C4B5FD')
-                .fontWeight(FontWeight.Bold)
-                .margin({ left: 14, top: 12 })
-            }
+              .fillColor('#8B8B98')
           }
-          .width(52)
-          .height(52)
+          .width(46)
+          .height(46)
           .onClick(() => {
-            this.repeatMode = (this.repeatMode + 1) % 3;
+            this.openQueue();
           })
         }
         .width('100%')
-        .justifyContent(FlexAlign.SpaceBetween)
-        .padding({ left: 10, right: 10, top: 4 })
+        .justifyContent(FlexAlign.SpaceEvenly)
+        .padding({ left: 12, right: 12, top: 4 })
 
-        // 次级操作
-        Row() {
-          Stack() {
-            Image($rawfile('ic/heart.svg'))
-              .width(21)
-              .height(21)
-              .objectFit(ImageFit.Contain)
-              .fillColor((this.current !== null && (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id))) ? '#F472B6' : '#8B8B98')
+        // 次级操作：胶囊按钮，和安卓一致（11vp、圆角底、开启时左侧点一颗绿点）
+        Row({ space: 6 }) {
+          Row() {
+            if (this.speedIdx > 0) {
+              Row()
+                .width(5)
+                .height(5)
+                .borderRadius(3)
+                .backgroundColor('#4ADE80')
+                .margin({ right: 6 })
+            }
+            Text(SPEEDS[this.speedIdx] + 'x')
+              .fontSize(11)
+              .fontColor(this.speedIdx > 0 ? '#DDD6FE' : '#9E9EAA')
           }
-          .width(40)
-          .height(40)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(14)
+          .backgroundColor(this.speedIdx > 0 ? '#2BC4B5FD' : '#0FFFFFFF')
           .onClick(() => {
-            if (this.current !== null) this.toggleFav(this.current);
+            this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
+            this.player.setSpeed(SPEEDS[this.speedIdx]);
           })
 
-          Text('＋ 歌单')
-            .fontSize(11.5)
-            .fontColor('#9C9CA8')
-            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.playlistTarget = this.current;
-              this.showAddTo = true;
-            })
+          Row() {
+            if (this.radio) {
+              Row()
+                .width(5)
+                .height(5)
+                .borderRadius(3)
+                .backgroundColor('#4ADE80')
+                .margin({ right: 6 })
+            }
+            Text('电台')
+              .fontSize(11)
+              .fontColor(this.radio ? '#DDD6FE' : '#9E9EAA')
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(14)
+          .backgroundColor(this.radio ? '#2BC4B5FD' : '#0FFFFFFF')
+          .onClick(() => {
+            this.radio = !this.radio;
+          })
 
-          Text(SPEEDS[this.speedIdx] + 'x')
-            .fontSize(11.5)
-            .fontColor('#9C9CA8')
-            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
-              this.player.setSpeed(SPEEDS[this.speedIdx]);
-            })
+          Row() {
+            if (this.sleepLabel.length > 0) {
+              Row()
+                .width(5)
+                .height(5)
+                .borderRadius(3)
+                .backgroundColor('#4ADE80')
+                .margin({ right: 6 })
+            }
+            Text(this.sleepLabel.length > 0 ? this.sleepLabel : '定时')
+              .fontSize(11)
+              .fontColor(this.sleepLabel.length > 0 ? '#DDD6FE' : '#9E9EAA')
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(14)
+          .backgroundColor(this.sleepLabel.length > 0 ? '#2BC4B5FD' : '#0FFFFFFF')
+          .onClick(() => {
+            this.showSleep = true;
+          })
 
-          Text(this.sleepLabel.length > 0 ? this.sleepLabel : '定时')
-            .fontSize(11.5)
-            .fontColor(this.sleepLabel.length > 0 ? '#C4B5FD' : '#9C9CA8')
-            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.showSleep = true;
-            })
+          Row() {
+            Text('＋ 歌单')
+              .fontSize(11)
+              .fontColor('#9E9EAA')
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(14)
+          .backgroundColor('#0FFFFFFF')
+          .onClick(() => {
+            this.playlistTarget = this.current;
+            this.showAddTo = true;
+          })
 
           Blank()
 
-          Text('队列 ' + String(this.queue.length))
-            .fontSize(11)
-            .fontColor('#8B8B98')
-            .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-            .onClick(() => {
-              this.openQueue();
-            })
+          Row() {
+            Text('队列 ' + String(this.queue.length))
+              .fontSize(11)
+              .fontColor('#9E9EAA')
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(14)
+          .backgroundColor('#0FFFFFFF')
+          .onClick(() => {
+            this.openQueue();
+          })
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 8 })
@@ -4325,13 +4399,14 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else {
         Scroll(this.lyricScroller) {
-          Column({ space: 18 }) {
+          // 字号与行距对齐安卓：当前行 16 SemiBold（主色），其余 13.5 暗色
+          Column({ space: 12 }) {
             Blank().height(56)
             ForEach(this.lyrics, (l: LyricLine, i: number) => {
               Text(l.text.length > 0 ? l.text : '♪')
-                .fontSize(i === this.activeLyric ? 17 : 13.5)
+                .fontSize(i === this.activeLyric ? 16 : 13.5)
                 .fontWeight(i === this.activeLyric ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(i === this.activeLyric ? '#F4F2FA' : '#55555F')
+                .fontColor(i === this.activeLyric ? '#C4B5FD' : '#57575F')
                 .lineHeight(i === this.activeLyric ? 26 : 21)
                 .width('100%')
                 .textAlign(TextAlign.Center)

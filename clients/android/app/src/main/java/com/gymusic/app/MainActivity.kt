@@ -260,8 +260,11 @@ private fun Root(controller: MediaController?) {
     var queue by remember { mutableStateOf<List<Track>>(emptyList()) }
     // 已经向服务端问过封面的在线歌，避免上一首/下一首来回点时重复打接口
     val coverAsked = remember { mutableSetOf<String>() }
-    var shuffle by remember { mutableStateOf(false) }
-    var repeatOne by remember { mutableStateOf(false) }
+    // 播放模式：0 列表循环 / 1 单曲循环 / 2 随机播放。
+    // 以前「随机」和「循环」各占一个键，一行五个按钮挤得很满；
+    // 现在合成一个键（点一下换一种），空出来的位置放「当前播放列表」。
+    var playMode by remember { mutableStateOf(0) }
+    val shuffle = playMode == 2
     var radio by remember { mutableStateOf(true) }
     var ended by remember { mutableStateOf(false) }
     var extending by remember { mutableStateOf(false) }
@@ -686,7 +689,8 @@ private fun Root(controller: MediaController?) {
         // 从当前往后找第一首「现在能放」的。离线时没缓存的那几首直接跳过，
         // 否则连按三次下一曲，三次都弹同一句"还没缓存"。
         if (i >= 0) {
-            val end = if (auto) q.lastIndex else i + q.size - 1
+            // 列表循环时自动播完也要绕回队首；其余模式自动播完停在最后一首
+            val end = if (auto && playMode != 0) q.lastIndex else i + q.size - 1
             for (k in i + 1..end) {
                 val cand = q[k % q.size]
                 if (playableNow(cand)) {
@@ -699,6 +703,10 @@ private fun Root(controller: MediaController?) {
                 error = "离线模式：队列里其余 ${q.size - 1} 首还没缓存"
                 return
             }
+        }
+        // 列表循环：绕一圈没找到下一首（队列只有一首、或别的都不可放），从头再来
+        if (auto && playMode == 0) {
+            q.firstOrNull { playableNow(it) }?.let { play(it, q); return }
         }
         if (auto && radio && !api.offline) extendRadio()
         // 自动播完且没有续播：停在这里。单曲循环交给播放器的 repeat 模式，
@@ -1145,15 +1153,15 @@ private fun Root(controller: MediaController?) {
                 sleepTrack = false
                 sleepUntil = 0L
             }
-            repeatOne -> Unit
+            playMode == 1 -> Unit
             // 位置还停在开头就收到 ENDED，说明是恢复会话时的假信号，
             // 不是真的播完了。此时顺着队列往下走，就会跳到别的歌从头开始。
             at < 2000 -> controller?.pause()
             else -> next(true)
         }
     }
-    LaunchedEffect(repeatOne) {
-        controller?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    LaunchedEffect(playMode) {
+        controller?.repeatMode = if (playMode == 1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
     // 睡眠定时倒计时：到点暂停并把状态清掉，不留一个永远走不完的定时
@@ -1385,8 +1393,7 @@ private fun Root(controller: MediaController?) {
             queue = queue,
             playing = playing,
             fav = favIds.contains(current!!.id),
-            shuffle = shuffle,
-            repeatOne = repeatOne,
+            playMode = playMode,
             radio = radio,
             onBack = { showNow = false },
             onToggle = { togglePlay() },
@@ -1401,8 +1408,7 @@ private fun Root(controller: MediaController?) {
                 showNow = false
                 openDetail(t, queue)
             },
-            onShuffle = { shuffle = !shuffle },
-            onRepeat = { repeatOne = !repeatOne },
+            onCycleMode = { playMode = (playMode + 1) % 3 },
             onRadio = { radio = !radio },
             onQueuePlay = { t -> play(t, queue) },
             sleepUntil = sleepUntil,
@@ -2867,8 +2873,7 @@ private fun NowPlayingScreen(
     queue: List<Track>,
     playing: Boolean,
     fav: Boolean,
-    shuffle: Boolean,
-    repeatOne: Boolean,
+    playMode: Int,
     radio: Boolean,
     onBack: () -> Unit,
     onToggle: () -> Unit,
@@ -2879,8 +2884,7 @@ private fun NowPlayingScreen(
     onFav: () -> Unit,
     onAdd: () -> Unit,
     onOpenDetail: () -> Unit,
-    onShuffle: () -> Unit,
-    onRepeat: () -> Unit,
+    onCycleMode: () -> Unit,
     onRadio: () -> Unit,
     onQueuePlay: (Track) -> Unit,
     sleepUntil: Long,
@@ -3003,14 +3007,9 @@ private fun NowPlayingScreen(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = { showQueue = true }) {
-                Icon(
-                    Icons.Rounded.QueueMusic,
-                    contentDescription = "播放队列",
-                    tint = Color.White.copy(alpha = 0.62f),
-                    modifier = Modifier.size(23.dp),
-                )
-            }
+            // 右上角不再放播放列表：它已经挪到控制行最右边，
+            // 这里留一个等宽空位，歌名才是真正居中的。
+            Spacer(Modifier.width(44.dp))
         }
 
         // 内容区：封面页 ↔ 歌词页，横向滑动切换；封面页往下拖则收起播放页。
@@ -3267,13 +3266,23 @@ private fun NowPlayingScreen(
             }
         }
 
-        // 主控制
+        // 主控制：播放模式 / 上一首 / 播放 / 下一首 / 当前播放列表
+        // 模式键三态循环：列表循环 → 单曲循环 → 随机播放，
+        // 原来挤在右边的「循环」位置换成了队列入口，右上角那颗去掉了。
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CtrlIcon(Icons.Rounded.Shuffle, active = shuffle, onClick = onShuffle)
+            CtrlIcon(
+                when (playMode) {
+                    1 -> Icons.Rounded.RepeatOne
+                    2 -> Icons.Rounded.Shuffle
+                    else -> Icons.Rounded.Repeat
+                },
+                active = playMode != 0,
+                onClick = onCycleMode,
+            )
             CtrlIcon(Icons.Rounded.SkipPrevious, onClick = onPrev)
             Box(
                 Modifier
@@ -3292,9 +3301,9 @@ private fun NowPlayingScreen(
             }
             CtrlIcon(Icons.Rounded.SkipNext, onClick = onNext)
             CtrlIcon(
-                if (repeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                active = repeatOne,
-                onClick = onRepeat,
+                Icons.Rounded.QueueMusic,
+                active = showQueue,
+                onClick = { showQueue = true },
             )
         }
 

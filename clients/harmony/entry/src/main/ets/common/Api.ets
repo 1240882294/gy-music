@@ -143,6 +143,18 @@ interface DetailResp {
   trackNo: number;
 }
 
+interface OnlineDownloadReq {
+  source: string;
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  quality: string;
+  /** 可选码率列表；服务端用它排序挑档，空数组表示听服务端安排 */
+  qualities: string[];
+  pref: string;
+}
+
 interface OnlineFavReq {
   source: string;
   /** 服务端字段名是 songId（不是 id），写错会被判成「source 与 songId 必填」 */
@@ -598,20 +610,27 @@ export class Api {
     }
   }
 
-  /** 把在线歌提交给服务器入库（真正下载到服务器曲库） */
+  /**
+   * 把在线歌提交给服务器入库（真正下载到服务器曲库）。
+   *
+   * 这个接口比别的慢一个量级：服务端要先向上游要一次下载任务才算受理，
+   * 上游慢的时候十几秒很常见。默认 15s 读超时会让客户端先断，
+   * 界面上就成了「连接不上服务器」——所以这里单独放宽到 3 分钟。
+   */
   async onlineDownload(t: Track): Promise<string> {
-    const body: Record<string, string> = {
-      'source': str(t.onlineSource),
-      'id': str(t.onlineId),
-      'title': t.title,
-      'artist': t.artist,
-      'album': t.album,
-      'quality': str(t.onlineQuality),
-      'qualities': '[]',
-      'pref': this.pref
+    const body: OnlineDownloadReq = {
+      source: str(t.onlineSource),
+      id: str(t.onlineId),
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      quality: str(t.onlineQuality),
+      // 必须是数组：以前写成字符串 "[]"，服务端按 []string 解析直接 400
+      qualities: [],
+      pref: this.pref
     };
     const text = await this.request('/api/v1/plugins/sqmusic/download',
-      http.RequestMethod.POST, JSON.stringify(body));
+      http.RequestMethod.POST, JSON.stringify(body), '', 180000);
     const o = JSON.parse(text) as Record<string, string>;
     const q = o['quality'];
     return q === undefined ? str(t.onlineQuality) : q;
