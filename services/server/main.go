@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	version   = "0.10.46"
+	version   = "0.10.47"
 	buildTime = "dev"
 )
 
@@ -302,6 +302,7 @@ func (a *App) routes() *Router {
 	r.Handle("POST", "/api/v1/plugins/sqmusic/download", true, a.handleOnlineDownload)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/stream", true, a.handleOnlineStream)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/probe", true, a.handleOnlineProbe)
+	r.Handle("GET", "/api/v1/plugins/sqmusic/cover", true, a.handleOnlineCover)
 	r.Handle("GET", "/api/v1/plugins/sqmusic/lyric", true, a.handleOnlineLyric)
 
 	// 用户（多账号与角色）

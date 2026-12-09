@@ -1813,6 +1813,7 @@ const Player = {
     this.updateNow();
     this.renderQueue();
     this.sync();
+    this.ensureCover(t);
     loadLyrics(t.id);
     if (opts.open !== false) go('lyrics');
 
@@ -2016,6 +2017,38 @@ const Player = {
     if (!this.audio.paused) this.savePos(false);
   },
 
+  /**
+   * 没有海报就向服务端要一张。
+   *
+   * 上游搜索结果经常只给 songId 不给专辑图（酷我尤甚），服务端会按
+   * 「歌曲详情 → 同名重搜 → 换源」去捞。拿到后写回队列并重绘，
+   * 只换图不动播放——为了贴张封面重开流是最容易挨骂的做法。
+   */
+  ensureCover(t) {
+    if (!t || !t.onlineId || t.coverUrl) return;
+    this.coverAsked = this.coverAsked || new Set();
+    const k = `${t.onlineSource || ''}:${t.onlineId}`;
+    if (this.coverAsked.has(k)) return;
+    this.coverAsked.add(k);
+    const q = new URLSearchParams({
+      source: t.onlineSource || '',
+      id: String(t.onlineId),
+      title: t.title || '',
+      artist: t.artist || '',
+    });
+    GY.request('/api/v1/plugins/sqmusic/cover?' + q.toString()).then((r) => {
+      const url = (r && r.cover) || '';
+      if (!url) return;
+      t.coverUrl = url;
+      t.hasCover = true;
+      for (const x of this.queue || []) {
+        if (String(x.id) === String(t.id)) { x.coverUrl = url; x.hasCover = true; }
+      }
+      if (this.track && String(this.track.id) === String(t.id)) this.updateNow();
+      if (this.renderQueue) this.renderQueue();
+    }).catch(() => {});
+  },
+
   updateNow() {
     const t = this.track;
     if (!t) return;
@@ -2028,8 +2061,11 @@ const Player = {
 
     const bg = $('#now-bg');
     if (bg) {
-      bg.style.backgroundImage = t.hasCover && coverUrl(t.id)
-        ? `url("${coverUrl(t.id)}")`
+      // 在线歌的图在 coverUrl 上，本地歌才走 /cover/{id}：两条都要试，
+      // 否则在线歌背景永远只剩一层纯色渐变。
+      const bgSrc = t.coverUrl || (t.hasCover ? coverUrl(t.id) : '');
+      bg.style.backgroundImage = bgSrc
+        ? `url("${bgSrc}")`
         : gradientCss(t.hue, t.title.length);
     }
 
@@ -2212,6 +2248,7 @@ const Player = {
     this.updateNow();
     this.renderQueue();
     this.sync();
+    this.ensureCover(t);
     updateConnLabel(`上次听到 · ${t.title}`);
     return true;
   },

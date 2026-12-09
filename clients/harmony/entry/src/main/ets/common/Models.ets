@@ -215,6 +215,12 @@ export interface OnlineMediaInfo {
   bitrateKbps: number;
 }
 
+/** 服务端补的封面：查不到时 cover 为空串，客户端继续用首字占位。 */
+export interface OnlineCover {
+  cover: string;
+  source?: string;
+}
+
 /** 本地音频缓存条目：播放过的在线歌存一份，断网还能放。 */
 export interface CachedAudio {
   key: string;

@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.46';
+const APP_VERSION: string = '0.10.47';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -196,6 +196,10 @@ struct Index {
   @State coverTick: number = 0;
   /** 加载失败的那张封面地址：同一首不再反复重试，直接显示首字占位 */
   @State coverFailed: string = '';
+  /** 服务端补来的封面：当前曲没有专辑图时用它兜底 */
+  @State nowCoverUrl: string = '';
+  /** 已经向服务端问过封面的曲目 key，避免来回切歌时重复打接口 */
+  private coverAsked: string[] = [];
 
   // ---------------- 缓存 ----------------
   @State snapCount: number = 0;
@@ -675,9 +679,13 @@ struct Index {
       this.posMs = s.posMs;
       this.durMs = s.queue[idx].durationMs;
       this.resumePos = s.posMs;
+      this.nowCoverUrl = this.coverOf(this.current);
       this.loadLyrics(s.queue[idx]);
+      // 冷启动时也补一次封面：上一版没存过的在线歌要等播了才有图
+      if (this.nowCoverUrl.length === 0) this.ensureCover(this.current);
     } else {
       this.current = s.queue[0];
+      this.nowCoverUrl = this.coverOf(this.current);
     }
   }
 
@@ -716,6 +724,8 @@ struct Index {
     this.spinAngle = 0;
     this.coverTick++;
     this.coverFailed = '';
+    // 队列里存过的封面直接用；空的话下面按需向服务端补
+    this.nowCoverUrl = this.coverOf(t);
     this.playing = true;
     this.posMs = startMs;
     this.durMs = t.durationMs;
@@ -728,13 +738,15 @@ struct Index {
     // 本地文件传绝对路径，Player 里 open 成 fdSrc（AVPlayer 不认 file://）
     const url = local.length > 0 ? local : this.api.streamUrl(t);
     // 第 6 个参数是封面：桌面卡片 / 锁屏 / 灵动岛要用它转 PixelMap
-    await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverOf(t));
+    await this.player.play(url, t.title, t.artist, trackKey(t), startMs, this.coverFor(t));
     // 进度条上方那条技术信息：本地歌要读文件头才知道码率/采样率
     this.loadNowInfo(t);
     this.nowQuality = this.qualityTextOf(t);
     // 卡片的爱心要和页面上的收藏状态一致，否则点了看不出变化
     this.player.setFavoriteState(online(t) ? this.isOnlineFav(t) : this.isFav(t));
     this.afterPlay(t);
+    // 没有海报就向服务端要一张，拿到后原地换上，不打断播放
+    if (this.nowCoverUrl.length === 0) this.ensureCover(t);
   }
 
   /**
@@ -1570,6 +1582,56 @@ struct Index {
     return this.api.coverOf(t);
   }
 
+  /**
+   * 实际拿来画画的封面。
+   *
+   * 在线歌的专辑图经常缺（酷我尤甚：搜索结果只给词和码率），这时会向服务端
+   * 补要一次，结果落在 nowCoverUrl。列表行、dock、播放页都走这里，
+   * 保证同一首歌在三处显示的是同一张图，不会出现「dock 有、播放页没有」。
+   */
+  coverFor(t: Track): string {
+    const own = this.coverOf(t);
+    if (own.length > 0) return own;
+    if (this.current !== null && trackKey(this.current) === trackKey(t)) {
+      return this.nowCoverUrl;
+    }
+    return '';
+  }
+
+  /**
+   * 没封面就向服务端要一次。
+   *
+   * 服务端会按「歌曲详情 → 同名重搜 → 换源」去捞原图，查到就回直链。
+   * 客户端拿到后写回队列条目并持久化，下次起播不用再问；
+   * 问不到就不记恨——缓存里存过一次失败，重启后还会再试。
+   */
+  ensureCover(t: Track): void {
+    if (!online(t)) return;
+    const k = trackKey(t);
+    if (this.coverAsked.indexOf(k) >= 0) return;
+    this.coverAsked.push(k);
+    this.api.fetchOnlineCover(t).then((u: string) => {
+      if (u.length === 0) return;
+      t.coverUrl = u;
+      t.hasCover = true;
+      // 队列里同一条也补上：切回来的时候直接就有的画
+      for (let i = 0; i < this.queue.length; i++) {
+        if (trackKey(this.queue[i]) === k) {
+          this.queue[i].coverUrl = u;
+          this.queue[i].hasCover = true;
+        }
+      }
+      if (this.current !== null && trackKey(this.current) === k) {
+        this.nowCoverUrl = u;
+        this.coverFailed = '';
+        this.coverTick++;
+        // 系统卡片 / 锁屏也要跟着换，否则桌面还挂着首字色块
+        this.player.updateCover(u);
+        this.persistQueue();
+      }
+    }).catch(() => {});
+  }
+
   syncLyric(pos: number): void {
     if (this.lyrics.length === 0) return;
     // timeMs 为 -1 是纯文本歌词（在线词库常见），没有时间轴就别高亮
@@ -1787,8 +1849,8 @@ struct Index {
   @Builder
   Cover(t: Track, size: number) {
     Stack() {
-      if (this.coverOf(t).length > 0) {
-        Image(this.coverOf(t))
+      if (this.coverFor(t).length > 0) {
+        Image(this.coverFor(t))
           .width(size)
           .height(size)
           .objectFit(ImageFit.Cover)
@@ -3532,8 +3594,8 @@ struct Index {
         .height('100%')
         .backgroundColor('#07070A')
       // 中：封面铺满做氛围
-      if (this.current !== null && this.coverOf(this.current).length > 0 && this.coverTick >= 0) {
-        Image(this.coverOf(this.current))
+      if (this.current !== null && this.coverFor(this.current).length > 0 && this.coverTick >= 0) {
+        Image(this.coverFor(this.current))
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
@@ -3708,16 +3770,27 @@ struct Index {
       Scroll() {
         Column() {
         Stack() {
-          if (this.current !== null && this.coverOf(this.current).length > 0 &&
-            this.coverFailed !== this.coverOf(this.current) && this.coverTick >= 0) {
-            Image(this.coverOf(this.current))
+          if (this.current !== null && this.coverFor(this.current).length > 0 &&
+            this.coverFailed !== this.coverFor(this.current) && this.coverTick >= 0) {
+            Image(this.coverFor(this.current))
               .width(this.cw())
               .height(this.cw())
               .objectFit(ImageFit.Cover)
               .borderRadius(18)
               .onError(() => {
-                // 外链封面挂了（防盗链/超时）就退回首字占位，别留一块黑
-                if (this.current !== null) this.coverFailed = this.coverOf(this.current);
+                /*
+                 * 上游直链挂了（防盗链 / 过期）也走一次服务端：
+                 * 它那边还会拿 detail 或换源再捞，捞到就是一张能用的图。
+                 * 已经问过还是不行，就老实显示首字占位。
+                 */
+                if (this.current !== null) {
+                  const k = trackKey(this.current);
+                  if (this.coverAsked.indexOf(k) < 0) {
+                    this.ensureCover(this.current);
+                  } else {
+                    this.coverFailed = this.coverFor(this.current);
+                  }
+                }
               })
           } else {
             Column() {

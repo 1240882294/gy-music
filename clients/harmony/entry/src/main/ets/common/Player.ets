@@ -365,6 +365,17 @@ export class Player {
     }
   }
 
+  /**
+   * 封面晚一步才到手时单独补一次。
+   *
+   * 起播那一刻还没有专辑图（在线歌很常见），服务端补回来之后只需要
+   * 更新卡片和锁屏，不能为了换张图把整条流重开——那会断掉正在听的歌。
+   */
+  updateCover(url: string): void {
+    if (url.length === 0) return;
+    this.refreshCover(url, this.metaId);
+  }
+
   private startTick(): void {
     if (this.tick >= 0) {
       clearInterval(this.tick);

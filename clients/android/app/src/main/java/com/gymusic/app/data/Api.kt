@@ -459,6 +459,24 @@ class Api {
         )
     }
 
+    /**
+     * 没有海报时向服务端要一张。
+     *
+     * 上游搜索结果经常只给 songId 不给专辑图（酷我尤甚），服务端会按
+     * 「歌曲详情 → 同名重搜 → 换源」去捞，查到回直链；查不到返回空串，
+     * 客户端继续用首字占位。
+     */
+    suspend fun onlineCover(t: Track): String = withContext(Dispatchers.IO) {
+        val q = "source=" + URLEncoder.encode(t.onlineSource, "UTF-8") +
+            "&id=" + URLEncoder.encode(t.onlineId, "UTF-8") +
+            "&title=" + URLEncoder.encode(t.title, "UTF-8") +
+            "&artist=" + URLEncoder.encode(t.artist, "UTF-8")
+        val text = runCatching {
+            request("/api/v1/plugins/sqmusic/cover?$q", readSec = 10)
+        }.getOrNull() ?: return@withContext ""
+        runCatching { JSONObject(text).optString("cover") }.getOrDefault("")
+    }
+
     suspend fun addToPlaylist(playlistId: Long, trackId: Long): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("trackId", trackId)
         request("/api/v1/playlists/$playlistId/items", "POST", body)

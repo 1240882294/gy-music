@@ -257,6 +257,8 @@ private fun Root(controller: MediaController?) {
     // 播放队列与播放模式：点某一首时把"眼前的列表"整份带进来，
     // 这样上一首/下一首才是用户看到的顺序。
     var queue by remember { mutableStateOf<List<Track>>(emptyList()) }
+    // 已经向服务端问过封面的在线歌，避免上一首/下一首来回点时重复打接口
+    val coverAsked = remember { mutableSetOf<String>() }
     var shuffle by remember { mutableStateOf(false) }
     var repeatOne by remember { mutableStateOf(false) }
     var radio by remember { mutableStateOf(true) }
@@ -454,6 +456,25 @@ private fun Root(controller: MediaController?) {
     fun playableNow(t: Track): Boolean =
         AudioStore.localFile(t) != null || !api.offline
 
+    /**
+     * 服务端补封面：详情 → 同名重搜 → 换源。
+     *
+     * 拿到后写回 current 和 queue：dock、列表、播放页读的都是同一份数据，
+     * 一处补上处处可见；切回这首歌时也不用再问。查不到就保持首字占位。
+     */
+    fun fillCover(t: Track) {
+        val k = t.onlineSource + ":" + t.onlineId
+        if (!coverAsked.add(k)) return
+        scope.launch {
+            val url = runCatching { api.onlineCover(t) }.getOrNull().orEmpty()
+            if (url.isBlank()) return@launch
+            fun fixed(x: Track) = x.id == t.id && x.onlineId == t.onlineId
+            current = current?.let { if (fixed(it)) it.copy(coverUrl = url, hasCover = true) else it }
+            queue = queue.map { if (fixed(it)) it.copy(coverUrl = url, hasCover = true) else it }
+            Logs.add("cover", "服务端补到封面：${t.title}")
+        }
+    }
+
     /** 真正起播：装队列、落位置、上报历史、边听边存。 */
     fun startPlay(t: Track) {
         // playUrl 会顺手清掉「看着在、其实坏了」的缓存文件，先让它跑一遍
@@ -488,6 +509,9 @@ private fun Root(controller: MediaController?) {
                 cacheTick += 1
             }
         }
+        // 没有海报就向服务端要一张。只换图，不重开流——正在听的歌
+        // 不能因为补一张封面被打断（切档逻辑就吃过这个亏）。
+        if (t.online && t.coverUrl.isBlank()) fillCover(t)
     }
 
     fun play(t: Track, list: List<Track>? = null) {
@@ -549,6 +573,7 @@ private fun Root(controller: MediaController?) {
                 cacheTick += 1
             }
         }
+        if (t.online && t.coverUrl.isBlank()) fillCover(t)
     }
 
     /**
@@ -2933,20 +2958,15 @@ private fun NowPlayingScreen(
             onlineInfo = runCatching { api.onlineMediaInfo(track) }.getOrNull()
         }
     }
-    // 在线歌的封面兜底：热榜/歌单条目偶尔只带 songId 不带图，
-    // 这里按「歌名 + 歌手」现搜一次补上，别让播放页只剩首字占位。
-    var coverFix by remember(track.id) { mutableStateOf("") }
-    LaunchedEffect(track.id) {
+    // 在线歌的封面兜底：热榜/歌单条目偶尔只带 songId 不带图。
+    // 这里问服务端要一次（详情 → 同名重搜 → 换源），比客户端自己搜一遍更准，
+    // 也不会把名字相近的别的歌的专辑图贴上来。
+    var coverFix by remember(track.id, track.onlineId) { mutableStateOf("") }
+    LaunchedEffect(track.id, track.onlineId, track.coverUrl) {
         coverFix = ""
         if (!track.online || api.coverOf(track) != null) return@LaunchedEffect
-        val r = runCatching {
-            api.onlineSearch("${track.title} ${track.artist}", track.onlineSource, 3)
-        }.getOrNull()
-        val hit = r?.first.orEmpty().firstOrNull { it.cover.isNotBlank() }
-        if (hit != null) {
-            coverFix = hit.cover
-            Logs.add("cover", "补到封面：${track.title}")
-        }
+        coverFix = runCatching { api.onlineCover(track) }.getOrNull().orEmpty()
+        if (coverFix.isNotBlank()) Logs.add("cover", "服务端补到封面：${track.title}")
     }
 
     // 300ms 足够跟手，也不会每帧读一次 controller

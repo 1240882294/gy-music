@@ -7,6 +7,7 @@ import {
   LyricLine, ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
   PlaylistDetail, ExtPlaylistInfo, LibraryAccess, PlaylistOnlineItem,
   OnlineMediaInfo,
+  OnlineCover,
   str, num, bool, fromOnlineSong
 } from './Models';
 
@@ -593,6 +594,22 @@ export class Api {
     const text = await this.request('/api/v1/plugins/sqmusic/probe?' + q,
       http.RequestMethod.GET, '', '', 8000);
     return JSON.parse(text) as OnlineMediaInfo;
+  }
+
+  /**
+   * 没有封面时向服务端要一次。
+   * 上游搜索结果常缺专辑图（酷我尤甚），服务端会按「详情 → 同名重搜 → 换源」
+   * 去捞；查不到就返回空串，调用方继续用首字占位。
+   */
+  async fetchOnlineCover(t: Track): Promise<string> {
+    const q = 'source=' + encodeURIComponent(str(t.onlineSource)) +
+      '&id=' + encodeURIComponent(str(t.onlineId)) +
+      '&title=' + encodeURIComponent(str(t.title)) +
+      '&artist=' + encodeURIComponent(str(t.artist));
+    const text = await this.request('/api/v1/plugins/sqmusic/cover?' + q,
+      http.RequestMethod.GET, '', '', 10000);
+    const r = JSON.parse(text) as OnlineCover;
+    return str(r.cover);
   }
 
   /** 歌单详情：本地曲目与在线曲目分两组返回，客户端自己决定怎么拼 */
