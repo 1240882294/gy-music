@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.45';
+const APP_VERSION: string = '0.10.46';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -4663,12 +4663,16 @@ struct Index {
         })
 
         if (this.plTracks.length > 0) {
+          // 8 位色是 #AARRGGBB（alpha 在前），写成 #RRGGBBAA 会被当成
+          // alpha=0xC4 + 色值 #B5FD1F，渲染成一块荧光黄绿
           Text('▶ 全部')
             .fontSize(12)
+            .fontWeight(FontWeight.Medium)
             .fontColor('#C4B5FD')
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .borderRadius(16)
-            .backgroundColor('#C4B5FD1F')
+            .height(34)
+            .padding({ left: 13, right: 13 })
+            .borderRadius(17)
+            .backgroundColor('#2EC4B5FD')
             .onClick(() => {
               this.playFromPlaylist(this.plTracks[0], this.plTracks);
             })
