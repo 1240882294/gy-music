@@ -348,6 +348,15 @@ private fun Root(controller: MediaController?) {
                 error = "播放失败：${e.errorCodeName}（${e.message ?: "无详情"}）"
                 Logs.add("player", "${e.errorCodeName} ${e.message ?: ""}".trim())
                 playing = false
+                // 播放器分不清「音源挂了」和「被反代认证拦了」——再探一次再下结论，
+                // 否则用户只看到一句看不懂的 ExoPlaybackException。
+                val src = t?.let { api.streamUrl(it) }
+                if (src != null) {
+                    scope.launch {
+                        val hint = withContext(Dispatchers.IO) { api.diagnoseStream(src) }
+                        if (hint != null) error = hint
+                    }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {

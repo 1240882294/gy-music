@@ -1805,7 +1805,9 @@ const Player = {
       await this.audio.play();
     } catch (e) {
       console.warn('播放失败', e);
-      updateConnLabel('播放被浏览器拦截，点一下播放键');
+      // 分不清是浏览器手势限制还是网关把流拦成了登录页：探一下再给结论
+      const hint = await GY.diagnoseStream(this.audio.src);
+      updateConnLabel(hint || '播放被浏览器拦截，点一下播放键');
     }
 
     this.updateNow();
@@ -2968,7 +2970,7 @@ const GYLogs = {
  * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
  * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
  */
-let GY_VERSION = '0.10.56';
+let GY_VERSION = '0.10.57';
 
 /** 拿真实版本号：Tauri → 服务器系统信息 → 兜底常量。 */
 async function resolveVersion() {

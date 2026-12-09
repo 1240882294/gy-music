@@ -13,6 +13,25 @@ import {
   str, num, bool, fromOnlineSong
 } from './Models';
 
+/**
+ * 服务器前面套了反向代理认证（Lucky 的网页认证、Nginx auth_request 之类）时，
+ * 被拦下的请求拿到的不是我们的 JSON，而是一张 HTML 登录页；也可能是 302 跳过去。
+ *
+ * 客户端不认这一层，就会把它当成普通 HTTP 错误；音频流更直接被播放器判成
+ * 「源不可用」，界面上只剩一句 failed to prepare。所以统一在这里认出来，
+ * 换成一句能指导操作的提示——用户看到「放行 /api/」就知道该去哪儿改。
+ */
+const AUTH_GATE_MSG: string = '服务器开启了网页认证，需在 Lucky 里放行 /api/ 路径';
+
+function looksLikeAuthGate(code: number, text: string): boolean {
+  if (code >= 300 && code < 400) return true;
+  if (text.length === 0) return false;
+  const t = text.replace(/^\s+/, '').toLowerCase();
+  if (t.length < 5) return false;
+  return t.indexOf('<!doctype') === 0 || t.indexOf('<html') === 0 ||
+    t.indexOf('<head') === 0 || t.indexOf('<body') === 0;
+}
+
 interface LoginResp {
   token: string;
   user: string;
@@ -263,6 +282,11 @@ export class Api {
       }
       const resp = await req.request(this.base + path, opt);
       text = resp.result as string;
+      // 先认反代认证：302 到登录页、或 2xx 直接回一张 HTML 登录页。
+      // 不认就会落到下面当成普通 HTTP 错误，甚至被兜成「连接不上服务器」。
+      if (looksLikeAuthGate(resp.responseCode, text)) {
+        throw new Error(AUTH_GATE_MSG);
+      }
       if (resp.responseCode >= 200 && resp.responseCode < 300) {
         this.offline = false;
         if (cacheKey.length > 0 && this.cache !== null) {
@@ -280,6 +304,8 @@ export class Api {
       throw new Error(msg);
     } catch (e) {
       const err = e as Error;
+      // 认证拦截是服务端明确回的响应，不是网络不通：别标离线、别走缓存、别改写文案
+      if (err.message === AUTH_GATE_MSG) throw err;
       const isHttp = err.message.indexOf('HTTP ') === 0;
       if (!isHttp) {
         this.offline = true;
@@ -296,6 +322,37 @@ export class Api {
         throw new Error('连接不上服务器');
       }
       throw err;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /**
+   * 播放失败时再问一句：到底是音源坏了，还是被反代认证网关拦了。
+   *
+   * 播放器（AVPlayer）只会说「源不可用」，302 和 403 在它眼里长得一样；
+   * 这里用一次 1 字节的 Range 请求把答案问清楚，只有确认是认证拦截才返回提示，
+   * 其他情况返回空串——免得把「音源 502」也误报成要改网关。
+   */
+  async diagnoseStream(url: string): Promise<string> {
+    if (url.length === 0) return '';
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(url, {
+        method: http.RequestMethod.GET,
+        header: { 'Range': 'bytes=0-0' },
+        connectTimeout: 5000,
+        readTimeout: 5000
+      });
+      // result 可能是 ArrayBuffer（音频体），只有字符串才需要看首字符
+      let body: string = '';
+      if (typeof resp.result === 'string') {
+        body = resp.result as string;
+      }
+      if (looksLikeAuthGate(resp.responseCode, body)) return AUTH_GATE_MSG;
+      return '';
+    } catch (e) {
+      return '';
     } finally {
       req.destroy();
     }

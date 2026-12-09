@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.56';
+const APP_VERSION: string = '0.10.57';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -281,8 +281,18 @@ struct Index {
           this.onEnded();
         };
         this.player.onError = (m: string) => {
-          // 音源 502、缓存文件损坏都走这里，别让用户以为「点了没反应」
-          promptAction.showToast({ message: '播放失败：' + m });
+          // 音源 502、缓存文件损坏都走这里，别让用户以为「点了没反应」。
+          // AVPlayer 分不清「源挂了」和「被反代认证拦了」，再探一次再说结论。
+          const t = this.current;
+          if (t === null) {
+            promptAction.showToast({ message: '播放失败：' + m });
+            return;
+          }
+          this.api.diagnoseStream(this.api.streamUrl(t)).then((hint: string) => {
+            promptAction.showToast({ message: hint.length > 0 ? hint : '播放失败：' + m });
+          }).catch(() => {
+            promptAction.showToast({ message: '播放失败：' + m });
+          });
         };
         // 桌面卡片 / 锁屏 / 耳机的上一首下一首，走和页面内一样的切歌逻辑
         this.player.onSkip = (forward: boolean) => {

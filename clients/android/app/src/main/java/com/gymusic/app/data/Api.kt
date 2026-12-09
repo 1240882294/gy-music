@@ -40,6 +40,22 @@ class Api {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * 服务器前面套了反向代理认证（Lucky 网页认证、Nginx auth_request）时，
+     * 被拦下的请求拿到的是 HTML 登录页，不是我们的 JSON。
+     * 不认这一层就会被当成普通 HTTP 错误，音频流更直接被播放器判成「源不可用」。
+     */
+    private val AUTH_GATE_MSG = "服务器开启了网页认证，需在 Lucky 里放行 /api/ 路径"
+
+    private fun looksLikeAuthGate(code: Int, text: String): Boolean {
+        if (code in 300..399) return true
+        val t = text.trimStart()
+        if (t.length < 5) return false
+        val head = t.take(120).lowercase()
+        return head.startsWith("<!doctype") || head.startsWith("<html") ||
+            head.startsWith("<head") || head.startsWith("<body")
+    }
+
     private val fastHttp = http.newBuilder()
         .callTimeout(1200, TimeUnit.MILLISECONDS)
         .build()
@@ -106,6 +122,11 @@ class Api {
         try {
             client.newCall(r.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
+                // 反代认证要先认：OkHttp 默认跟随重定向，302 会变成 200 + 登录页 HTML
+                if (looksLikeAuthGate(resp.code, text)) {
+                    Logs.add("http", "$method $path → 被网页认证拦下")
+                    throw RuntimeException(AUTH_GATE_MSG)
+                }
                 if (!resp.isSuccessful) {
                     val msg = runCatching { JSONObject(text).optString("message") }
                         .getOrDefault("HTTP ${resp.code}")
@@ -124,6 +145,24 @@ class Api {
             Logs.add("http", "$method $path 失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim())
             throw e
         }
+    }
+
+    /**
+     * 播放失败时判断是不是被反代认证网关拦了。
+     * 只发一个 Range: bytes=0-0 的 GET，看响应码和 Content-Type 就够——
+     * 绝不整段读音频，否则一次诊断就把一首歌拖下来。
+     * 返回给用户看的提示；不是认证问题返回 null。
+     */
+    fun diagnoseStream(url: String): String? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        return runCatching {
+            val req = Request.Builder().url(url).header("Range", "bytes=0-0").get().build()
+            val client = http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
+            client.newCall(req).execute().use { resp ->
+                val ct = resp.header("Content-Type").orEmpty()
+                if (resp.code in 300..399 || ct.contains("text/html", true)) AUTH_GATE_MSG else null
+            }
+        }.getOrNull()
     }
 
     // ---------------------------------------------------------------- 离线快照

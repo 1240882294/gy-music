@@ -87,6 +87,13 @@ const GY = (() => {
     if (token) headers.Authorization = 'Bearer ' + token;
 
     const res = await fetch(base + path, { ...opts, headers });
+    // 反代认证网关（Lucky 网页认证等）拦下时，回的是一张 HTML 登录页；
+    // 跟随重定向后就是 200 + HTML。不认出来，下面只会解析出一个 raw 字段，
+    // 错误提示变成一堆标签，谁也看不出问题在哪。
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.status >= 300 && res.status < 400 || ctype.indexOf('text/html') >= 0) {
+      throw new Error('服务器开启了网页认证，需在 Lucky 里放行 /api/ 路径');
+    }
     if (res.status === 401 && !opts._retried) {
       // token 过期：用存下的账号密码静默重登一次
       const ok = await relogin();
@@ -266,11 +273,27 @@ const GY = (() => {
     return blob;
   }
 
+  /**
+   * 播放失败时问一句：是不是被反代认证网关拦了。
+   * 只取 1 个字节（Range），看响应码和 Content-Type，不整段读音频。
+   */
+  async function diagnoseStream(url) {
+    if (!url) return '';
+    try {
+      const r = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (r.status >= 300 && r.status < 400 || ct.indexOf('text/html') >= 0) {
+        return '服务器开启了网页认证，需在 Lucky 里放行 /api/ 路径';
+      }
+    } catch { /* 探不出来就当不是认证问题 */ }
+    return '';
+  }
+
   /* ---------------- 导出 ---------------- */
 
   return {
     store, KEY,
-    probe, pickServer, resolveServer,
+    probe, pickServer, resolveServer, diagnoseStream,
     DEFAULT_SERVER,
     setBase: (b) => { base = b; store.set(KEY.server, b); },
     getBase: () => base || store.get(KEY.server) || DEFAULT_SERVER,

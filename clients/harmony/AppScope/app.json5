@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.gymusic.app",
     "vendor": "gymusic",
-    "versionCode": 68,
-    "versionName": "0.10.56",
+    "versionCode": 69,
+    "versionName": "0.10.57",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
