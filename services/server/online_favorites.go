@@ -2,8 +2,44 @@ package main
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 )
+
+// fillFromQuery 用查询串补上正文里缺的字段。
+//
+// 客户端正常情况下发 JSON 正文；个别鸿蒙版本发带中文的正文会断连接，
+// 那边会退回「字段全放查询串、正文为空」的写法，所以这里两种都要能收。
+// 只补缺的，不覆盖正文里已经给了的值。
+func fillFromQuery(r *http.Request, in *onlineFav) {
+	q := r.URL.Query()
+	if in.Source == "" {
+		in.Source = q.Get("source")
+	}
+	if in.SongID == "" {
+		in.SongID = q.Get("songId")
+	}
+	if in.Title == "" {
+		in.Title = q.Get("title")
+	}
+	if in.Artist == "" {
+		in.Artist = q.Get("artist")
+	}
+	if in.Album == "" {
+		in.Album = q.Get("album")
+	}
+	if in.Cover == "" {
+		in.Cover = q.Get("cover")
+	}
+	if in.Quality == "" {
+		in.Quality = q.Get("quality")
+	}
+	if in.DurationMs == 0 {
+		if n, err := strconv.ParseInt(q.Get("durationMs"), 10, 64); err == nil {
+			in.DurationMs = n
+		}
+	}
+}
 
 // 网络歌曲收藏。
 //
@@ -54,10 +90,15 @@ func (a *App) handleOnlineFavList(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleOnlineFavAdd(w http.ResponseWriter, r *http.Request) {
 	var in onlineFav
-	if err := decode(r, &in); err != nil {
-		writeErr(w, 400, "bad_request", err.Error())
-		return
+	// 正文为空不算错：鸿蒙个别版本发带中文的 POST 正文时会断连接，
+	// 客户端会把字段挪到查询串里再发一次（正文留空），这里两种都认。
+	if r.ContentLength > 0 {
+		if err := decode(r, &in); err != nil {
+			writeErr(w, 400, "bad_request", err.Error())
+			return
+		}
 	}
+	fillFromQuery(r, &in)
 	in.Source = strings.TrimSpace(in.Source)
 	in.SongID = strings.TrimSpace(in.SongID)
 	if in.Source == "" || in.SongID == "" {
@@ -92,10 +133,14 @@ func (a *App) handleOnlineFavAdd(w http.ResponseWriter, r *http.Request) {
 // 后者会和已有的 DELETE /favorites/{id} 抢同一段路径，{id} 会被当成 "online"。
 func (a *App) handleOnlineFavDel(w http.ResponseWriter, r *http.Request) {
 	var in onlineFav
-	if err := decode(r, &in); err != nil {
-		writeErr(w, 400, "bad_request", err.Error())
-		return
+	// 同 add：正文为空时字段可能在查询串里
+	if r.ContentLength > 0 {
+		if err := decode(r, &in); err != nil {
+			writeErr(w, 400, "bad_request", err.Error())
+			return
+		}
 	}
+	fillFromQuery(r, &in)
 	source := strings.TrimSpace(in.Source)
 	id := strings.TrimSpace(in.SongID)
 	if source == "" || id == "" {

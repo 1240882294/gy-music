@@ -1,6 +1,8 @@
 import { http } from '@kit.NetworkKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Offline } from './Offline';
 import {
   Track, OnlineSong, RankData, RankBoard, GuessData, GuessSong, GuessArtist,
@@ -26,6 +28,43 @@ interface TrackListResp {
 
 interface FavIdsResp {
   ids: number[];
+}
+
+/**
+ * 在线收藏列表里的一行。服务端字段是 songId，而 OnlineSong.id 是「在线歌自己的 id」，
+ * 两者得手动对上——直接 as OnlineSong[] 会得到一堆 id 为 undefined 的行，
+ * 结果就是收藏明明成功了，爱心还是空心（isOnlineFav 比不到）。
+ */
+interface OnlineFavRow {
+  source: string;
+  songId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  cover?: string;
+  durationMs?: number;
+  quality?: string;
+}
+
+/**
+ * 把字符串按 UTF-8 编成字节，用作 POST 正文。
+ *
+ * 为什么要走 ArrayBuffer 而不是直接给字符串：带中文的正文交给系统 HTTP 栈时，
+ * 长度/编码容易对不上（有版本按字符数算 Content-Length，一个汉字 3 字节），
+ * 服务端读不满就提前断开，客户端只看到网络错误——界面上就是「连接不上服务器」。
+ * 登录、收藏本地歌这些正文全是 ASCII，所以一直没暴露；一带上中文歌名就必炸。
+ */
+function utf8Body(text: string): ArrayBuffer {
+  const enc = new util.TextEncoder();
+  return enc.encodeInto(text).buffer as ArrayBuffer;
+}
+
+/** 是否纯 ASCII：是的话沿用字符串正文，不走字节路径（这条路径已经验证过是通的） */
+function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7F) return false;
+  }
+  return true;
 }
 
 interface ChangelogResp {
@@ -106,7 +145,8 @@ interface DetailResp {
 
 interface OnlineFavReq {
   source: string;
-  id: string;
+  /** 服务端字段名是 songId（不是 id），写错会被判成「source 与 songId 必填」 */
+  songId: string;
   title: string;
   artist: string;
   album: string;
@@ -206,7 +246,8 @@ export class Api {
         readTimeout: readTimeout
       };
       if (body.length > 0) {
-        opt.extraData = body;
+        // 纯 ASCII 走字符串（现成可用），带中文才改发字节，避免长度按字符数算
+        opt.extraData = isAscii(body) ? body : utf8Body(body);
       }
       const resp = await req.request(this.base + path, opt);
       text = resp.result as string;
@@ -230,6 +271,12 @@ export class Api {
       const isHttp = err.message.indexOf('HTTP ') === 0;
       if (!isHttp) {
         this.offline = true;
+        /*
+         * 原生层抛错时把原因写进日志：以前一律显示「连接不上服务器」，
+         * 但超时、编码长度对不上、TLS 失败、域名解析失败其实是不同的病，
+         * 不打出来就没法定位。
+         */
+        hilog.error(0x0000, 'GYApi', 'request failed: ' + path + ' -> ' + err.message);
         if (cacheKey.length > 0 && this.cache !== null) {
           const cached = this.cache.get(cacheKey);
           if (cached.length > 0) return cached;
@@ -486,14 +533,30 @@ export class Api {
     const text = await this.request('/api/v1/favorites/online',
       http.RequestMethod.GET, '', 'online_favs');
     const raw = JSON.parse(text) as Record<string, Object>;
-    const items = raw['items'] as OnlineSong[];
-    return items === undefined || items === null ? [] : items;
+    const items = raw['items'] as OnlineFavRow[];
+    if (items === undefined || items === null) return [];
+    // songId → id：不转的话 OnlineSong.id 全是 undefined，爱心永远点不亮
+    const out: OnlineSong[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const r = items[i];
+      out.push({
+        id: str(r.songId),
+        source: str(r.source),
+        title: str(r.title),
+        artist: str(r.artist),
+        album: str(r.album),
+        durationMs: num(r.durationMs),
+        cover: str(r.cover),
+        quality: str(r.quality)
+      });
+    }
+    return out;
   }
 
   async onlineFavAdd(t: Track): Promise<void> {
     const body: OnlineFavReq = {
       source: str(t.onlineSource),
-      id: str(t.onlineId),
+      songId: str(t.onlineId),
       title: t.title,
       artist: t.artist,
       album: t.album,
@@ -501,12 +564,38 @@ export class Api {
       durationMs: t.durationMs,
       quality: str(t.onlineQuality)
     };
-    await this.request('/api/v1/favorites/online', http.RequestMethod.POST, JSON.stringify(body));
+    try {
+      await this.request('/api/v1/favorites/online', http.RequestMethod.POST, JSON.stringify(body));
+    } catch (e) {
+      const err = e as Error;
+      if (err.message !== '连接不上服务器') throw err;
+      /*
+       * 正文发不出去时的兜底：字段全塞查询串，正文留空再发一次。
+       * 本地收藏（空正文）一直是通的，说明这条链路在问题机型上稳，
+       * 服务端两种写法都认，所以这里能救回来就救。
+       */
+      const q = '/api/v1/favorites/online?source=' + encodeURIComponent(body.source) +
+        '&songId=' + encodeURIComponent(body.songId) +
+        '&title=' + encodeURIComponent(body.title) +
+        '&artist=' + encodeURIComponent(body.artist) +
+        '&album=' + encodeURIComponent(body.album) +
+        '&cover=' + encodeURIComponent(body.cover) +
+        '&durationMs=' + body.durationMs +
+        '&quality=' + encodeURIComponent(body.quality);
+      await this.request(q, http.RequestMethod.POST, '');
+    }
   }
 
   async onlineFavRemove(source: string, id: string): Promise<void> {
-    const body: Record<string, string> = { 'source': source, 'id': id };
-    await this.request('/api/v1/favorites/online/remove', http.RequestMethod.POST, JSON.stringify(body));
+    try {
+      const body: Record<string, string> = { 'source': source, 'songId': id };
+      await this.request('/api/v1/favorites/online/remove', http.RequestMethod.POST, JSON.stringify(body));
+    } catch (e) {
+      const err = e as Error;
+      if (err.message !== '连接不上服务器') throw err;
+      await this.request('/api/v1/favorites/online/remove?source=' + encodeURIComponent(source) +
+        '&songId=' + encodeURIComponent(id), http.RequestMethod.POST, '');
+    }
   }
 
   /** 把在线歌提交给服务器入库（真正下载到服务器曲库） */
