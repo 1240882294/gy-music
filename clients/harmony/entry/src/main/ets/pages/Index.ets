@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.57';
+const APP_VERSION: string = '0.10.58';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -4078,6 +4078,21 @@ struct Index {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
+          // 加入歌单：原来在底部那排胶囊里，和收藏并排更像一组操作
+          Stack() {
+            Image($rawfile('ic/playlist_add.svg'))
+              .width(21)
+              .height(21)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#7A7A86')
+          }
+          .width(40)
+          .height(44)
+          .onClick(() => {
+            this.playlistTarget = this.current;
+            this.showAddTo = true;
+          })
+
           Stack() {
             Image($rawfile('ic/heart.svg'))
               .width(22)
@@ -4185,59 +4200,61 @@ struct Index {
         .padding({ left: 26, right: 22, top: 6, bottom: 2 })
         .justifyContent(FlexAlign.Center)
 
-        // 主控制：播放模式 / 上一首 / 播放 / 下一首 / 当前播放列表（和安卓同一套排列）
-        // 模式键三态循环：列表循环 → 单曲循环 → 随机播放。原来「随机 + 循环」占两个键，
-        // 现在合成一个，空出来的右边放队列；右上角那颗列表按钮去掉了。
+        // 主控制：播放模式 / 上一首 / 播放 / 下一首 / 当前播放列表
+        // 整排比之前大一号：点击区 54（原来是 46），播放键 68。
         Row() {
+          // 播放模式三态合一：列表循环 → 单曲循环 → 随机。
+          // 图标统一画在淡紫圆底上，切换时骨架不变。之前是「循环图标 + 右下角一个小 1」，
+          // 靠 margin 硬凑位置，字号一变数字就漂，看着很脏。
           Stack({ alignContent: Alignment.Center }) {
-            Image(this.playMode === 2 ? $rawfile('ic/shuffle_on.svg') : $rawfile('ic/repeat_on.svg'))
-              .width(23)
-              .height(23)
+            Column()
+              .width(38)
+              .height(38)
+              .borderRadius(19)
+              // 默认的列表循环低调处理，用户主动切到单曲/随机才亮起来
+              .backgroundColor(this.playMode === 0 ? '#0AFFFFFF' : '#26C4B5FD')
+            Image(this.playMode === 0 ? $rawfile('ic/repeat_off.svg') :
+              (this.playMode === 1 ? $rawfile('ic/repeat_one.svg') : $rawfile('ic/shuffle_on.svg')))
+              .width(25)
+              .height(25)
               .objectFit(ImageFit.Contain)
-            if (this.playMode === 1) {
-              Text('1')
-                .fontSize(8)
-                .fontColor('#C4B5FD')
-                .fontWeight(FontWeight.Bold)
-                .margin({ left: 13, top: 11 })
-            }
           }
-          .width(46)
-          .height(46)
+          .width(54)
+          .height(54)
           .onClick(() => {
             this.playMode = (this.playMode + 1) % 3;
           })
 
           Stack() {
             Image($rawfile('ic/prev.svg'))
-              .width(23)
-              .height(23)
+              .width(26)
+              .height(26)
               .objectFit(ImageFit.Contain)
               .fillColor('#ECECF1')
           }
-          .width(46)
-          .height(46)
+          .width(54)
+          .height(54)
           .onClick(() => {
             this.prev();
           })
 
           Stack({ alignContent: Alignment.Center }) {
             Column()
-              .width(62)
-              .height(62)
-              .borderRadius(31)
+              .width(68)
+              .height(68)
+              .borderRadius(34)
               .linearGradient({
                 angle: 135,
                 colors: [['#C4B5FD', 0.0], ['#7C5CF5', 1.0]]
               })
             Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-              .width(30)
-              .height(30)
+              .width(32)
+              .height(32)
               .objectFit(ImageFit.Contain)
               .fillColor('#FFFFFF')
           }
-          .width(62)
-          .height(62)
+          .width(68)
+          .height(68)
           .margin({ left: 2, right: 2 })
           .onClick(() => {
             this.togglePlay();
@@ -4245,126 +4262,34 @@ struct Index {
 
           Stack() {
             Image($rawfile('ic/next.svg'))
-              .width(23)
-              .height(23)
+              .width(26)
+              .height(26)
               .objectFit(ImageFit.Contain)
               .fillColor('#ECECF1')
           }
-          .width(46)
-          .height(46)
+          .width(54)
+          .height(54)
           .onClick(() => {
             this.next(false);
           })
 
           Stack() {
             Image($rawfile('ic/list.svg'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
               .fillColor('#8B8B98')
           }
-          .width(46)
-          .height(46)
+          .width(54)
+          .height(54)
           .onClick(() => {
             this.openQueue();
           })
         }
         .width('100%')
         .justifyContent(FlexAlign.SpaceEvenly)
-        .padding({ left: 12, right: 12, top: 4 })
+        .padding({ left: 4, right: 4, top: 2 })
 
-        // 次级操作：胶囊按钮，和安卓一致（11vp、圆角底、开启时左侧点一颗绿点）
-        Row({ space: 6 }) {
-          Row() {
-            if (this.speedIdx > 0) {
-              Row()
-                .width(5)
-                .height(5)
-                .borderRadius(3)
-                .backgroundColor('#4ADE80')
-                .margin({ right: 6 })
-            }
-            Text(SPEEDS[this.speedIdx] + 'x')
-              .fontSize(11)
-              .fontColor(this.speedIdx > 0 ? '#DDD6FE' : '#9E9EAA')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(14)
-          .backgroundColor(this.speedIdx > 0 ? '#2BC4B5FD' : '#0FFFFFFF')
-          .onClick(() => {
-            this.speedIdx = (this.speedIdx + 1) % SPEEDS.length;
-            this.player.setSpeed(SPEEDS[this.speedIdx]);
-          })
-
-          Row() {
-            if (this.radio) {
-              Row()
-                .width(5)
-                .height(5)
-                .borderRadius(3)
-                .backgroundColor('#4ADE80')
-                .margin({ right: 6 })
-            }
-            Text('电台')
-              .fontSize(11)
-              .fontColor(this.radio ? '#DDD6FE' : '#9E9EAA')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(14)
-          .backgroundColor(this.radio ? '#2BC4B5FD' : '#0FFFFFFF')
-          .onClick(() => {
-            this.radio = !this.radio;
-          })
-
-          Row() {
-            if (this.sleepLabel.length > 0) {
-              Row()
-                .width(5)
-                .height(5)
-                .borderRadius(3)
-                .backgroundColor('#4ADE80')
-                .margin({ right: 6 })
-            }
-            Text(this.sleepLabel.length > 0 ? this.sleepLabel : '定时')
-              .fontSize(11)
-              .fontColor(this.sleepLabel.length > 0 ? '#DDD6FE' : '#9E9EAA')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(14)
-          .backgroundColor(this.sleepLabel.length > 0 ? '#2BC4B5FD' : '#0FFFFFFF')
-          .onClick(() => {
-            this.showSleep = true;
-          })
-
-          Row() {
-            Text('＋ 歌单')
-              .fontSize(11)
-              .fontColor('#9E9EAA')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(14)
-          .backgroundColor('#0FFFFFFF')
-          .onClick(() => {
-            this.playlistTarget = this.current;
-            this.showAddTo = true;
-          })
-
-          Blank()
-
-          Row() {
-            Text('队列 ' + String(this.queue.length))
-              .fontSize(11)
-              .fontColor('#9E9EAA')
-          }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(14)
-          .backgroundColor('#0FFFFFFF')
-          .onClick(() => {
-            this.openQueue();
-          })
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 8 })
 
         Blank().height(8)
       }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -3096,6 +3097,15 @@ private fun NowPlayingScreen(
                                 11,
                             )
                         }
+                        // 加入歌单：原来在底部那排胶囊里，挪到收藏旁边更像一组操作
+                        IconButton(onClick = onAdd) {
+                            Icon(
+                                Icons.Rounded.PlaylistAdd,
+                                contentDescription = "加入歌单",
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         IconButton(onClick = onFav) {
                             Icon(
                                 if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -3283,15 +3293,7 @@ private fun NowPlayingScreen(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CtrlIcon(
-                when (playMode) {
-                    1 -> Icons.Rounded.RepeatOne
-                    2 -> Icons.Rounded.Shuffle
-                    else -> Icons.Rounded.Repeat
-                },
-                active = playMode != 0,
-                onClick = onCycleMode,
-            )
+            ModeIcon(playMode, onClick = onCycleMode)
             CtrlIcon(Icons.Rounded.SkipPrevious, onClick = onPrev)
             Box(
                 Modifier
@@ -3316,33 +3318,6 @@ private fun NowPlayingScreen(
             )
         }
 
-        // 次要操作
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Pill("电台续播", on = radio, onClick = onRadio)
-            Spacer(Modifier.width(8.dp))
-            Pill(
-                when {
-                    sleepTrack -> "本曲后停"
-                    sleepUntil > 0 -> {
-                        val left = ((sleepUntil - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
-                        "睡眠 ${left / 60}:${(left % 60).toString().padStart(2, '0')}"
-                    }
-                    else -> "定时"
-                },
-                on = sleepTrack || sleepUntil > 0,
-                onClick = { showSleep = true },
-            )
-            Spacer(Modifier.width(8.dp))
-            Pill("加入歌单", on = false, onClick = onAdd)
-            Spacer(Modifier.width(8.dp))
-            Pill("队列 ${queue.size}", on = false, onClick = { showQueue = true })
-            // 播放页不再放「下载」：在线歌本来就能直接听，边听边存的缓存走
-            // 「设置 → 缓存」。这一步操作摆在播放键旁边只会被误点，去掉。
-        }
     }
 
     // 播放队列：整屏展开，和鸿蒙端一致（点条目直接切歌并收起重回播放页）
@@ -3504,6 +3479,35 @@ private fun NowPlayingScreen(
                 )
             }
         }
+    }
+}
+
+/**
+ * 播放模式键：三态合一（列表循环 / 单曲循环 / 随机）。
+ * 图标统一垫一层淡紫圆底，切换时骨架不变——比光秃秃一个图标更像「一个键」，
+ * 也能和旁边上一首/下一首拉开层次。
+ */
+@Composable
+private fun ModeIcon(mode: Int, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(46.dp)
+            .clip(RoundedCornerShape(50))
+            // 默认的列表循环低调处理，用户主动切到单曲/随机才亮起来
+            .background(if (mode == 0) Color.White.copy(alpha = 0.04f) else GYPrimary.copy(alpha = 0.16f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            when (mode) {
+                1 -> Icons.Rounded.RepeatOne
+                2 -> Icons.Rounded.Shuffle
+                else -> Icons.Rounded.Repeat
+            },
+            contentDescription = "播放模式",
+            tint = if (mode == 0) Color.White.copy(alpha = 0.6f) else GYPrimary,
+            modifier = Modifier.size(23.dp),
+        )
     }
 }
 
