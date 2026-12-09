@@ -1405,38 +1405,6 @@ private fun Root(controller: MediaController?) {
             onRepeat = { repeatOne = !repeatOne },
             onRadio = { radio = !radio },
             onQueuePlay = { t -> play(t, queue) },
-            // 下载到本地：整首拉到 downloads 目录，之后断网也能听
-            // 有本地曲库权限的人才能把服务器文件留一份到手机：
-            // 管理员恒有，普通用户看后台有没有给他授权
-            canDownload = Store.role == "admin" || !libLocked,
-            downloaded = current!!.let { AudioStore.isDownloaded(it) },
-            downloading = current!!.id in downloading,
-            onDownload = {
-                val t = current ?: return@NowPlayingScreen
-                if (t.id !in downloading && !AudioStore.isDownloaded(t)) {
-                    downloading = downloading + t.id
-                    scope.launch {
-                        // 网络歌点下载：两件事各走各的。
-                        //   1) 提交给服务器入库 —— 别的设备、网页端也能搜到
-                        //   2) 存进手机 downloads —— 离线也能听
-                        // 互不阻塞：服务器排队慢不该让本地那份等着。
-                        if (t.online) {
-                            runCatching { api.onlineDownloadFromTrack(t) }
-                                .onFailure { Logs.add("download", "提交入库失败：${it.message}") }
-                        }
-                        val url = if (t.online) api.onlineStreamUrl(t) else api.streamUrl(t.id)
-                        runCatching { AudioStore.download(url, t) }
-                            .onFailure { error = "下载失败：" + it.message }
-                            .onSuccess {
-                                if (t.online) {
-                                    error = "《" + t.title + "》已存到手机，服务器也在入库，稍后曲库能搜到"
-                                }
-                            }
-                        downloading = downloading - t.id
-                        cacheTick += 1
-                    }
-                }
-            },
             sleepUntil = sleepUntil,
             sleepTrack = sleepTrack,
             onSleep = { mode ->
@@ -2915,10 +2883,6 @@ private fun NowPlayingScreen(
     onRepeat: () -> Unit,
     onRadio: () -> Unit,
     onQueuePlay: (Track) -> Unit,
-    canDownload: Boolean,
-    downloaded: Boolean,
-    downloading: Boolean,
-    onDownload: () -> Unit,
     sleepUntil: Long,
     sleepTrack: Boolean,
     onSleep: (Int) -> Unit,
@@ -3358,20 +3322,8 @@ private fun NowPlayingScreen(
             Pill("加入歌单", on = false, onClick = onAdd)
             Spacer(Modifier.width(8.dp))
             Pill("队列 ${queue.size}", on = false, onClick = { showQueue = true })
-            // 只有拿到本地曲库权限的账号才给「下载」：没授权的人只能在线听，
-            // 边听边存的缓存走「设置 → 缓存」，那里只显示容量。
-            if (canDownload) {
-                Spacer(Modifier.width(8.dp))
-                Pill(
-                    when {
-                        downloading -> "下载中…"
-                        downloaded -> "已下载"
-                        else -> "下载"
-                    },
-                    on = downloaded || downloading,
-                    onClick = onDownload,
-                )
-            }
+            // 播放页不再放「下载」：在线歌本来就能直接听，边听边存的缓存走
+            // 「设置 → 缓存」。这一步操作摆在播放键旁边只会被误点，去掉。
         }
     }
 
