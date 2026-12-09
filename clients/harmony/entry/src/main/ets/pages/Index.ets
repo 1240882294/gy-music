@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.53';
+const APP_VERSION: string = '0.10.54';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1076,7 +1076,19 @@ struct Index {
 
   togglePlay(): void {
     if (this.current === null) return;
-    // 刚启动、还没真正加载过音频：按上次落盘的位置接着放，而不是从 0 开始
+    /*
+     * 冷启动第一下：只恢复了「上次听到哪首」，音频还没装进播放器，
+     * 播放器停在 idle —— 此时 toggle() 没有任何可切换的状态，看起来就是
+     * 「按了播放没反应，得按一下下一首才响」。所以先判断有没有音源，
+     * 没有就把这首塞进去（能从落盘位置接上就接上）。
+     */
+    if (!this.player.hasSource) {
+      const at = this.resumePos > 3000 ? this.resumePos : 0;
+      this.resumePos = 0;
+      this.playTrack(this.current, this.queue, at);
+      return;
+    }
+    // 有音源但停在开头、上次听过一段：接着上次的位置放，而不是从 0 开始
     if (!this.player.isPlaying && this.player.position < 1000 && this.resumePos > 3000) {
       const at = this.resumePos;
       this.resumePos = 0;

@@ -9,6 +9,16 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const TAG = 'GYPlayer';
 
+/** 冷启动期间点下的播放请求，等 AVPlayer 建好后再执行 */
+interface PendingPlay {
+  url: string;
+  title: string;
+  artist: string;
+  id: string;
+  startMs: number;
+  coverUrl: string;
+}
+
 /**
  * 播放内核。
  *
@@ -37,6 +47,16 @@ export class Player {
 
   /** 已请求播放：等 prepared 后自动起播 */
   private wantPlay: boolean = false;
+  /**
+   * 播放器里是否已经装着一个音源。
+   *
+   * 冷启动时只恢复了「上次听到哪首」，没有真的把音频塞进 AVPlayer（也不该自动播）。
+   * 这时播放器还停在 idle，切歌/停表这类动作一个都执行不了——
+   * 用户按播放就是「点了没反应」，按下一首反而正常。页面靠这个标识判断要不要先加载。
+   */
+  private loaded: boolean = false;
+  /** 冷启动时 init 还没回来就点了播放：先记下意图，init 完成后再补一次 */
+  private pending: PendingPlay | null = null;
   /** 起播后要跳到的位置（断点续播、恢复进度） */
   private wantSeek: number = 0;
   private metaTitle: string = '';
@@ -154,6 +174,16 @@ export class Player {
 
       this.ready = true;
       this.startTick();
+      /*
+       * init 是异步的（createAVPlayer / createAVSession 都要等），冷启动后
+       * 用户可能在它完成之前就按了播放。请求不能丢，建好立刻补执行，
+       * 否则就是「第一次按播放没动静，按下一首才响」。
+       */
+      const pend = this.pending;
+      this.pending = null;
+      if (pend !== null) {
+        this.play(pend.url, pend.title, pend.artist, pend.id, pend.startMs, pend.coverUrl);
+      }
     } catch (e) {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
       this.ready = false;
@@ -399,6 +429,11 @@ export class Player {
     return this.ready;
   }
 
+  /** 是否已经有音源装进播放器（冷启动只恢复队列，音频是懒加载的） */
+  get hasSource(): boolean {
+    return this.player !== null && this.loaded;
+  }
+
   get isPlaying(): boolean {
     return this.player !== null && this.player.state === 'playing';
   }
@@ -424,7 +459,16 @@ export class Player {
   async play(url: string, title: string, artist: string, id: string,
              startMs: number = 0, coverUrl: string = ''): Promise<void> {
     const p = this.player;
-    if (p === null) return;
+    if (p === null) {
+      /*
+       * 播放器还没建好（冷启动最常见的时序）：不能直接 return，
+       * 那样这次点击就凭空消失了。记下来，init 完成后自动补放。
+       */
+      if (url.length > 0) {
+        this.pending = { url, title, artist, id, startMs, coverUrl };
+      }
+      return;
+    }
     if (url.length === 0) {
       this.onError('播放地址为空');
       return;
@@ -480,6 +524,7 @@ export class Player {
 
     this.wantPlay = true;
     this.wantSeek = startMs;
+    this.loaded = false;
     if (p.state !== 'idle') {
       try {
         await p.reset();
@@ -509,6 +554,7 @@ export class Player {
         };
       }
       this.curSource = url;
+      this.loaded = true;
       this.refreshCover(coverUrl, this.metaId);
     } catch (e) {
       this.onError('切换音源失败：' + (e as Error).message);
@@ -523,8 +569,15 @@ export class Player {
     } else if (p.state === 'paused' || p.state === 'prepared' || p.state === 'completed') {
       if (p.state === 'completed') await p.seek(0);
       await p.play();
+    } else if (p.state === 'initialized') {
+      /*
+       * 正在加载（点了播放但还没 prepared）：这里只能改「起播意图」。
+       * 再点一次是撤掉（缓冲时按暂停要真的停），再点回来就恢复：
+       * prepared 之后按 wantPlay 决定是否出声。
+       */
+      this.wantPlay = !this.wantPlay;
+      this.onPlayingChange(this.wantPlay);
     }
-    // idle / initialized / preparing：还没准备好，交给 wantPlay，静默忽略
   }
 
   async pause(): Promise<void> {
@@ -564,6 +617,8 @@ export class Player {
   }
 
   async stop(): Promise<void> {
+    this.loaded = false;
+    this.pending = null;
     if (this.tick >= 0) {
       clearInterval(this.tick);
       this.tick = -1;
