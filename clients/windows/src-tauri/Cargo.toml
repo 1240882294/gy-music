@@ -1,6 +1,6 @@
 [package]
 name = "gy-music"
-version = "0.10.62"
+version = "0.10.63"
 description = "GY Music 桌面客户端"
 authors = ["GY Music"]
 edition = "2021"

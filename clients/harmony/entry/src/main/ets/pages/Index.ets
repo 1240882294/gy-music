@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.62';
+const APP_VERSION: string = '0.10.63';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -67,6 +67,8 @@ struct Index {
 
   // ---------------- 页面 ----------------
   @State page: string = 'home';        // home | library | mine
+  /** 进入曲库前的来路（home / mine），返回时逐层退回而不是直接把应用划没 */
+  private libraryFrom: string = 'home';
   @State showNow: boolean = false;
   @State nowTab: number = 0;
   @State showSearch: boolean = false;
@@ -807,6 +809,16 @@ struct Index {
   }
 
   /**
+   * 进入曲库并记住来路：曲库不是 dock 上的 tab，而是从「我的」统计格、
+   * 菜单、迷你封面等入口压进来的独立页。记下来路，返回时才能原路退回。
+   */
+  openLibrary(tab: number): void {
+    if (this.page !== 'library') this.libraryFrom = this.page;
+    this.page = 'library';
+    this.tab = tab;
+  }
+
+  /**
    * 逐层返回：先关浮层，再关整页，最后落到首页。
    * 首页再滑也不会退到桌面，避免误触把应用划没了。
    */
@@ -852,6 +864,12 @@ struct Index {
     }
     if (this.showSearch) {
       this.showSearch = false;
+      return true;
+    }
+    // 浮层全关完，才轮到页面层级：曲库是压进来的独立页，原路退回。
+    // 这一步之前是缺的，所以曲库页侧滑直接落到 false → 系统把应用弹栈到桌面。
+    if (this.page === 'library') {
+      this.page = this.libraryFrom === 'library' ? 'home' : this.libraryFrom;
       return true;
     }
     return false;
@@ -2760,8 +2778,7 @@ struct Index {
     if (this.history.length > 0) {
       Column() {
         this.SectionHead('最近播放', '', '全部', () => {
-          this.page = 'library';
-          this.tab = 2;
+          this.openLibrary(2);
         })
         List({ space: 12 }) {
           ForEach(this.history.slice(0, 10), (t: Track) => {
@@ -2824,8 +2841,7 @@ struct Index {
         .borderRadius(18)
         .backgroundColor('#121218')
         .onClick(() => {
-          this.page = 'library';
-          this.tab = 1;
+          this.openLibrary(1);
         })
 
         Row({ space: 10 }) {
@@ -3385,16 +3401,13 @@ struct Index {
             /* ---------------- 三个数字格 ---------------- */
             Row({ space: 8 }) {
               this.StatCell('♫', '曲库', this.tracks.length, () => {
-                this.page = 'library';
-                this.tab = 0;
+                this.openLibrary(0);
               })
               this.StatCell('♥', '喜欢', this.favorites.length, () => {
-                this.page = 'library';
-                this.tab = 1;
+                this.openLibrary(1);
               })
               this.StatCell('◷', '最近', this.history.length, () => {
-                this.page = 'library';
-                this.tab = 2;
+                this.openLibrary(2);
               })
             }
             .width('100%')
@@ -3717,8 +3730,7 @@ struct Index {
       if (this.current !== null) {
         this.showNow = true;
       } else {
-        this.page = 'library';
-        this.tab = 0;
+        this.openLibrary(0);
       }
     })
   }
@@ -4926,8 +4938,7 @@ struct Index {
           })
           this.MenuItem('◷', '最近播放', () => {
             this.showMenu = false;
-            this.page = 'library';
-            this.tab = 2;
+            this.openLibrary(2);
           })
           this.MenuItem('⇩', '下载与缓存', () => {
             this.showMenu = false;
