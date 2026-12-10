@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.63';
+const APP_VERSION: string = '0.10.64';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -2134,8 +2134,10 @@ struct Index {
     }
     .width(size)
     .height(size)
+    // 唱片背后那块「方板」就是这层投影：外层 Stack 是方的，鸿蒙的 shadow
+    // 按矩形边界投，四角会从圆盘外露出来。这里直接去掉投影，只留圆盘本身。
+    .borderRadius(size / 2)
     .rotate({ angle: this.spinAngle })
-    .shadow({ radius: shadow ? 44 : 0, color: '#B3000000', offsetY: 16 })
   }
 
   /**
@@ -4315,7 +4317,9 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding({ bottom: this.bottomInset })
+      // 底部多留一截：把进度条/控制键整排往屏幕中间抬，别贴着手势条。
+      // Swiper 因此变矮，唱片与标题也跟着上移，标题到进度条那段割裂空白被压掉。
+      .padding({ bottom: this.bottomInset + 30 })
     }
     .width('100%')
     .height('100%')
@@ -4370,7 +4374,7 @@ struct Index {
         }
         .width(this.discSize())
         .height(this.discSize())
-        .margin({ top: 8, bottom: 24 })
+        .margin({ top: 4, bottom: 18 })
         .onClick(() => {
           this.nowTab = 1;
           // 切过来时高度没变，onAreaChange 不会触发：这里补一次对齐
@@ -4473,15 +4477,15 @@ struct Index {
             })
           Row() {
             Text(this.fmt(this.dragging ? this.dragMs : this.posMs))
-              .fontSize(10)
-              .fontColor('#6B6B78')
+              .fontSize(11.5)
+              .fontColor('#7E7E8C')
             Blank()
             Text(this.fmt(this.durMs))
-              .fontSize(10)
-              .fontColor('#6B6B78')
+              .fontSize(11.5)
+              .fontColor('#7E7E8C')
           }
           .width('100%')
-          .padding({ top: 2 })
+          .padding({ top: 3 })
         }
         .width('100%')
         .padding({ left: 18, right: 18, top: 2 })
@@ -4489,15 +4493,15 @@ struct Index {
         // 技术信息 + 音质切换（进度下方，9.5vp，和安卓一致）
         Row() {
           Text(this.infoLine())
-            .fontSize(9.5)
-            .fontColor('#7E7E8C')
+            .fontSize(11)
+            .fontColor('#8B8B98')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
           if (this.current !== null && online(this.current)) {
             Text('音质 ' + this.qualityText() + '  ⇄')
-              .fontSize(9.5)
+              .fontSize(11)
               .fontColor('#C4B5FD')
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .borderRadius(10)
@@ -4567,21 +4571,21 @@ struct Index {
 
           Stack({ alignContent: Alignment.Center }) {
             Column()
-              .width(68)
-              .height(68)
-              .borderRadius(34)
+              .width(78)
+              .height(78)
+              .borderRadius(39)
               .linearGradient({
                 angle: 135,
                 colors: [['#C4B5FD', 0.0], ['#7C5CF5', 1.0]]
               })
             Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-              .width(32)
-              .height(32)
+              .width(36)
+              .height(36)
               .objectFit(ImageFit.Contain)
               .fillColor('#FFFFFF')
           }
-          .width(68)
-          .height(68)
+          .width(78)
+          .height(78)
           .margin({ left: 2, right: 2 })
           .onClick(() => {
             this.togglePlay();
