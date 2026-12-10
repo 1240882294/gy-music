@@ -18,6 +18,8 @@ interface StateFile {
   posMs?: number;
   rankBang?: string;
   onlineQuality?: string;
+  /** 每个歌单的加入顺序：歌单 id -> 曲目 key 列表，最新加的排最前 */
+  playlistOrder?: Record<string, string[]>;
 }
 
 /**
@@ -112,6 +114,60 @@ export class Store {
 
   setOnlineQuality(v: string): void {
     this.state.onlineQuality = v;
+    this.saveState();
+  }
+
+  /* ------------------------------------------------------------ 歌单加入顺序 */
+
+  /**
+   * 记一次「把某首歌加进某歌单」，最新的排到最前面。
+   *
+   * 服务端已经把新歌的 position 排到最小，但鸿蒙端打开歌单时是把「本地曲目」
+   * 和「在线曲目」分两段拼的，在线那段整体压在本地后面，新加的在线歌就会掉到
+   * 队伍末尾。这里在客户端记一份「谁先进来」的顺序，打开歌单时据此重排，
+   * 保证刚加的那首永远在第 1 个，旧歌依次往下叠。只改鸿蒙端，不碰服务端。
+   */
+  notePlaylistAdd(playlistId: number, trackKey: string): void {
+    if (this.state.playlistOrder === undefined || this.state.playlistOrder === null) {
+      this.state.playlistOrder = {};
+    }
+    const id = String(playlistId);
+    const prev = this.state.playlistOrder[id];
+    const next: string[] = [trackKey];
+    if (prev !== undefined && prev !== null) {
+      for (let i = 0; i < prev.length; i++) {
+        if (prev[i] !== trackKey) next.push(prev[i]);
+      }
+    }
+    this.state.playlistOrder[id] = next;
+    this.saveState();
+  }
+
+  /** 取某歌单记下来的加入顺序（最新在前） */
+  playlistOrder(playlistId: number): string[] {
+    if (this.state.playlistOrder === undefined || this.state.playlistOrder === null) return [];
+    const v = this.state.playlistOrder[String(playlistId)];
+    return v === undefined || v === null ? [] : v;
+  }
+
+  /** 从歌单删掉一首歌时，同步把顺序记录里的它清掉 */
+  notePlaylistRemove(playlistId: number, trackKey: string): void {
+    if (this.state.playlistOrder === undefined || this.state.playlistOrder === null) return;
+    const id = String(playlistId);
+    const prev = this.state.playlistOrder[id];
+    if (prev === undefined || prev === null) return;
+    const next: string[] = [];
+    for (let i = 0; i < prev.length; i++) {
+      if (prev[i] !== trackKey) next.push(prev[i]);
+    }
+    this.state.playlistOrder[id] = next;
+    this.saveState();
+  }
+
+  /** 歌单整个删掉时，把它的顺序记录也丢了 */
+  dropPlaylist(playlistId: number): void {
+    if (this.state.playlistOrder === undefined || this.state.playlistOrder === null) return;
+    this.state.playlistOrder[String(playlistId)] = [];
     this.saveState();
   }
 

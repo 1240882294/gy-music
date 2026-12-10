@@ -50,6 +50,45 @@ interface FavIdsResp {
 }
 
 /**
+ * 一条待同步的写操作（离线写队列）。
+ *
+ * 本地优先：写操作先落进这个队列并持久化，再尝试发；发成功就划掉，
+ * 断网/失败就留着，等联网后 flushPending 补传。所有条目都是幂等接口
+ * （收藏、历史、加/删歌单曲目等服务端都做了去重），重放不会产生重复数据。
+ * 创建歌单是非幂等的（依赖服务端返回的 id），不入队，仍要求在线。
+ */
+interface PendingWrite {
+  /** 去重键：同一资源的同类操作只保留最新一条，避免队列无限膨胀 */
+  key: string;
+  /**
+   * 请求方法存方法名字符串。
+   * 坑：http.RequestMethod 在鸿蒙是字符串枚举（值就是 "POST"/"PUT"…），
+   * 0.10.67 用 Number(method) 存成 NaN，还原时全部匹配失败 → 写操作全变 GET，
+   * 服务端没执行却被队列当成成功，于是「收藏/加歌单显示成功但列表没有」。
+   */
+  method: string;
+  path: string;
+  body: string;
+  at: number;
+}
+
+/** RequestMethod 转方法名；同为枚举类型，可直接比较 */
+function methodName(m: http.RequestMethod): string {
+  if (m === http.RequestMethod.POST) return 'POST';
+  if (m === http.RequestMethod.PUT) return 'PUT';
+  if (m === http.RequestMethod.DELETE) return 'DELETE';
+  return 'GET';
+}
+
+/** 方法名还原成 RequestMethod；不允许断言，显式映射。鸿蒙没有 PATCH。 */
+function toMethod(s: string): http.RequestMethod {
+  if (s === 'POST') return http.RequestMethod.POST;
+  if (s === 'PUT') return http.RequestMethod.PUT;
+  if (s === 'DELETE') return http.RequestMethod.DELETE;
+  return http.RequestMethod.GET;
+}
+
+/**
  * 在线收藏列表里的一行。服务端字段是 songId，而 OnlineSong.id 是「在线歌自己的 id」，
  * 两者得手动对上——直接 as OnlineSong[] 会得到一堆 id 为 undefined 的行，
  * 结果就是收藏明明成功了，爱心还是空心（isOnlineFav 比不到）。
@@ -221,6 +260,10 @@ export class Api {
   offline: boolean = false;
   private store: preferences.Preferences | null = null;
   private cache: Offline | null = null;
+  /** 离线写队列：本地先落盘，联网后补传。init 时从 Preferences 恢复 */
+  private pending: PendingWrite[] = [];
+  /** 防止多个写操作同时 flush 造成重复发送 */
+  private flushing: boolean = false;
 
   async init(ctx: common.UIAbilityContext, cache: Offline): Promise<void> {
     this.cache = cache;
@@ -232,6 +275,7 @@ export class Api {
     this.token = await this.get('token', '');
     this.user = await this.get('user', '');
     this.displayName = await this.get('displayName', '');
+    await this.loadPending();
   }
 
   private async get(key: string, def: string): Promise<string> {
@@ -325,6 +369,111 @@ export class Api {
     } finally {
       req.destroy();
     }
+  }
+
+  /* ============================================================ 离线写队列
+   * 本地优先：所有幂等写操作先落本地队列，再尝试发往服务端；
+   * 断网就留在队列里，联网成功后由 flushPending 自动补传。
+   * 业务层的本地状态已经乐观更新，所以这里网络失败不抛给上层，
+   * 免得把已经生效的本地改动又回滚掉。
+   * ============================================================ */
+
+  private async loadPending(): Promise<void> {
+    try {
+      if (this.store === null) return;
+      const raw = (await this.store.get('pendingWrites', '')) as string;
+      if (raw.length === 0) {
+        this.pending = [];
+        return;
+      }
+      const arr = JSON.parse(raw) as PendingWrite[];
+      this.pending = arr === undefined || arr === null ? [] : arr;
+    } catch (e) {
+      this.pending = [];
+    }
+  }
+
+  private async savePending(): Promise<void> {
+    if (this.store === null) return;
+    try {
+      await this.store.put('pendingWrites', JSON.stringify(this.pending));
+      await this.store.flush();
+    } catch (e) {
+      // 落盘失败不影响队列在内存里继续工作
+    }
+  }
+
+  /** 待补传条数，供设置页/提示用 */
+  pendingCount(): number {
+    return this.pending.length;
+  }
+
+  /**
+   * 入队一条写操作。同一 key 只保留最新一条（如同一首歌反复收藏/取消，
+   * 最终状态由最后那条决定），避免断网期间队列无限膨胀。
+   */
+  private async enqueue(key: string, method: http.RequestMethod,
+    path: string, body: string): Promise<void> {
+    const next: PendingWrite[] = [];
+    for (let i = 0; i < this.pending.length; i++) {
+      if (this.pending[i].key !== key) next.push(this.pending[i]);
+    }
+    next.push({ key: key, method: methodName(method), path: path, body: body, at: Date.now() });
+    this.pending = next;
+    await this.savePending();
+    // 入队后立刻试一次；断网会静默留在队列里
+    await this.flushPending();
+  }
+
+  /**
+   * 补传所有待办。逐条串行发送，成功的划掉，网络失败的保留等下次。
+   * 返回本次成功条数。flushing 防止并发写操作时重复发送同一批。
+   */
+  async flushPending(): Promise<number> {
+    if (this.flushing || this.pending.length === 0) return 0;
+    // 还没登录/没配置地址就别发，等连上再说
+    if (this.base.length === 0 || this.token.length === 0) return 0;
+    this.flushing = true;
+    let sent = 0;
+    try {
+      /*
+       * 快照本批次要发的 key：发送 await 期间用户可能又操作（enqueue 会改
+       * this.pending），绝不能用 this.pending = remain 整体覆盖，否则会把
+       * 期间新入队的写丢掉。改为逐条成功后按 key 从实时队列移除。
+       */
+      const batch: PendingWrite[] = [];
+      for (let i = 0; i < this.pending.length; i++) batch.push(this.pending[i]);
+      for (let i = 0; i < batch.length; i++) {
+        const w = batch[i];
+        try {
+          await this.request(w.path, toMethod(w.method), w.body);
+          sent++;
+          // 只删这一条，别的（含本批失败项、期间新入队项）都留在实时队列
+          const next: PendingWrite[] = [];
+          for (let j = 0; j < this.pending.length; j++) {
+            if (this.pending[j].key !== w.key) next.push(this.pending[j]);
+          }
+          this.pending = next;
+        } catch (e) {
+          // 业务错误（HTTP 4xx/5xx）也保留：可能是临时的服务端抖动，
+          // 重试幂等接口是安全的。认证网关拦截（302/HTML）尤其要留着，
+          // 等用户在 Lucky 放行 /api/ 后自动补上。
+        }
+      }
+      await this.savePending();
+    } finally {
+      this.flushing = false;
+    }
+    return sent;
+  }
+
+  /**
+   * 幂等写操作的统一入口：先入队落本地，再尝试发送。
+   * 断网时不抛错——本地状态已经乐观更新，队列会在联网后补传。
+   */
+  private async write(key: string, method: http.RequestMethod,
+    path: string, body: string): Promise<void> {
+    await this.enqueue(key, method, path, body);
   }
 
   /**
@@ -450,8 +599,10 @@ export class Api {
   }
 
   async setFavorite(id: number, on: boolean): Promise<void> {
-    await this.request('/api/v1/favorites/' + id,
-      on ? http.RequestMethod.PUT : http.RequestMethod.DELETE, '');
+    // 离线写队列：本地先记着，联网自动补传。收藏接口幂等，重放安全
+    await this.write('fav:' + id,
+      on ? http.RequestMethod.PUT : http.RequestMethod.DELETE,
+      '/api/v1/favorites/' + id, '');
   }
 
   async history(limit: number = 60): Promise<Track[]> {
@@ -462,7 +613,9 @@ export class Api {
   }
 
   async reportPlay(id: number): Promise<void> {
-    await this.request('/api/v1/history/' + id, http.RequestMethod.POST, '{}');
+    // 播放历史幂等（服务端 30 秒判重），可入队补传
+    await this.write('hist:' + id, http.RequestMethod.POST,
+      '/api/v1/history/' + id, '{}');
   }
 
   async search(q: string, limit: number = 50): Promise<Track[]> {
@@ -595,7 +748,8 @@ export class Api {
       'durationMs': String(t.durationMs),
       'quality': str(t.onlineQuality)
     };
-    await this.request('/api/v1/history/online', http.RequestMethod.POST, JSON.stringify(body));
+    await this.write('ohist:' + str(t.onlineSource) + ':' + str(t.onlineId),
+      http.RequestMethod.POST, '/api/v1/history/online', JSON.stringify(body));
   }
 
   async onlineFavorites(): Promise<OnlineSong[]> {
@@ -623,48 +777,28 @@ export class Api {
   }
 
   async onlineFavAdd(t: Track): Promise<void> {
-    const body: OnlineFavReq = {
-      source: str(t.onlineSource),
-      songId: str(t.onlineId),
-      title: t.title,
-      artist: t.artist,
-      album: t.album,
-      cover: str(t.coverUrl),
-      durationMs: t.durationMs,
-      quality: str(t.onlineQuality)
-    };
-    try {
-      await this.request('/api/v1/favorites/online', http.RequestMethod.POST, JSON.stringify(body));
-    } catch (e) {
-      const err = e as Error;
-      if (err.message !== '连接不上服务器') throw err;
-      /*
-       * 正文发不出去时的兜底：字段全塞查询串，正文留空再发一次。
-       * 本地收藏（空正文）一直是通的，说明这条链路在问题机型上稳，
-       * 服务端两种写法都认，所以这里能救回来就救。
-       */
-      const q = '/api/v1/favorites/online?source=' + encodeURIComponent(body.source) +
-        '&songId=' + encodeURIComponent(body.songId) +
-        '&title=' + encodeURIComponent(body.title) +
-        '&artist=' + encodeURIComponent(body.artist) +
-        '&album=' + encodeURIComponent(body.album) +
-        '&cover=' + encodeURIComponent(body.cover) +
-        '&durationMs=' + body.durationMs +
-        '&quality=' + encodeURIComponent(body.quality);
-      await this.request(q, http.RequestMethod.POST, '');
-    }
+    /*
+     * 直接以查询串形式入队（正文留空）：部分鸿蒙机型发带中文的 POST 正文会断连，
+     * 查询串那条链路一直稳，且服务端两种写法都认。这样 outbox 重放时也稳。
+     * add/remove 共用 key 'onfav:source:id'，断网期间反复点只保留最终状态。
+     */
+    const q = '/api/v1/favorites/online?source=' + encodeURIComponent(str(t.onlineSource)) +
+      '&songId=' + encodeURIComponent(str(t.onlineId)) +
+      '&title=' + encodeURIComponent(t.title) +
+      '&artist=' + encodeURIComponent(t.artist) +
+      '&album=' + encodeURIComponent(t.album) +
+      '&cover=' + encodeURIComponent(str(t.coverUrl)) +
+      '&durationMs=' + t.durationMs +
+      '&quality=' + encodeURIComponent(str(t.onlineQuality));
+    await this.write('onfav:' + str(t.onlineSource) + ':' + str(t.onlineId),
+      http.RequestMethod.POST, q, '');
   }
 
   async onlineFavRemove(source: string, id: string): Promise<void> {
-    try {
-      const body: Record<string, string> = { 'source': source, 'songId': id };
-      await this.request('/api/v1/favorites/online/remove', http.RequestMethod.POST, JSON.stringify(body));
-    } catch (e) {
-      const err = e as Error;
-      if (err.message !== '连接不上服务器') throw err;
-      await this.request('/api/v1/favorites/online/remove?source=' + encodeURIComponent(source) +
-        '&songId=' + encodeURIComponent(id), http.RequestMethod.POST, '');
-    }
+    const q = '/api/v1/favorites/online/remove?source=' + encodeURIComponent(source) +
+      '&songId=' + encodeURIComponent(id);
+    await this.write('onfav:' + source + ':' + id,
+      http.RequestMethod.POST, q, '');
   }
 
   /**
@@ -709,8 +843,9 @@ export class Api {
 
   async addToPlaylist(playlistId: number, trackId: number): Promise<void> {
     const body: Record<string, number> = { 'trackId': trackId };
-    await this.request('/api/v1/playlists/' + playlistId + '/items',
-      http.RequestMethod.POST, JSON.stringify(body));
+    await this.write('plitem:' + playlistId + ':' + trackId,
+      http.RequestMethod.POST, '/api/v1/playlists/' + playlistId + '/items',
+      JSON.stringify(body));
   }
 
   /** 删歌单：只删歌单本身，子表由服务端 CASCADE，曲库文件不动 */
@@ -784,8 +919,9 @@ export class Api {
   }
 
   async addOnlineToPlaylist(playlistId: number, it: PlaylistOnlineItem): Promise<void> {
-    await this.request('/api/v1/playlists/' + playlistId + '/online-items',
-      http.RequestMethod.POST, JSON.stringify(it));
+    await this.write('plonline:' + playlistId + ':' + str(it.source) + ':' + str(it.songId),
+      http.RequestMethod.POST, '/api/v1/playlists/' + playlistId + '/online-items',
+      JSON.stringify(it));
   }
 
   /**

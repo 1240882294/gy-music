@@ -765,7 +765,7 @@ const Playlists = {
   },
 
   async add(playlistId, trackId) {
-    return GY.request(`/api/v1/playlists/${playlistId}/items`, {
+    return GY.write(`plitem:${playlistId}:${trackId}`, `/api/v1/playlists/${playlistId}/items`, {
       method: 'POST',
       body: JSON.stringify({ trackId: Number(trackId) }),
     });
@@ -788,12 +788,9 @@ const Playlists = {
 
   async removeTrack(trackId) {
     if (!this.cur) return;
-    try {
-      await GY.request(`/api/v1/playlists/${this.cur.id}/items/${trackId}`, { method: 'DELETE' });
-    } catch (e) {
-      updateConnLabel('移除失败：' + e.message);
-      return;
-    }
+    // 入队落本地，联网后补传；移除立即在界面生效
+    await GY.write(`plitem:${this.cur.id}:${trackId}`,
+      `/api/v1/playlists/${this.cur.id}/items/${trackId}`, { method: 'DELETE' });
     await this.open(this.cur.id);
     this.load();
   },
@@ -801,13 +798,9 @@ const Playlists = {
 
 function renderLyrics() {
   const box = $('#lyric-scroll');
-  const side = $('#side-lyric');
   if (!box) return;
   box.innerHTML = LYRICS.map((l, i) =>
     `<div class="lyric-line ${l.cls}" data-i="${i}">${esc(l.t)}</div>`).join('');
-  if (side) {
-    side.innerHTML = LYRICS.map((l, i) => `<div data-side="${i}">${esc(l.t)}</div>`).join('');
-  }
   box.classList.toggle('single', LYRICS.length === 1);
   lyricIdx = -1;
   const start = LYRICS.findIndex((l) => l.timeMs >= 0);
@@ -828,11 +821,13 @@ function setActiveLyric(i, instant) {
     const top = cur.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
     box.scrollTo({ top: top - box.clientHeight / 2 + cur.clientHeight / 2, behavior: instant ? 'auto' : 'smooth' });
   }
-  const side = $('#side-lyric');
-  if (side) {
-    $$('#side-lyric div').forEach((el, j) => el.classList.toggle('cur', j === i));
-    const sc = side.querySelector(`[data-side="${i}"]`);
-    if (sc) side.scrollTop = sc.offsetTop - side.clientHeight / 2 + sc.clientHeight / 2;
+  // 迷你播放条右侧：只显示当前这一行歌词，彩色渐变由 .mini-lyric.has 负责
+  const miniLyric = $('#mini-lyric');
+  if (miniLyric) {
+    const line = LYRICS[i];
+    const text = line && line.timeMs >= 0 ? line.t : '';
+    miniLyric.textContent = text;
+    miniLyric.classList.toggle('has', text.length > 0);
   }
 }
 
@@ -1293,7 +1288,13 @@ function guessTrackOf(g) {
  * 与音频缓存分开：这里只有 JSON，清理也不会影响已下载的歌。
  */
 const Snap = {
-  PREFIX: 'gy.snap.',
+  // 快照按账号隔离：换账号登录后，不能拿上一个账号的收藏/歌单快照冒充当前账号。
+  // 用 getter 动态取当前账号，所有 get/put/clear 自动落到各自的命名空间。
+  get PREFIX() {
+    let u = '';
+    try { u = GY.store.get(GY.KEY.user) || ''; } catch (e) { /* 忽略 */ }
+    return 'gy.snap.' + (u || 'anon') + '.';
+  },
   offline: false,
 
   put(key, obj) {
@@ -1742,21 +1743,22 @@ const Player = {
     loadLyrics(t);
     // 起播只更新底部小窗：全屏由用户点小窗自己决定
 
-    // 历史在起播时就记，不等播完——大部分人不会听完每一首
+    // 历史在起播时就记，不等播完——大部分人不会听完每一首。
+    // 走离线队列：断网也能记，联网自动补传。
     if (t.onlineId) {
-      GY.request('/api/v1/history/online', {
+      GY.write(`ohist:${t.onlineSource || ''}:${String(t.onlineId)}`, '/api/v1/history/online', {
         method: 'POST',
         body: JSON.stringify({
           source: t.onlineSource || '', songId: String(t.onlineId), title: t.title,
           artist: t.artist, album: t.album || '', cover: t.coverUrl || '',
           durationMs: t.durationMs || 0, quality: t.onlineQuality || '',
         }),
-      }).catch(() => {});
+      });
     } else {
-      GY.request(`/api/v1/history/${t.id}`, {
+      GY.write(`hist:${t.id}`, `/api/v1/history/${t.id}`, {
         method: 'POST',
         body: JSON.stringify({ positionMs: 0 }),
-      }).catch(() => {});
+      });
     }
     Library.history = [t, ...Library.history.filter((x) => String(x.id) !== String(t.id))].slice(0, 60);
     this.savePos(true);
@@ -2018,15 +2020,6 @@ const Player = {
     }
     $('#mini-title').textContent = t.title;
     $('#mini-artist').textContent = [t.artist, t.album].filter(Boolean).join(' · ');
-
-    // 桌面右栏
-    const sc = $('#side-cover');
-    if (sc) {
-      sc.style.cssText = coverStyle(t.hue, t.title.length);
-      sc.innerHTML = coverImg(t) + `<span class="glyph" style="font-size:34px">${esc(t.title.slice(0, 1))}</span>`;
-    }
-    $('#side-title').textContent = t.title;
-    $('#side-artist').textContent = t.artist;
 
     document.querySelectorAll('.lyric-title b').forEach((el) => { el.textContent = t.title; });
     document.querySelectorAll('.lyric-title span').forEach((el) => { el.textContent = t.artist; });
@@ -2453,6 +2446,10 @@ const GYConnect = {
       msg.textContent = `已连接 · ${hit.ms}ms`;
       this.close();
       updateConnLabel(`已连接 · ${hit.ms}ms`);
+      // 每次登录都清掉本账号的旧界面快照，强制从服务端全量拉取，
+      // 避免把手机端刚收藏/建歌单之前的那份本地旧数据显示出来。
+      // 快照现在按账号隔离（Snap.PREFIX 动态），清的只是当前账号，不误伤别的账号。
+      Snap.clear();
       await bootstrap();
     } catch (e) {
       msg.textContent = e.message;
@@ -2495,6 +2492,8 @@ async function bootstrap() {
   const access = await GY.request('/api/v1/system/library-access').catch(() => null);
   Library.locked = access ? !access.canReadLibrary : false;
   if (Library.locked) {
+    // 联网成功：先把断网期间攒下的写操作补传
+    await GY.flushPending();
     setTracks([]);
     Snap.put('tracks', { items: [] });
     Player.restore();
@@ -2514,6 +2513,9 @@ async function bootstrap() {
   }
 
   try {
+    // 联网成功：先补传断网期间攒下的写操作，再拉最新数据，
+    // 这样 loadLibrary 拿到的就是补传后的收藏/历史状态。
+    await GY.flushPending();
     // 服务端单页最多 500 条，默认 100。老代码只请求一次 200 条，
     // 曲库超过 200 首时后面的永远看不到，这里翻页拉全。
     const items = [];
@@ -2597,7 +2599,7 @@ async function downloadOnline(s, btn) {
   }
 }
 
-/** 收藏是"立即生效"的操作：先打服务端，再更新本地状态，失败就回滚不动。 */
+/** 收藏：本地立即生效、入离线队列，联网后自动补传（断网也能收藏）。 */
 async function toggleFav(id) {
   id = Number(id);
   const target = findTrack(id);
@@ -2606,12 +2608,8 @@ async function toggleFav(id) {
     return;
   }
   const on = !Library.favIds.has(id);
-  try {
-    await GY.request(`/api/v1/favorites/${id}`, { method: on ? 'PUT' : 'DELETE' });
-  } catch (e) {
-    updateConnLabel('收藏失败：' + e.message);
-    return;
-  }
+  // 先入队落本地再改界面：写失败不回滚，队列会在联网后补传
+  await GY.write(`fav:${id}`, `/api/v1/favorites/${id}`, { method: on ? 'PUT' : 'DELETE' });
 
   if (on) {
     Library.favIds.add(id);
@@ -3280,11 +3278,3 @@ renderHome();
 renderStats();
 renderConn(undefined);
 renderUser();
-{
-  const sc = $('#side-cover');
-  if (sc) {
-    sc.className = 'side-cover cover';
-    sc.setAttribute('style', coverStyle(268, 3));
-    sc.innerHTML = '<span class="glyph" style="font-size:34px">♪</span>';
-  }
-}

@@ -29,3 +29,7 @@ services/server/core-api
 
 # 构建时从 services/server/changelog.json 拷入，不单独维护
 clients/android/app/src/main/assets/changelog.json
+
+# Tauri 生成的 schema 与锁文件，不进仓库
+clients/windows/src-tauri/gen/
+clients/windows/src-tauri/Cargo.lock

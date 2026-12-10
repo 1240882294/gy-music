@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version   = "0.10.59"
+	version   = "0.10.72"
 	buildTime = "dev"
 )
 
@@ -356,10 +356,15 @@ func (a *App) routes() *Router {
 	r.Handle("POST", "/api/v1/import/playlist", true, a.handleImportPlaylist)
 
 	// 版本与更新
+	//
+	// check 保留鉴权（有 token 时能看到更准的版本信息），但 download / apk
+	// 必须公开：安装包本身就是对外分发的资源（GitHub Release 也是公开的），
+	// 而 <a href> 下载、后台「下载」按钮、各端分片下载器都没法可靠带 Authorization 头。
+	// 之前这两个接口走了鉴权，导致管理后台点「下载」和各端更新一律 HTTP 401。
 	r.Handle("GET", "/api/v1/system/update/check", true, a.handleUpdateCheck)
 	r.Handle("POST", "/api/v1/system/update/apply", true, a.handleUpdateApply)
-	r.Handle("GET", "/api/v1/system/update/download", true, a.handleUpdateDownload)
-	r.Handle("GET", "/api/v1/system/update/apk", true, a.handleUpdateApk)
+	r.Handle("GET", "/api/v1/system/update/download", false, a.handleUpdateDownload)
+	r.Handle("GET", "/api/v1/system/update/apk", false, a.handleUpdateApk)
 	r.Handle("GET", "/api/v1/system/changelog", true, a.handleChangelog)
 	r.Handle("GET", "/api/v1/system/notice", true, a.handleNotice)
 

@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.64';
+const APP_VERSION: string = '0.10.72';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -188,6 +188,12 @@ struct Index {
   @State searchNote: string = '';
   @State onlineBusy: string[] = [];
   @State tab: number = 0;              // 曲库 0..3，4 = 歌单目录
+  /**
+   * 曲库页签切换的过渡状态：内容淡入 + 轻微横向滑入。
+   * 只为盖住列表重建那一帧的顿挫，不参与任何数据 / 缓存 / 收藏逻辑。
+   */
+  @State libAnimOpacity: number = 1;
+  @State libAnimX: number = 0;
   /** 曲库页顶部那条搜索框：只过滤当前页签，不发请求，断网也能用 */
   @State libQuery: string = '';
   /**
@@ -597,7 +603,7 @@ struct Index {
       for (let i = 0; i < local.length; i++) merged.push(local[i]);
       const onlines: PlaylistOnlineItem[] = d.onlineItems === undefined ? [] : d.onlineItems;
       for (let i = 0; i < onlines.length; i++) merged.push(fromPlaylistOnline(onlines[i]));
-      this.plTracks = merged;
+      this.plTracks = this.orderPlTracks(p.id, merged);
     } catch (e) {
       promptAction.showToast({ message: (e as Error).message });
     }
@@ -617,7 +623,8 @@ struct Index {
         promptAction.showToast({ message: '这个歌单还没有歌' });
         return;
       }
-      this.playTrack(merged[0], merged);
+      const ordered = this.orderPlTracks(p.id, merged);
+      this.playTrack(ordered[0], ordered);
     } catch (e) {
       promptAction.showToast({ message: (e as Error).message });
     }
@@ -673,6 +680,9 @@ struct Index {
       this.connected = true;
       this.offline = false;
       this.msg = '';
+      // 联网后先把断网期间攒下的写操作补传，再拉最新数据，
+      // 这样 loadAll 拿到的就是补传后的状态，本地乐观改动和服务端一致。
+      await this.api.flushPending();
       await this.loadAll();
       this.loadChangelog();
       this.checkUpdateNow();
@@ -1058,6 +1068,7 @@ struct Index {
 
   removePlaylist(p: Playlist): void {
     this.api.deletePlaylist(p.id).then(() => {
+      this.store.dropPlaylist(p.id);
       if (this.plDetail !== null && this.plDetail.id === p.id) {
         this.plDetail = null;
         this.plTracks = [];
@@ -1282,6 +1293,29 @@ struct Index {
     return false;
   }
 
+  /**
+   * 「喜欢」页签的完整列表 = 在线收藏 + 本地收藏。
+   *
+   * 以前这里只读本地 favorites，在线收藏只存在 onlineFavSongs 里、仅用于点亮
+   * 红心，从不进任何列表——所以在线歌点了红心、红心亮了，但「喜欢」里永远
+   * 看不到那首歌。现在把两份合起来：在线收藏服务端按 created_at DESC 返回
+   * （最新在前），放在最前面，刚收藏的在线歌就是第 1 个；本地收藏上一轮已改成
+   * 新收藏插最前，接在后面。用 trackKey 去重（在线 'on:source:id' 与本地数字
+   * id 天然不冲突）。两份都是 @State，收藏后会自动重算，红心和列表一次到位。
+   */
+  allFavorites(): Track[] {
+    const out: Track[] = [];
+    for (let i = 0; i < this.onlineFavSongs.length; i++) {
+      const t = fromOnlineSong(this.onlineFavSongs[i]);
+      if (this.indexOf(out, t) < 0) out.push(t);
+    }
+    for (let i = 0; i < this.favorites.length; i++) {
+      const t = this.favorites[i];
+      if (this.indexOf(out, t) < 0) out.push(t);
+    }
+    return out;
+  }
+
   async toggleFav(t: Track): Promise<void> {
     if (online(t)) {
       const on = this.isOnlineFav(t);
@@ -1314,9 +1348,25 @@ struct Index {
         next.push(t.id);
       }
       this.favIds = next;
-      this.api.favorites(500).then((f: Track[]) => {
-        this.favorites = f;
-      }).catch(() => {});
+      /*
+       * 「喜欢」页签和首页计数读的是 this.favorites，不是 favIds。以前这里只更新
+       * favIds（红心立刻亮），favorites 靠一次异步 favorites() 慢慢刷——那次请求
+       * 一旦失败落到缓存快照，拿回来的还是旧列表，就成了「红心亮了、喜欢里却没
+       * 这首歌」。现在按已知结果同步维护 favorites：新收藏插到最前（与服务端
+       * ORDER BY created_at DESC 一致），取消则移除，红心和列表一次到位，不赌网络。
+       */
+      const favs: Track[] = [];
+      if (on) {
+        for (let i = 0; i < this.favorites.length; i++) {
+          if (this.favorites[i].id !== t.id) favs.push(this.favorites[i]);
+        }
+      } else {
+        favs.push(t);
+        for (let i = 0; i < this.favorites.length; i++) {
+          if (this.favorites[i].id !== t.id) favs.push(this.favorites[i]);
+        }
+      }
+      this.favorites = favs;
       if (this.current !== null && trackKey(this.current) === trackKey(t)) {
         this.player.setFavoriteState(!on);
       }
@@ -1535,6 +1585,39 @@ struct Index {
     }
   }
 
+  /**
+   * 歌单里认人的稳定 key：在线歌只用 source+songId，不带音质。
+   * 服务端记的就是这两个字段，音质是后探测出来的，带进来会匹配不上。
+   */
+  private plKey(t: Track): string {
+    if (online(t)) return 'on:' + str(t.onlineSource) + ':' + str(t.onlineId);
+    return 'lo:' + t.id;
+  }
+
+  /**
+   * 按客户端记下来的加入顺序重排歌单曲目：刚加的在最前，旧的往下叠。
+   * 服务端 position 已经把每组的新歌排到第一，但鸿蒙端把「本地曲目」和
+   * 「在线曲目」分两段拼，在线新歌会掉到本地那段的后面；这份本地顺序
+   * 跨两段统一排序，补上这个缺口。别的端加的、导入的曲目（本地没记录）
+   * 保持服务端返回顺序，排在后面。
+   */
+  private orderPlTracks(plId: number, merged: Track[]): Track[] {
+    const ord = this.store.playlistOrder(plId);
+    if (ord.length === 0) return merged;
+    const out: Track[] = [];
+    for (let i = 0; i < ord.length; i++) {
+      for (let j = 0; j < merged.length; j++) {
+        if (this.plKey(merged[j]) === ord[i] && out.indexOf(merged[j]) < 0) {
+          out.push(merged[j]);
+        }
+      }
+    }
+    for (let j = 0; j < merged.length; j++) {
+      if (out.indexOf(merged[j]) < 0) out.push(merged[j]);
+    }
+    return out;
+  }
+
   /** 在线歌走 online-items，本地歌走 items：负 id 丢给本地接口只会回「trackId 必填」 */
   async putTrackInPlaylist(plId: number, t: Track): Promise<void> {
     if (online(t)) {
@@ -1552,6 +1635,8 @@ struct Index {
     } else {
       await this.api.addToPlaylist(plId, t.id);
     }
+    // 记住「这首歌刚加进这个歌单」，打开歌单时据此把它排到最前
+    this.store.notePlaylistAdd(plId, this.plKey(t));
   }
 
   async addToPlaylist(pl: Playlist): Promise<void> {
@@ -2834,7 +2919,7 @@ struct Index {
           Text('♥').fontSize(18).fontColor('#F472B6')
           Column({ space: 2 }) {
             Text('喜欢').fontSize(13).fontColor('#ECECF1')
-            Text(this.favorites.length + ' 首').fontSize(10).fontColor('#8B8B98')
+            Text(this.allFavorites().length + ' 首').fontSize(10).fontColor('#8B8B98')
           }
           .alignItems(HorizontalAlign.Start)
         }
@@ -2887,7 +2972,7 @@ struct Index {
             .fontSize(19)
             .fontWeight(FontWeight.Medium)
             .fontColor('#ECECF1')
-          Text('曲库 ' + this.tracks.length + ' 首 · 喜欢 ' + this.favorites.length + ' 首')
+          Text('曲库 ' + this.tracks.length + ' 首 · 喜欢 ' + this.allFavorites().length + ' 首')
             .fontSize(11)
             .fontColor('#8B8B98')
         }
@@ -3043,11 +3128,19 @@ struct Index {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 8 })
 
+        // 页签内容包一层动画容器：切页签时整块淡入 + 轻微横向滑入，
+        // 把列表重建那一帧的顿挫盖过去。属性挂在这一层，不碰内部列表逻辑。
+        Column() {
         if (this.tab === 4) {
           this.LibraryPlaylists()
         } else {
           // 用 List + 单个 ListItem 而不是 Scroll：Scroll 在内容比屏幕短时会把内容
           // 垂直居中，歌少的时候列表会从半屏开始，看着像页面空了。List 永远从顶部排。
+          //
+          // 重要：这段必须内联在 build 里，不能抽成 @Builder(hits: Track[]) 按值传参。
+          // ArkUI 对按值传参的 Builder 不建立响应式依赖，tab/favIds/favorites 变化后
+          // 列表不会重绘——0.10.67 踩过这个坑：页签切不动、红心不亮不灭、喜欢不刷新。
+          // libHits() 无搜索词时直接返回数组引用（O(1)），多次调用并不卡，先保证正确。
           List() {
             ListItem() {
               Column() {
@@ -3083,10 +3176,33 @@ struct Index {
           .width('100%')
           .scrollBar(BarState.Off)
         }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .opacity(this.libAnimOpacity)
+        .translate({ x: this.libAnimX, y: 0 })
       }
     }
     .width('100%')
     .layoutWeight(1)
+  }
+
+  /**
+   * 切曲库页签：先就地换数据，再把内容区从「淡出 + 轻微偏位」补间回正常，
+   * 用一段短过渡盖住列表重建的顿挫。位移方向跟随页签序号——往右切就从右滑入，
+   * 往左切从左滑入，像翻页。纯视觉，不碰 libSource / libHits / 收藏 / 缓存。
+   */
+  switchLibTab(idx: number): void {
+    if (idx === this.tab) return;
+    const dir: number = idx > this.tab ? 1 : -1;
+    // 先落到动画起点（无动画），紧接着 animateTo 补回终点
+    this.tab = idx;
+    this.libAnimOpacity = 0.35;
+    this.libAnimX = 14 * dir;
+    animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.libAnimOpacity = 1;
+      this.libAnimX = 0;
+    });
   }
 
   /** 当前页签的名字，搜索框的提示语要用 */
@@ -3100,7 +3216,8 @@ struct Index {
 
   /** 当前页签的全部曲目（未过滤） */
   libSource(): Track[] {
-    if (this.tab === 1) return this.favorites;
+    // 「喜欢」= 在线收藏 + 本地收藏。在线收藏只点亮过红心，以前从没进过列表。
+    if (this.tab === 1) return this.allFavorites();
     if (this.tab === 2) return this.history;
     if (this.tab === 3) return this.daily;
     return this.tracks;
@@ -3254,7 +3371,7 @@ struct Index {
       .borderRadius(20)
       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
       .onClick(() => {
-        this.tab = idx;
+        this.switchLibTab(idx);
       })
   }
 
@@ -3405,7 +3522,7 @@ struct Index {
               this.StatCell('♫', '曲库', this.tracks.length, () => {
                 this.openLibrary(0);
               })
-              this.StatCell('♥', '喜欢', this.favorites.length, () => {
+              this.StatCell('♥', '喜欢', this.allFavorites().length, () => {
                 this.openLibrary(1);
               })
               this.StatCell('◷', '最近', this.history.length, () => {
@@ -4451,7 +4568,45 @@ struct Index {
       .edgeEffect(EdgeEffect.Spring)
 
       Column() {
-        // 进度（和安卓同序：先进度条，技术信息在它下面）
+        // 技术信息 + 音质切换：唯一要挪到进度条上方的那一行。
+        // 用户反馈鸿蒙这行字偏小，从 11vp 放大到 13vp；其余（时间、控制键）保持原位。
+        Row() {
+          Text(this.infoLine())
+            .fontSize(13)
+            .fontColor('#9A9AA8')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.current !== null && online(this.current)) {
+            Text('音质 ' + this.qualityText() + '  ⇄')
+              .fontSize(13)
+              .fontColor('#C4B5FD')
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(10)
+              .backgroundColor('#24C4B5FD')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.switchQuality();
+              })
+          } else if (this.current !== null) {
+            Text('本地')
+              .fontSize(9)
+              .fontColor('#6B6B78')
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(9)
+              .backgroundColor('#0DFFFFFF')
+              .margin({ left: 8 })
+              .onClick(() => {
+                this.openDetail(this.current as Track, this.queue);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 26, right: 22, top: 6, bottom: 2 })
+        .justifyContent(FlexAlign.Center)
+
+        // 进度条 + 时间行：只挪了上面那行技术信息到进度条上方，进度条和时间留在原位
         Column() {
           Slider({
             value: this.dragging ? this.dragMs : this.posMs,
@@ -4485,47 +4640,10 @@ struct Index {
               .fontColor('#7E7E8C')
           }
           .width('100%')
-          .padding({ top: 3 })
+          .padding({ left: 4, right: 4, top: 3 })
         }
         .width('100%')
-        .padding({ left: 18, right: 18, top: 2 })
-
-        // 技术信息 + 音质切换（进度下方，9.5vp，和安卓一致）
-        Row() {
-          Text(this.infoLine())
-            .fontSize(11)
-            .fontColor('#8B8B98')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          if (this.current !== null && online(this.current)) {
-            Text('音质 ' + this.qualityText() + '  ⇄')
-              .fontSize(11)
-              .fontColor('#C4B5FD')
-              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-              .borderRadius(10)
-              .backgroundColor('#24C4B5FD')
-              .margin({ left: 8 })
-              .onClick(() => {
-                this.switchQuality();
-              })
-          } else if (this.current !== null) {
-            Text('本地')
-              .fontSize(9)
-              .fontColor('#6B6B78')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(9)
-              .backgroundColor('#0DFFFFFF')
-              .margin({ left: 8 })
-              .onClick(() => {
-                this.openDetail(this.current as Track, this.queue);
-              })
-          }
-        }
-        .width('100%')
-        .padding({ left: 26, right: 22, top: 6, bottom: 2 })
-        .justifyContent(FlexAlign.Center)
+        .padding({ left: 18, right: 18, top: 6 })
 
         // 主控制：播放模式 / 上一首 / 播放 / 下一首 / 当前播放列表
         // 整排比之前大一号：点击区 54（原来是 46），播放键 68。
@@ -4620,7 +4738,6 @@ struct Index {
         .width('100%')
         .justifyContent(FlexAlign.SpaceEvenly)
         .padding({ left: 4, right: 4, top: 2 })
-
 
         Blank().height(8)
       }

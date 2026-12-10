@@ -94,14 +94,14 @@ body {
   grid-template-rows: 40px 1fr auto auto;
   grid-template-areas: "status" "screens" "minibar" "dock";
 }
-/* 桌面 */
+/* 桌面：右侧「正在播放」栏已移除，主内容直接铺到边缘 */
 .device.desktop {
   width: min(1280px, 100%); height: 800px; border-radius: 18px;
-  grid-template-columns: 216px 1fr 300px;
+  grid-template-columns: 216px 1fr;
   grid-template-rows: 1fr 84px;
   grid-template-areas:
-    "rail screens side"
-    "rail minibar minibar";
+    "rail screens"
+    "rail minibar";
 }
 
 .statusbar {
@@ -645,8 +645,19 @@ body {
 }
 .minibar:hover { border-color: rgba(255, 255, 255, .16); }
 .cover.sm { width: 38px; height: 38px; border-radius: 11px; }
-.mini-meta { flex: 1; min-width: 0; }
+.mini-meta { flex: 0 1 auto; min-width: 0; max-width: 34%; }
 .mini-meta b { display: block; font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 迷你条右侧空白区：当前行歌词，彩色渐变，一次只显示一行 */
+.mini-lyric {
+  flex: 1; min-width: 0; margin-left: 8px; text-align: center;
+  font-size: 13.5px; font-weight: 650; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: rgba(255, 255, 255, .28); transition: opacity .25s;
+}
+.mini-lyric.has {
+  background: linear-gradient(92deg, #ddd6fe, #a78bfa 45%, #7dd3fc);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
 .play-fab.sm { width: 34px; height: 34px; background: linear-gradient(135deg, #b49cff, #7c5cf5); color: #fff; }
 .play-fab.sm svg { width: 16px; height: 16px; }
 
@@ -704,22 +715,7 @@ body {
 @keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(74, 222, 128, 0); } 100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); } }
 .rail-user { font-size: 12.5px; color: var(--dim); padding: 0 10px; }
 
-.device.desktop .side {
-  grid-area: side; display: flex; flex-direction: column; gap: 14px;
-  padding: 24px 20px; border-left: 1px solid rgba(255, 255, 255, .06);
-  background: rgba(255, 255, 255, .018); overflow: hidden;
-}
-.side-tabs { display: flex; gap: 16px; font-size: 13px; }
-.side-tabs b { font-weight: 600; }
-.side-cover { width: 100%; max-width: 232px; aspect-ratio: 1; border-radius: 18px; }
-.side-meta b { display: block; font-size: 15px; font-weight: 600; }
-.side-meta span { font-size: 12px; }
-.side-lyric { flex: 1; overflow: hidden; font-size: 13px; line-height: 2; color: rgba(255, 255, 255, .4); }
-.side-lyric div { transition: .3s; }
-.side-lyric div.cur {
-  background: linear-gradient(92deg, #ddd6fe, #a78bfa 45%, #7dd3fc);
-  -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 650;
-}
+/* 右侧「正在播放」栏已整体移除，这里的旧样式不再使用 */
 
 .device.desktop .dock { display: none; }
 .device.desktop .minibar {
@@ -972,9 +968,7 @@ body {
 .device.desktop .queue-list { max-height: 236px; }
 .device.desktop .now-head { max-width: 980px; padding: 14px 34px 4px; }
 
-/* 进入全屏播放页时，桌面右栏（正在播放摘要）就重复了，让内容区接管整块宽度 */
-.device.desktop.in-now { grid-template-columns: 216px 1fr; grid-template-areas: "rail screens" "rail minibar"; }
-.device.desktop.in-now .side { display: none; }
+/* 进入全屏播放页时内容区接管整块宽度 */
 .device.desktop.in-now .now-scroll { max-width: 1040px; }
 .device.desktop.in-now .now-head { max-width: 1040px; }
 
@@ -1102,8 +1096,6 @@ body.app-window .device.desktop { width: 100%; height: 100vh; }
 }
 .row-play:hover { background: rgba(167, 139, 250, .18); color: #d8ccff; }
 
-.side-tabs [data-sidetab] { cursor: pointer; color: var(--dim); transition: .15s; }
-.side-tabs [data-sidetab].on { color: var(--text); font-weight: 600; }
 .detail-cover { width: 100%; max-width: 232px; aspect-ratio: 1; border-radius: 18px; }
 .detail-meta b { display: block; font-size: 16px; font-weight: 600; margin-bottom: 4px; }
 .detail-meta span { font-size: 12px; }
@@ -1122,12 +1114,6 @@ body.app-window .device.desktop { width: 100%; height: 100vh; }
   border: 1px solid rgba(240, 163, 94, .35); border-radius: 20px; padding: 2px 9px; margin-left: 8px;
 }
 .snap-note { font-size: 11px; color: var(--dim-2); }
-
-#side-now, #side-detail { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; }
-#side-detail.hidden, #side-now.hidden { display: none; }
-
-.side-tabs b, .side-tabs span { color: var(--dim); font-weight: 400; }
-.side-tabs [data-sidetab].on { color: var(--text); font-weight: 600; }
 
 /* ---------------------------------------------------------------- 黑胶唱片 */
 

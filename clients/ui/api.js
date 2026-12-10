@@ -118,6 +118,8 @@ const GY = (() => {
     });
     store.set(KEY.token, r.token);
     store.set(KEY.user, r.user);
+    // 账号变了：把 outbox 切到这个账号自己的队列，别重放上一个账号的待写操作
+    loadPending();
     // 显示名是给人看的（首页问候、侧栏），账号名只用来登录
     store.set('gy.displayName', r.displayName || '');
     // 角色决定界面上能不能看到「删服务器」这类高危操作
@@ -152,9 +154,11 @@ const GY = (() => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeout);
       const t0 = performance.now();
+      // headers 可以是对象，也可以按 URL 动态生成（只对自家地址带 token）
+      const h = typeof headers === 'function' ? headers(u) : headers;
       try {
         const r = await fetch(u, {
-          headers: { ...headers, Range: 'bytes=0-0' },
+          headers: { ...h, Range: 'bytes=0-0' },
           signal: ctrl.signal, cache: 'no-store',
         });
         if (!r.ok && r.status !== 206) throw new Error(String(r.status));
@@ -247,22 +251,39 @@ const GY = (() => {
 
     // 候选顺序：自己的服务器 → 加速源 → GitHub 原站
     // 服务器往往有更好的线路，首包时间最短；加速源兜底。
+    // 只有自家地址才需要 token（兼容尚未公开的旧服务端）；加速源 / GitHub
+    // 是公开资源，绝不能把 token 发过去。
+    const ownBase = (base || '').replace(/\/$/, '');
     const urls = [];
-    if (base && asset.name) {
-      urls.push(`${base}/api/v1/system/update/download?platform=${encodeURIComponent(asset.platform)}&arch=${encodeURIComponent(asset.arch || '')}`);
+    if (ownBase && asset.name) {
+      urls.push(`${ownBase}/api/v1/system/update/download?platform=${encodeURIComponent(asset.platform)}&arch=${encodeURIComponent(asset.arch || '')}`);
     }
     for (const p of info.sources || []) urls.push(p + asset.url);
     urls.push(asset.url);
 
-    const ranked = await raceSources(urls);
-    return { ...info, asset, ready: true, best: ranked[0]?.url || urls[0], ranked };
+    const ranked = await raceSources(urls, 2500, (u) => (u.startsWith(ownBase) ? ownHeaders() : {}));
+    // raceSources 只返回 {url,ms}，headers 由下载时按 URL 重新推导
+    const best = ranked[0]?.url || urls[0];
+    return { ...info, asset, ready: true, best, ranked, ownBase };
+  }
+
+  // 只对自家服务器地址附带 token；其余返回空头。
+  function ownHeaders() {
+    const t = store.get(KEY.token);
+    return t ? { Authorization: 'Bearer ' + t } : {};
+  }
+  function tokenFor(u) {
+    const ownBase = (store.get(KEY.server) || '').replace(/\/$/, '');
+    return ownBase && u.startsWith(ownBase) ? ownHeaders() : {};
   }
 
   async function downloadUpdate(update, onProgress) {
+    // raceSources 头是探测时用的；下载时用 best 重新推导，避免把 token 带去第三方源
     const blob = await downloadChunked(update.best, {
       size: update.asset.size,
       concurrency: 8,
       onProgress,
+      headers: tokenFor(update.best),
     });
     if (update.asset.sha256) {
       const got = await sha256Hex(blob);
@@ -289,6 +310,76 @@ const GY = (() => {
     return '';
   }
 
+  /* ---------------- 离线写队列（outbox） ----------------
+   * 本地优先：幂等写操作（收藏/历史/加删歌单曲目等）先落 localStorage，
+   * 再尝试发往服务端；断网就留在队列里，联网后由 flushPending 自动补传。
+   * 所有入队接口服务端都做了去重，重放不会产生重复数据。
+   * 创建歌单非幂等（依赖服务端返回的 id），不入队，仍要求在线。
+   */
+  // outbox 按账号隔离：换账号登录时，绝不能把上一个账号攒下的写操作
+  // 以新账号身份重放到服务端（那会把新账号的收藏/歌单覆盖成旧账号的状态）。
+  function pendingKey() {
+    const u = store.get(KEY.user) || 'anon';
+    return 'gy.pendingWrites.' + u;
+  }
+  let pending = [];
+  function loadPending() {
+    try { pending = JSON.parse(store.get(pendingKey(), '[]')) || []; } catch { pending = []; }
+  }
+  loadPending();
+  let flushing = false;
+
+  function savePending() {
+    store.set(pendingKey(), JSON.stringify(pending));
+  }
+
+  function pendingCount() { return pending.length; }
+
+  // 入队一条写操作。同 key 只保留最新一条，避免断网期间反复点导致队列膨胀。
+  async function enqueue(key, path, opts) {
+    pending = pending.filter((w) => w.key !== key);
+    pending.push({
+      key,
+      path,
+      method: opts.method || 'GET',
+      body: opts.body === undefined ? '' : opts.body,
+      at: Date.now(),
+    });
+    savePending();
+    await flushPending();
+  }
+
+  // 补传所有待办。逐条串行，成功的划掉，失败的保留等下次。
+  // 返回本次成功条数。flushing 防止并发写重复发送同一批。
+  async function flushPending() {
+    if (flushing || pending.length === 0) return 0;
+    flushing = true;
+    let sent = 0;
+    try {
+      const remain = [];
+      for (const w of pending) {
+        try {
+          await request(w.path, { method: w.method, body: w.body, _fromOutbox: true });
+          sent++;
+        } catch {
+          // 网络错误、业务错误都保留：幂等接口重试安全；
+          // 反代网关拦截尤其要留着，放行 /api/ 后能自动补上。
+          remain.push(w);
+        }
+      }
+      pending = remain;
+      savePending();
+    } finally {
+      flushing = false;
+    }
+    return sent;
+  }
+
+  // 幂等写操作统一入口：先入队落本地，再尝试发送。断网不抛错。
+  async function write(key, path, opts = {}) {
+    await enqueue(key, path, opts);
+  }
+
   /* ---------------- 导出 ---------------- */
 
   return {
@@ -300,6 +391,7 @@ const GY = (() => {
     setCandidates: (list) => store.set(KEY.candidates, JSON.stringify(list)),
     isAdmin: () => (store.get('gy.role') || 'user') === 'admin',
     request, login, relogin,
+    write, flushPending, pendingCount,
     raceSources, downloadChunked, checkUpdate, downloadUpdate, sha256Hex,
   };
 })();

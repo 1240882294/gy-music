@@ -344,14 +344,24 @@ func (a *App) handlePlaylistAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 新歌默认插到歌单最前面：position 取「当前最小值 - 批量数量」。
+	// 基线只能在循环外算一次；放进循环里每插一首 min 都会变小，批量顺序会反过来。
+	// 批量内保持传入顺序：第一首拿到最小的 position，排在最顶部。
+	// 三端（鸿蒙 / 安卓 / Windows）都走这个接口，改这里即可同时生效。
+	var basePos int
+	if err := a.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(min(position), 0) FROM playlist_items WHERE playlist_id = $1`, id).
+		Scan(&basePos); err != nil {
+		writeErr(w, 500, "db_error", err.Error())
+		return
+	}
 	// 不存在的曲目直接跳过，不因为一首歌让整批失败
-	for _, tid := range uniq {
+	for i, tid := range uniq {
 		if _, err := a.db.ExecContext(r.Context(), `
 			INSERT INTO playlist_items (playlist_id, track_id, position)
-			SELECT $1, $2,
-			       COALESCE((SELECT max(position) FROM playlist_items WHERE playlist_id = $1), 0) + 1
+			SELECT $1, $2, $3
 			WHERE EXISTS (SELECT 1 FROM tracks WHERE id = $2)
-			ON CONFLICT (playlist_id, track_id) DO NOTHING`, id, tid); err != nil {
+			ON CONFLICT (playlist_id, track_id) DO NOTHING`, id, tid, basePos-len(uniq)+i); err != nil {
 			writeErr(w, 500, "db_error", err.Error())
 			return
 		}
@@ -510,7 +520,7 @@ func (a *App) handlePlaylistAddOnline(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO playlist_online_items
 			(playlist_id, source, song_id, title, artist, album, cover, duration_ms, quality, position)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
-		        COALESCE((SELECT max(position) FROM playlist_online_items WHERE playlist_id = $1), 0) + 1)
+		        COALESCE((SELECT min(position) FROM playlist_online_items WHERE playlist_id = $1), 0) - 1)
 		ON CONFLICT (playlist_id, source, song_id) DO NOTHING`,
 		id, in.Source, in.SongID, in.Title, in.Artist, in.Album, in.Cover, in.DurationMs, in.Quality); err != nil {
 		writeErr(w, 500, "db_error", err.Error())

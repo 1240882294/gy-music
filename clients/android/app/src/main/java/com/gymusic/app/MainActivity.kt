@@ -174,6 +174,8 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.BarChart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -753,11 +755,15 @@ private fun Root(controller: MediaController?) {
      * 收藏要合并两个来源：曲库里的歌在 favorites 表，网络歌在 online_favorites。
      * 只拉前一个的话，重启 App 后网络歌的爱心会全灭。
      */
-    suspend fun reloadFavs() {
-        val local = runCatching { api.favorites() }.getOrDefault(emptyList())
-        val online = runCatching { api.onlineFavs() }.getOrDefault(emptyList()).map { it.toTrack() }
+    suspend fun reloadFavs() = coroutineScope {
+        // 三个请求彼此独立，串行等会明显拖慢「喜欢」tab 的进入速度；并行拉取。
+        val localD = async(Dispatchers.IO) { runCatching { api.favorites() }.getOrDefault(emptyList()) }
+        val onlineD = async(Dispatchers.IO) { runCatching { api.onlineFavs() }.getOrDefault(emptyList()).map { it.toTrack() } }
+        val idsD = async(Dispatchers.IO) { runCatching { api.favoriteIds() }.getOrDefault(emptySet()) }
+        val local = localD.await()
+        val online = onlineD.await()
+        val ids = idsD.await()
         favorites = local + online
-        val ids = runCatching { api.favoriteIds() }.getOrDefault(emptySet())
         favIds = ids + online.map { it.id }
     }
 
@@ -846,10 +852,13 @@ private fun Root(controller: MediaController?) {
         }
     }
 
-    /** 网络恢复后手动重试：把首屏几块整体再拉一遍。 */
+    /** 网络恢复后手动重试：先把离线写队列补传，再把首屏几块整体拉一遍。 */
     fun retryOnline() {
         error = ""
         scope.launch {
+            // 先补传断网期间攒下的写操作，再拉最新数据，
+            // 这样 reloadFavs/reloadPlaylists 拿到的就是补传后的状态
+            api.flushPending()
             if (!libLocked) {
                 runCatching { api.tracksAll() }.onSuccess { tracks = it }
                 reloadFavs()
@@ -899,6 +908,9 @@ private fun Root(controller: MediaController?) {
             api.offlineGuess()?.let { if (it.items.isNotEmpty()) guess = it }
         }
 
+        // 联网成功后先补传断网期间攒下的写操作，再拉最新数据，
+        // 这样下面的 reloadFavs 等拿到的就是补传后的状态。
+        api.flushPending()
         runCatching { api.tracksAll() }
             .onSuccess { tracks = it }
             .onFailure {
@@ -1081,7 +1093,16 @@ private fun Root(controller: MediaController?) {
 
     LaunchedEffect(tab, loggedIn) {
         if (!loggedIn) return@LaunchedEffect
-        tabLoading = true
+        // 切 tab 不挡界面：本地已经有数据就先显示（启动/重试时已铺过磁盘快照），
+        // 网络在后台静默刷新，只有本地确实空着才转圈。这样点「喜欢/最近/歌单」秒进，
+        // 不会因为一次慢请求就一直转圈。
+        val emptyLocal = when (tab) {
+            1 -> favorites.isEmpty()
+            2 -> history.isEmpty()
+            3 -> daily.isEmpty()
+            else -> false
+        }
+        tabLoading = emptyLocal
         val r = when (tab) {
             1 -> runCatching { reloadFavs() }
             2 -> runCatching { api.history() }.onSuccess { history = it }
@@ -1090,7 +1111,8 @@ private fun Root(controller: MediaController?) {
         }
         if (tab != 0) {
             r.onFailure {
-                error = "加载失败：${it.message}"
+                // 本地有数据显示时不弹红色错误打断；只有空列表才提示
+                if (emptyLocal) error = "加载失败：${it.message}"
                 Logs.add("library", "tab=$tab ${it.message}")
             }
         }
@@ -3370,8 +3392,51 @@ private fun NowPlayingScreen(
             }
         }
 
-        // 进度：拖动时先只动 UI，松手才 seek，避免一路抖
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 2.dp)) {
+        // 技术信息 + 音质切换：唯一要挪到进度条上方的那一行。
+        // 用户反馈安卓这行字放大太多、信息显示不全，从 9.5sp 缩回 8.sp。
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 26.dp, end = 22.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                infoLineOf(track, detail, onlineInfo),
+                color = Color.White.copy(alpha = 0.42f),
+                fontSize = 8.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            if (track.online) {
+                Text(
+                    "音质 ${qualityTextOf(track)}  ⇄",
+                    color = GYPrimary,
+                    fontSize = 8.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(GYPrimary.copy(alpha = 0.14f))
+                        .clickable { onQuality() }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            } else {
+                Text(
+                    "本地",
+                    color = Color.White.copy(alpha = 0.35f),
+                    fontSize = 9.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .clickable { onOpenDetail() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        // 进度条 + 时间行：只挪了上面那行技术信息到进度条上方，进度条和时间留在原位。
+        // 拖动时先只动 UI，松手才 seek，避免一路抖。
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 6.dp)) {
             Slider(
                 value = showMs.toFloat().coerceIn(0f, durMs.coerceAtLeast(1).toFloat()),
                 onValueChange = { dragging = true; dragMs = it.toLong() },
@@ -3387,49 +3452,12 @@ private fun NowPlayingScreen(
                     inactiveTrackColor = Color.White.copy(alpha = 0.16f),
                 ),
             )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 DimText(fmtMs(showMs), 10)
                 DimText(fmtMs(durMs), 10)
-            }
-            // 技术信息一行 + 在线音质切换（与鸿蒙端同款，放在进度下面，不抢视觉）
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 26.dp, end = 22.dp, top = 6.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    infoLineOf(track, detail, onlineInfo),
-                    color = Color.White.copy(alpha = 0.42f),
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                if (track.online) {
-                    Text(
-                        "音质 ${qualityTextOf(track)}  ⇄",
-                        color = GYPrimary,
-                        fontSize = 9.5.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(GYPrimary.copy(alpha = 0.14f))
-                            .clickable { onQuality() }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                } else {
-                    Text(
-                        "本地",
-                        color = Color.White.copy(alpha = 0.35f),
-                        fontSize = 9.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .clickable { onOpenDetail() }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
             }
         }
 

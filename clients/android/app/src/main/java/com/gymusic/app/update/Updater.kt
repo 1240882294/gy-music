@@ -35,6 +35,26 @@ object Updater {
     private const val CONCURRENCY = 6
     private const val CHUNK = 64 * 1024
 
+    // 服务端自家地址需要带 token（老版本服务端下载接口仍要求鉴权）；
+    // 加速源 / GitHub 是公开资源，绝不能把 token 发过去。
+    // 由调用方在发起更新前用当前账号令牌设置，仅对 ownBase 前缀的请求附带。
+    @Volatile
+    private var ownBase: String = ""
+    @Volatile
+    private var token: String = ""
+
+    fun configure(ownBase: String, token: String) {
+        this.ownBase = ownBase.trimEnd('/')
+        this.token = token
+    }
+
+    private fun Request.Builder.maybeAuth(url: String): Request.Builder {
+        if (token.isNotBlank() && ownBase.isNotBlank() && url.startsWith(ownBase)) {
+            this.header("Authorization", "Bearer $token")
+        }
+        return this
+    }
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -55,7 +75,7 @@ object Updater {
                         .callTimeout(6, TimeUnit.SECONDS)
                         .build()
                     client.newCall(
-                        Request.Builder().url(u).header("Range", "bytes=0-0").build(),
+                        Request.Builder().url(u).header("Range", "bytes=0-0").maybeAuth(u).build(),
                     ).execute().use { r ->
                         // 206 分片；200 也说明能连通（只是不支持 Range）；416 说明 Range 超范围，同样活着
                         r.code == 206 || r.code == 200 || r.code == 416
@@ -109,7 +129,7 @@ object Updater {
 
         if (!rangeOk || size <= 0) {
             // 不支持分片（或不知道总长）：单连接流式，边读边报进度
-            http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            http.newCall(Request.Builder().url(url).maybeAuth(url).build()).execute().use { r ->
                 if (!r.isSuccessful) throw RuntimeException("HTTP ${r.code}")
                 val total = size.takeIf { it > 0 } ?: (r.body?.contentLength() ?: -1L)
                 val done = AtomicLong(0)
@@ -165,7 +185,7 @@ object Updater {
     /** 探一次这个地址吃不吃 Range。多数 CDN 吃，个别代理会把 Range 丢掉返回整包。 */
     private fun supportsRange(url: String): Boolean = try {
         http.newCall(
-            Request.Builder().url(url).header("Range", "bytes=0-0").build(),
+            Request.Builder().url(url).header("Range", "bytes=0-0").maybeAuth(url).build(),
         ).execute().use { it.code == 206 }
     } catch (e: Exception) {
         false
@@ -188,6 +208,7 @@ object Updater {
                 val req = Request.Builder()
                     .url(url)
                     .header("Range", "bytes=$start-$end")
+                    .maybeAuth(url)
                     .build()
                 http.newCall(req).execute().use { r ->
                     if (r.code != 206 && r.code != 200) throw RuntimeException("HTTP ${r.code}")

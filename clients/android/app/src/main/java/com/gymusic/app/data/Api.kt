@@ -35,6 +35,27 @@ class Api {
     var offline by mutableStateOf(false)
         private set
 
+    /**
+     * 离线写队列：幂等写操作（收藏/历史/加删歌单曲目等）先落本地，
+     * 联网成功后自动补传。用 OfflineCache 持久化，按账号前缀隔离。
+     * 服务端这些接口都做了去重，重放不会产生重复数据。
+     */
+    private data class PendingWrite(
+        val key: String,
+        val method: String,
+        val path: String,
+        val body: String, // JSON 字符串，空串表示无 body
+        val at: Long,
+    )
+
+    private val pendingLock = Any()
+    private var pending: MutableList<PendingWrite> = mutableListOf()
+    private var pendingLoaded = false
+    private var flushing = false
+
+    /** outbox 按账号隔离：换号登录不能把上一个人的待传操作发出去 */
+    private fun pendingKey(): String = "pending_writes_${Store.user}"
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -144,6 +165,105 @@ class Api {
             if (e is java.io.IOException) offline = true
             Logs.add("http", "$method $path 失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim())
             throw e
+        }
+    }
+
+    /* ------------------------------------------------------------ 离线写队列 */
+
+    private fun loadPending() {
+        if (pendingLoaded) return
+        pendingLoaded = true
+        val raw = OfflineCache.get(pendingKey()) ?: return
+        try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<PendingWrite>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(PendingWrite(
+                    o.optString("key"), o.optString("method"), o.optString("path"),
+                    o.optString("body"), o.optLong("at"),
+                ))
+            }
+            pending = list
+        } catch (e: Exception) {
+            pending = mutableListOf()
+        }
+    }
+
+    private fun savePending() {
+        try {
+            val arr = JSONArray()
+            synchronized(pendingLock) {
+                for (w in pending) {
+                    arr.put(JSONObject()
+                        .put("key", w.key).put("method", w.method)
+                        .put("path", w.path).put("body", w.body).put("at", w.at))
+                }
+            }
+            OfflineCache.put(pendingKey(), arr.toString())
+        } catch (e: Exception) { /* 落盘失败不影响内存队列 */ }
+    }
+
+    /** 待补传条数 */
+    fun pendingCount(): Int {
+        loadPending()
+        return synchronized(pendingLock) { pending.size }
+    }
+
+    /** 入队一条写操作，同 key 只保留最新一条 */
+    private suspend fun enqueue(key: String, method: String, path: String, body: String) {
+        loadPending()
+        synchronized(pendingLock) {
+            pending.removeAll { it.key == key }
+            pending.add(PendingWrite(key, method, path, body, System.currentTimeMillis()))
+        }
+        savePending()
+        flushPending()
+    }
+
+    /**
+     * 补传所有待办。串行发送，成功的划掉，失败的保留等下次。
+     * 返回本次成功条数。flushing 防并发重复发送。
+     */
+    suspend fun flushPending(): Int = withContext(Dispatchers.IO) {
+        loadPending()
+        if (flushing) return@withContext 0
+        if (Store.server.isBlank() || Store.token.isBlank()) return@withContext 0
+        flushing = true
+        var sent = 0
+        try {
+            val remain = mutableListOf<PendingWrite>()
+            val snapshot = synchronized(pendingLock) { pending.toList() }
+            for (w in snapshot) {
+                try {
+                    val bodyObj = if (w.body.isEmpty()) null else JSONObject(w.body)
+                    request(w.path, w.method, bodyObj)
+                    sent++
+                } catch (e: Exception) {
+                    // 网络/业务错误都保留：幂等接口重试安全，
+                    // 反代网关拦截尤其要留着，放行 /api/ 后能自动补上。
+                    remain.add(w)
+                }
+            }
+            synchronized(pendingLock) { pending = remain }
+            savePending()
+        } finally {
+            flushing = false
+        }
+        sent
+    }
+
+    /**
+     * 幂等写操作统一入口：先入队落本地，再尝试发送。断网不抛错。
+     * fallback 是入队失败（如本地存储不可用）时才返回的兜底值。
+     */
+    private suspend fun write(key: String, method: String, path: String,
+        body: String = "", fallback: Boolean = true): Boolean {
+        return try {
+            enqueue(key, method, path, body)
+            fallback
+        } catch (e: Exception) {
+            fallback
         }
     }
 
@@ -399,15 +519,14 @@ class Api {
     }
 
     suspend fun setFavorite(id: Long, on: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/favorites/$id", if (on) "PUT" else "DELETE")
-        JSONObject(text).optBoolean("favorited", on)
+        // 离线写队列：本地先记着，联网补传。收藏幂等，重放安全。
+        write("fav:$id", if (on) "PUT" else "DELETE", "/api/v1/favorites/$id", fallback = on)
     }
 
     /** 起播就上报，不等播完——大多数人不会听完每一首。 */
     suspend fun reportPlay(id: Long, positionMs: Int = 0): Boolean = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("positionMs", positionMs)
-        val text = request("/api/v1/history/$id", "POST", body)
-        JSONObject(text).optBoolean("recorded", false)
+        val body = JSONObject().put("positionMs", positionMs).toString()
+        write("hist:$id", "POST", "/api/v1/history/$id", body)
     }
 
     /** 曲库内搜索：标题、歌手、专辑、流派。 */
@@ -517,9 +636,8 @@ class Api {
     }
 
     suspend fun addToPlaylist(playlistId: Long, trackId: Long): Boolean = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("trackId", trackId)
-        request("/api/v1/playlists/$playlistId/items", "POST", body)
-        true
+        val body = JSONObject().put("trackId", trackId).toString()
+        write("plitem:$playlistId:$trackId", "POST", "/api/v1/playlists/$playlistId/items", body)
     }
 
     // ---------------------------------------------------------------- 歌单详情 / 导入
@@ -574,9 +692,9 @@ class Api {
                 .put("album", it.album)
                 .put("cover", it.cover)
                 .put("durationMs", it.durationMs)
-                .put("quality", it.quality)
-            request("/api/v1/playlists/$playlistId/online-items", "POST", body)
-            true
+                .put("quality", it.quality).toString()
+            write("plonline:$playlistId:${it.source}:${it.songId}", "POST",
+                "/api/v1/playlists/$playlistId/online-items", body)
         }
 
     /** 外部歌单预览。回源各平台可能十几秒，读超时单独放宽 */
@@ -862,8 +980,8 @@ class Api {
             .put("artist", t.artist)
             .put("album", t.album)
             .put("cover", t.coverUrl)
-            .put("durationMs", t.durationMs)
-        JSONObject(request("/api/v1/history/online", "POST", body)).optBoolean("recorded", false)
+            .put("durationMs", t.durationMs).toString()
+        write("ohist:${t.onlineSource}:${t.onlineId}", "POST", "/api/v1/history/online", body)
     }
 
     /** 歌曲详情：文件类型、平均码率、采样率、真实路径。 */
@@ -934,14 +1052,15 @@ class Api {
             .put("album", t.album)
             .put("cover", t.coverUrl)
             .put("durationMs", t.durationMs)
-            .put("quality", t.onlineQuality)
-        request("/api/v1/favorites/online", "POST", body)
+            .put("quality", t.onlineQuality).toString()
+        write("onfav:${t.onlineSource}:${t.onlineId}", "POST", "/api/v1/favorites/online", body)
         Logs.add("favorite", "已收藏网络歌：${t.title}")
     }
 
     suspend fun onlineFavRemove(source: String, id: String) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("source", source).put("songId", id)
-        request("/api/v1/favorites/online/remove", "POST", body)
+        val body = JSONObject().put("source", source).put("songId", id).toString()
+        // 与 onlineFavAdd 共用 key，断网期间反复收藏/取消只保留最终状态
+        write("onfav:$source:$id", "POST", "/api/v1/favorites/online/remove", body)
     }
 
     private fun parseOnlineSong(x: JSONObject): OnlineSong {

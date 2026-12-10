@@ -436,23 +436,12 @@
 
     </main>
 
-    <!-- 桌面右侧栏 -->
-    <aside class="side" id="side-panel">
-      <div class="side-tabs">
-        <b class="on">正在播放</b>
-      </div>
-      <div id="side-now">
-        <div class="side-cover" id="side-cover"></div>
-        <div class="side-meta"><b id="side-title">还没有播放</b><span class="dim" id="side-artist">选一首歌开始</span></div>
-        <div class="side-lyric" id="side-lyric"><div>选一首歌，这里会跟着歌词滚动。</div></div>
-      </div>
-    </aside>
-
-    <!-- 迷你播放条 -->
+    <!-- 迷你播放条：右侧空白区放当前行彩色歌词 -->
     <div class="minibar hidden" id="minibar" data-nav="lyrics">
       <div class="mini-track"><i id="mini-fill"></i></div>
       <div class="cover sm" id="mini-cover"></div>
       <div class="mini-meta"><b id="mini-title">还没有播放</b><span class="dim small" id="mini-artist">点一首歌开始</span></div>
+      <div class="mini-lyric" id="mini-lyric"></div>
       <button class="mini-toggle" id="mini-toggle" title="播放 / 暂停">
         <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>
       </button>

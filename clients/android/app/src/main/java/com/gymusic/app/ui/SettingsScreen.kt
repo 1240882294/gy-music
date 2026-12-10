@@ -248,6 +248,9 @@ fun SettingsScreen(
             busy = true
             progress = 0
             try {
+                // 老版本服务端的下载接口仍要求鉴权：只对自家地址附带 token，
+                // 加速源 / GitHub 是公开资源，绝不带 token 过去。
+                Updater.configure(Store.server, Store.token)
                 val urls = buildList {
                     // 顺序就是优先级：自家服务器（局域网）→ 加速源 → 官方
                     add("${Store.server}/api/v1/system/update/download?platform=android&arch=${asset.arch}")
