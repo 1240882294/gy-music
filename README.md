@@ -12,12 +12,12 @@
 
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
-| Android | [`gy-music-0.10.60.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.60/gy-music-0.10.60.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
-| Windows | [`GY-Music_0.10.60_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.60/GY-Music_0.10.60_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-0.10.60-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.60/gy-music-0.10.60-harmony-unsigned.hap) | 625 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
-| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.60.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.60/gy-music-harmony-src-0.10.60.zip) | 162 KB | 完整 DevEco 工程，想自己构建时用 |
+| Android | [`gy-music-0.10.61.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.61/gy-music-0.10.61.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
+| Windows | [`GY-Music_0.10.61_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.61/GY-Music_0.10.61_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
+| HarmonyOS | [`gy-music-0.10.61-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.61/gy-music-0.10.61-harmony-unsigned.hap) | 626 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.61.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.61/gy-music-harmony-src-0.10.61.zip) | 162 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.60/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.61/latest.json) | 1 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.60    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.61    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -243,7 +243,7 @@ docker compose --profile auto-update up -d
 
 ### Android
 
-1. 下载 `gy-music-0.10.60.apk`，手机上允许「安装未知来源应用」
+1. 下载 `gy-music-0.10.61.apk`，手机上允许「安装未知来源应用」
 2. 安装后打开，填服务器地址：内网 `http://192.168.x.x:8080`，公网 `https://music.example.com`
 3. 登录后曲库自动同步
 
@@ -293,7 +293,7 @@ P12_PASS=私钥密码 ./sign-hap.sh GY-Music_0.2.0_harmony_unsigned.hap gy-music
 
 ### Windows
 
-1. 下载 `GY-Music_0.10.60_x64-setup.exe`，双击安装
+1. 下载 `GY-Music_0.10.61_x64-setup.exe`，双击安装
 2. 首次运行时 Windows 可能提示「已保护你的电脑」，点 **更多信息 → 仍要运行**（安装包未做代码签名，这是正常的）
 3. 填服务器地址，登录
 
