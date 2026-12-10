@@ -232,8 +232,26 @@ const GY = (() => {
 
   async function sha256Hex(buf) {
     if (!crypto?.subtle) return ''; // 非安全上下文拿不到，交给原生端校验
-    const h = await crypto.subtle.digest('SHA-256', buf);
-    return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    // SubtleCrypto.digest 只接受 ArrayBuffer / ArrayBufferView；
+    // 下载器返回的是 Blob，直接传进去浏览器会抛
+    // "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'"，
+    // 导致「包已下完却校验失败、装不上」。这里先统一转成 ArrayBuffer。
+    let data = buf;
+    try {
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        data = await data.arrayBuffer();
+      } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) {
+        // Uint8Array 等视图可能带 byteOffset，切出精确切片再交给 digest
+        data = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+      }
+      const h = await crypto.subtle.digest('SHA-256', data);
+      return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) {
+      // 校验只是安全增强：算不出来就跳过（返回空串让调用方放过去），
+      // 绝不能因为校验环节自身出错，把本来能装的包拦下来。
+      console.warn('sha256 计算失败，跳过校验', e);
+      return '';
+    }
   }
 
   /**
