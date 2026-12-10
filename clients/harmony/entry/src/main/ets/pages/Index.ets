@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
+import { inputMethod } from '@kit.IMEKit';
 import {
   Api, OnlineSearchResult, DEFAULT_SERVER
 } from '../common/Api';
@@ -17,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.60';
+const APP_VERSION: string = '0.10.61';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -729,7 +730,33 @@ struct Index {
     return this.api.streamUrl(t);
   }
 
+  /**
+   * 收起软键盘。
+   *
+   * 曲库页那条筛选框、首页搜索页的输入框，在被点走之后**仍然挂在组件树上**
+   * （只是被播放页盖住），焦点没丢，输入法就一直悬在播放页底下。
+   * 歌单里那层搜索是整页关掉、组件被卸载，所以它自己会收——这也是为什么
+   * 只有曲库和首页这两处看着像 bug。
+   *
+   * 两手都做：先把焦点从输入框上摘掉，再让输入法结束本次会话。
+   * 单靠 clearFocus 在部分机型上只会让光标消失、键盘仍留在原地。
+   */
+  hideKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) {
+      // 拿不到焦点控制器就跳过，下面还有输入法这一招
+    }
+    try {
+      inputMethod.getController().stopInputSession().then(() => {}).catch(() => {});
+    } catch (e) {
+      // 外接键盘、无输入法框架时不该把起播打断
+    }
+  }
+
   async playTrack(t0: Track, list: Track[], startMs: number = 0): Promise<void> {
+    // 点歌就走这里：先把键盘收了，再去切歌
+    this.hideKeyboard();
     // 先按设置里的在线音质定档，否则搜索接口带回来的最高码率会盖过偏好
     this.syncPref();
     const t = this.prefQualityOf(t0);
@@ -1472,6 +1499,8 @@ struct Index {
   // ================================================================ 详情
 
   openDetail(t: Track, list: Track[]): void {
+    // 详情页会盖在筛选框上面，键盘不收就一起带过去了
+    this.hideKeyboard();
     this.detailTrack = t;
     this.detailList = list;
     this.detailInfo = null;
