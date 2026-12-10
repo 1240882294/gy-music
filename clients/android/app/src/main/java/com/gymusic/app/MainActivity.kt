@@ -8,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,11 +82,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
@@ -1191,7 +1196,8 @@ private fun Root(controller: MediaController?) {
     // 「我的」页的歌单：进页面时拉一次，歌单弹窗开合后再刷一次，
     // 新建、导入、删除都能立刻反映到列表上。
     LaunchedEffect(page, showPlaylists, loggedIn) {
-        if (!loggedIn || page != 2) return@LaunchedEffect
+        // 曲库页也有「歌单」格（显示数量），所以 1 / 2 两个页面都要拉
+        if (!loggedIn || page == 0) return@LaunchedEffect
         myPlaylistsLoading = myPlaylists.isEmpty()
         runCatching { api.playlists() }.onSuccess { myPlaylists = it }
         myPlaylistsLoading = false
@@ -1624,12 +1630,22 @@ private fun Root(controller: MediaController?) {
                         )
                     } else LibraryPage(
                         tab = tab,
-                        onTab = { tab = it },
+                        onTab = { idx ->
+                            // 第 5 格「歌单」不是列表页签：直接摊开歌单目录
+                            if (idx == 4) {
+                                importOnOpen = false
+                                playlistsBrowse = true
+                                showPlaylists = true
+                            } else {
+                                tab = idx
+                            }
+                        },
                         counts = listOf(
                             "曲库" to tracks.size,
                             "喜欢" to favorites.size,
                             "最近" to history.size,
                             "推荐" to daily.size,
+                            "歌单" to myPlaylists.size,
                         ),
                         shown = shown,
                         loading = loading || tabLoading,
@@ -1638,9 +1654,10 @@ private fun Root(controller: MediaController?) {
                         favIds = favIds,
                         coverOf = { t -> api.coverOf(t) },
                         onFav = { toggleFav(it) },
-                        onPlay = { t ->
-                            // 点一行就播，并直接进播放页，不再先弹详情
-                            play(t, shown)
+                        onPlay = { t, list ->
+                            // 点一行就播，并直接进播放页，不再先弹详情；
+                            // 队列用「当前筛选后的列表」，播下一首才不会跳回没筛的歌
+                            play(t, list)
                             showNow = true
                         },
                         onOpenDetail = { t -> openDetail(t, shown) },
@@ -2036,27 +2053,97 @@ private fun LibraryPage(
     favIds: Set<Long>,
     coverOf: (Track) -> String?,
     onFav: (Track) -> Unit,
-    onPlay: (Track) -> Unit,
+    onPlay: (Track, List<Track>) -> Unit,
     onOpenDetail: (Track) -> Unit = {},
     onSearch: () -> Unit,
     emptyText: String,
     onExtras: (() -> Unit)?,
     onDelete: ((Track) -> Unit)? = null,
 ) {
+    // 本页筛选：只在当前页签里过滤，不发请求——断网、只剩缓存文件时也能找歌。
+    var query by remember { mutableStateOf("") }
+    val key = query.trim()
+    val hits = remember(shown, key) {
+        if (key.isEmpty()) {
+            shown
+        } else {
+            shown.filter {
+                it.title.contains(key, ignoreCase = true) ||
+                    it.artist.contains(key, ignoreCase = true) ||
+                    it.album.contains(key, ignoreCase = true)
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         PageHeader("曲库", "${shown.size} 首") {
             IconButton(onClick = onSearch) {
                 Icon(
                     Icons.Rounded.Search,
-                    contentDescription = "搜索",
+                    contentDescription = "全局搜索",
                     tint = GYDim,
                     modifier = Modifier.size(21.dp),
                 )
             }
         }
 
+        // 筛选框一直摆在页签上面：曲库几百首，找一首不该先进搜索页再退回来
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.07f))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Search,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.42f),
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = TextStyle(color = GYText, fontSize = 12.5.sp),
+                cursorBrush = SolidColor(GYPrimary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isEmpty()) {
+                            Text(
+                                "在本页搜歌名 / 歌手 / 专辑",
+                                color = Color.White.copy(alpha = 0.35f),
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            if (query.isNotEmpty()) {
+                Text(
+                    "✕",
+                    color = GYDim,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { query = "" }
+                        .padding(6.dp),
+                )
+            }
+        }
+
+        // 页签改成可横滑：多出「歌单」那一格后，窄屏上不会再挤掉「换一批」
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2076,7 +2163,6 @@ private fun LibraryPage(
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 )
             }
-            Spacer(Modifier.weight(1f))
             if (onExtras != null) {
                 Text(
                     "换一批",
@@ -2106,13 +2192,22 @@ private fun LibraryPage(
             return@Column
         }
 
-        if (shown.isEmpty()) {
-            EmptyHint(emptyText)
+        if (key.isNotEmpty()) {
+            Text(
+                if (hits.isEmpty()) "没有匹配的歌" else "${hits.size} 首匹配",
+                color = GYDim,
+                fontSize = 10.5.sp,
+                modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp),
+            )
+        }
+
+        if (hits.isEmpty()) {
+            EmptyHint(if (key.isNotEmpty()) "「$key」不在这一页里\n换个词，或切到别的页签" else emptyText)
             return@Column
         }
 
         LazyColumn(Modifier.weight(1f)) {
-            items(shown, key = { it.id }) { t ->
+            items(hits, key = { it.id }) { t ->
                 TrackRow(
                     t = t,
                     active = currentId == t.id,
@@ -2121,7 +2216,7 @@ private fun LibraryPage(
                     onFav = { onFav(t) },
                     onLongPress = { onDelete?.invoke(t) },
                     onDetail = { onOpenDetail(t) },
-                    onClick = { onPlay(t) },
+                    onClick = { onPlay(t, hits) },
                 )
             }
             item { Spacer(Modifier.height(16.dp)) }
