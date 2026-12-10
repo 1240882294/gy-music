@@ -1134,12 +1134,11 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#hotrank-more')) { HotRank.expand = !HotRank.expand; HotRank.paint(); return; }
   if (e.target.closest('#guess-refresh')) { Guess.load(true); return; }
   if (e.target.closest('#hotrank-refresh')) { HotRank.load(true); return; }
-  const sideTab = e.target.closest('[data-sidetab]');
-  if (sideTab) { Detail.tab(sideTab.dataset.sidetab); return; }
-  const detailEl = e.target.closest('[data-detail]');
-  if (detailEl) {
-    const t = findTrack(detailEl.dataset.detail);
-    if (t) Detail.open(t, queueFor(detailEl));
+  // 点行身 = 直接播：桌面端只在底部小窗里响，不弹全屏、也不开右侧详情
+  const rowEl = e.target.closest('[data-detail]');
+  if (rowEl) {
+    const t = findTrack(rowEl.dataset.detail);
+    if (t) Player.play(t, { queue: queueFor(rowEl) });
     return;
   }
   const onlinePlay = e.target.closest('[data-online-play]');
@@ -1602,94 +1601,6 @@ function rankSongRow(s, i) {
   </div>`;
 }
 
-/* ---------------- 歌曲详情（桌面右栏） ---------------- */
-
-const Detail = {
-  track: null,
-  list: [],
-
-  open(t, list) {
-    this.track = t;
-    this.list = list || [];
-    this.tab('detail');
-    this.paint();
-    if (t && !t.onlineId) this.loadExtra(t);
-  },
-
-  tab(name) {
-    $$('#side-panel [data-sidetab]').forEach((b) => {
-      const on = b.dataset.sidetab === name;
-      b.classList.toggle('on', on);
-      // 直接写内联样式：右栏这两个页签的选中态必须一眼能看出来，
-      // 不依赖外部样式表的加载顺序
-      b.style.color = on ? 'var(--text)' : 'var(--dim)';
-      b.style.fontWeight = on ? '600' : '400';
-      // 再加一个圆点标记：不依赖颜色和字重，一眼就知道当前在哪个页签
-      const label = (b.dataset.label || b.textContent || '').replace(/^●\s*/, '');
-      b.dataset.label = label;
-      b.textContent = on ? '● ' + label : label;
-    });
-    $('#side-now').classList.toggle('hidden', name !== 'now');
-    $('#side-detail').classList.toggle('hidden', name !== 'detail');
-  },
-
-  paint() {
-    const t = this.track;
-    const box = $('#detail-rows');
-    if (!box) return;
-    if (!t) {
-      box.innerHTML = '';
-      return;
-    }
-    const cv = $('#detail-cover');
-    if (cv) {
-      cv.className = 'detail-cover cover';
-      cv.setAttribute('style', coverStyle(t.hue, t.title.length));
-      cv.innerHTML = coverImg(t) + `<span class="glyph" style="font-size:30px">${esc(t.title.slice(0, 1))}</span>`;
-    }
-    $('#detail-title').textContent = t.title;
-    $('#detail-artist').textContent = [t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手';
-    const fav = $('#detail-fav');
-    if (fav) fav.textContent = Library.favIds.has(Number(t.id)) ? '已喜欢' : '喜欢';
-
-    const rows = [
-      ['歌手', t.artist || '—'],
-      ['专辑', t.album || '—'],
-      ['格式', t.format || (t.onlineId ? '在线' : '本地')],
-      ['时长', t.durationMs ? fmtDur(t.durationMs / 1000) : '—'],
-      ['来源', t.onlineId ? `在线 · ${t.onlineSource || '音源'}` : '本地曲库'],
-    ];
-    if (t.onlineId) rows.push(['音质', t.onlineQuality || '—']);
-    rows.push(['曲目 ID', String(t.id)]);
-    box.innerHTML = rows.map(([k, v]) => `<div class="detail-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')
-      + '<div id="detail-extra"></div>';
-  },
-
-  async loadExtra(t) {
-    try {
-      const d = await GY.request(`/api/v1/library/tracks/${t.id}`);
-      const extra = $('#detail-extra');
-      if (!extra || !d) return;
-      const rows = [];
-      if (d.sizeBytes) rows.push(['大小', fmtBytes(d.sizeBytes)]);
-      if (d.bitrateKbps) rows.push(['平均码率', d.bitrateKbps + ' kbps']);
-      if (d.sampleRateHz) rows.push(['采样率', (d.sampleRateHz / 1000).toFixed(d.sampleRateHz % 1000 ? 1 : 0) + ' kHz']);
-      if (d.bitDepth) rows.push(['位深', d.bitDepth + ' bit']);
-      if (d.year) rows.push(['年份', String(d.year)]);
-      if (d.genre) rows.push(['流派', d.genre]);
-      if (d.fileName) rows.push(['文件名', d.fileName]);
-      if (d.filePath) rows.push(['路径', d.filePath]);
-      extra.innerHTML = rows.map(([k, v]) => `<div class="detail-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
-    } catch (e) { /* 详情是加分项，拿不到就算了 */ }
-  },
-
-  play() {
-    if (!this.track) return;
-    const list = this.list && this.list.length ? this.list : poolOf(this.track);
-    Player.play(this.track, { queue: list });
-  },
-};
-
 /* ---------------- 播放器 ---------------- */
 
 const Player = {
@@ -1791,10 +1702,9 @@ const Player = {
     const t = findTrack(id);
     if (!t) return;
     if (this.current === t.id) {
-      // 同一首再点一次：把自己从"上次听到"的状态唤起来，并打开全屏
+      // 同一首再点一次：接着放，留在当前页，不把人拽到全屏去
       if (this.audio.paused) this.audio.play().catch(() => {});
       this.updateNow();
-      go('lyrics');
       return;
     }
     await this.play(t, { queue });
@@ -1830,7 +1740,7 @@ const Player = {
     this.sync();
     this.ensureCover(t);
     loadLyrics(t);
-    if (opts.open !== false) go('lyrics');
+    // 起播只更新底部小窗：全屏由用户点小窗自己决定
 
     // 历史在起播时就记，不等播完——大部分人不会听完每一首
     if (t.onlineId) {
@@ -2737,13 +2647,6 @@ SleepTimer.init();
 setLyricOffset(lyricOffset);
 Snap.paintStats();
 {
-  const dp = $('#detail-play');
-  if (dp) dp.addEventListener('click', () => Detail.play());
-  const df = $('#detail-fav');
-  if (df) df.addEventListener('click', () => { if (Detail.track) toggleFav(Detail.track.id); });
-  const da = $('#detail-add');
-  if (da) da.addEventListener('click', () => { if (Detail.track) Playlists.openPicker(Detail.track.id); });
-
   const r = $('#daily-refresh');
   if (r) r.addEventListener('click', refreshDaily);
   const minus = $('#lyr-minus');

@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.61';
+const APP_VERSION: string = '0.10.62';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -231,6 +231,11 @@ struct Index {
   private cache: Offline = new Offline();
   private ctx: common.UIAbilityContext | null = null;
   private lyricScroller: Scroller = new Scroller();
+  // 歌词区可视高度：算首尾留白，让第一句和最后一句也能停在正中
+  @State lyricH: number = 0;
+  // 手指按住歌词时不抢滚动，松手 2.5 秒后重新接管
+  private lyricDragging: boolean = false;
+  private lyricLockTimer: number = -1;
   private searchTimer: number = -1;
   private sleepTimer: number = -1;
   private dailySeq: number = 0;
@@ -1698,6 +1703,31 @@ struct Index {
     }).catch(() => {});
   }
 
+  /**
+   * 把第 idx 句歌词滚到可视区正中。
+   *
+   * 之前这里用的是 Scroll + scrollToIndex——那套组合根本不支持按索引滚
+   * （scrollToIndex 只对 List / Grid / WaterFlow 生效，传给 Scroll 会被静默忽略），
+   * 所以高亮一直在往下走、画面永远停在第 0 句，只能手动滑。
+   * 现在容器换成 List，并给首尾留白，第一句和最后一句同样能停在中间。
+   */
+  followLyric(idx: number, animate: boolean): void {
+    if (idx < 0 || this.lyrics.length === 0) return;
+    // 用户正在拖：这一版先不动，免得手指底下内容乱跳
+    if (this.lyricDragging) return;
+    try {
+      this.lyricScroller.scrollToIndex(idx, animate, ScrollAlign.CENTER);
+    } catch (e) {
+      // 列表还没完成布局，下一 tick 会再滚
+    }
+  }
+
+  /** 首尾留白：让 0 号与最后一句也能滚到正中 */
+  private lyricPad(): number {
+    if (this.lyricH <= 0) return 120;
+    return Math.max(48, this.lyricH / 2 - 13);
+  }
+
   syncLyric(pos: number): void {
     if (this.lyrics.length === 0) return;
     // timeMs 为 -1 是纯文本歌词（在线词库常见），没有时间轴就别高亮
@@ -1713,12 +1743,8 @@ struct Index {
     if (idx !== this.activeLyric) {
       this.activeLyric = idx;
       // 歌词页开着的时候跟着走；没开就不折腾滚动容器
-      if (this.showNow && this.nowTab === 1 && idx > 0) {
-        try {
-          this.lyricScroller.scrollToIndex(idx);
-        } catch (e) {
-          // 列表还没渲染完，下一次 tick 会再滚
-        }
+      if (this.showNow && this.nowTab === 1) {
+        this.followLyric(idx, true);
       }
     }
   }
@@ -4335,6 +4361,10 @@ struct Index {
         .margin({ top: 8, bottom: 24 })
         .onClick(() => {
           this.nowTab = 1;
+          // 切过来时高度没变，onAreaChange 不会触发：这里补一次对齐
+          setTimeout(() => {
+            this.followLyric(this.activeLyric, false);
+          }, 60);
         })
 
         // 标题行：左边歌名 + 歌手/专辑，右边收藏（和安卓同一版式）
@@ -4618,11 +4648,12 @@ struct Index {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
-        Scroll(this.lyricScroller) {
-          // 字号与行距对齐安卓：当前行 16 SemiBold（主色），其余 13.5 暗色
-          Column({ space: 12 }) {
-            Blank().height(56)
-            ForEach(this.lyrics, (l: LyricLine, i: number) => {
+        // 用 List 而不是 Scroll：scrollToIndex 只认 List/Grid/WaterFlow，
+        // 绑在 Scroll 上会被静默忽略（这正是高亮往下走、画面不动的根因）。
+        List({ scroller: this.lyricScroller, space: 12 }) {
+          ForEach(this.lyrics, (l: LyricLine, i: number) => {
+            ListItem() {
+              // 字号与行距对齐安卓：当前行 16 Medium（主色），其余 13.5 暗色
               Text(l.text.length > 0 ? l.text : '♪')
                 .fontSize(i === this.activeLyric ? 16 : 13.5)
                 .fontWeight(i === this.activeLyric ? FontWeight.Medium : FontWeight.Normal)
@@ -4632,20 +4663,51 @@ struct Index {
                 .textAlign(TextAlign.Center)
                 .padding({ left: 26, right: 26 })
                 .onClick(() => {
-                  if (l.timeMs >= 0) this.player.seek(l.timeMs);
+                  if (l.timeMs >= 0) {
+                    this.player.seek(l.timeMs);
+                    // 点哪句就把它摆到正中，别等下一句才跟上
+                    this.followLyric(i, true);
+                  }
                 })
-            }, (l: LyricLine, i: number) => String(i))
-            Blank().height(150)
-          }
-          .width('100%')
+            }
+            .width('100%')
+          }, (l: LyricLine, i: number) => String(i))
         }
         .layoutWeight(1)
         .width('100%')
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
-        .onAreaChange(() => {
-          if (this.activeLyric > 0) {
-            this.lyricScroller.scrollToIndex(this.activeLyric);
+        // 首尾留白 = 半个视口，第一句和最后一句也能滚到正中
+        .contentStartOffset(this.lyricPad())
+        .contentEndOffset(this.lyricPad())
+        .onAreaChange((o: Area, n: Area) => {
+          const h: number = Number(n.height);
+          if (h > 0 && Math.abs(h - this.lyricH) > 1) {
+            this.lyricH = h;
+            // 高度定了才能算留白，等一帧再对齐当前句
+            setTimeout(() => {
+              this.followLyric(this.activeLyric, false);
+            }, 30);
+          }
+        })
+        .onTouch((e: TouchEvent) => {
+          if (e.type === TouchType.Down) {
+            // 手指按下去就先交出控制权，别跟用户抢
+            this.lyricDragging = true;
+            if (this.lyricLockTimer >= 0) {
+              clearTimeout(this.lyricLockTimer);
+              this.lyricLockTimer = -1;
+            }
+          } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            // 松手后先停在用户看的位置，2.5 秒不动再回到当前句
+            if (this.lyricLockTimer >= 0) {
+              clearTimeout(this.lyricLockTimer);
+            }
+            this.lyricLockTimer = setTimeout(() => {
+              this.lyricLockTimer = -1;
+              this.lyricDragging = false;
+              this.followLyric(this.activeLyric, true);
+            }, 2500);
           }
         })
       }

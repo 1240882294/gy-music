@@ -3019,6 +3019,8 @@ private fun NowPlayingScreen(
     var offset by remember { mutableStateOf(Store.lyricOffset) }
     var showSleep by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // 手动滑歌词时先交出控制权，松手 2.5 秒后再回到当前句
+    var lyricHoldUntil by remember { mutableStateOf(0L) }
     // 进度条下方那行「MP3 · 320 kbps · 44.1 kHz」。
     // 本地歌的技术信息要服务端读一次音频头；在线歌的音源与码率在 Track 里，
     // 格式和体积是服务端探一次直链响应头才有的（见 sqonline/probe）。
@@ -3075,8 +3077,26 @@ private fun NowPlayingScreen(
     // 偏移为正 = 歌词延后，比对时用播放时间减去偏移
     val lyrMs = (posMs - (offset * 1000f).toLong()).coerceAtLeast(0L)
     val active = lines.indices.lastOrNull { lines[it].timeMs in 0..lyrMs } ?: -1
+    /*
+     * 当前句停在正中，而不是贴到列表顶端。
+     *
+     * 之前是 animateScrollToItem(active)：它只把命中行顶到视口上边缘，
+     * 越往后唱得越像"往下漏"，末尾几句更是永远到不了中间。
+     * 这里按视口高度换算出要往下压多少，再配合列表首尾各半个视口的留白，
+     * 让第一句和最后一句同样能停在中间。
+     */
     LaunchedEffect(active, page) {
-        if (page == 1 && active >= 0) listState.animateScrollToItem(active)
+        if (page != 1 || active < 0) return@LaunchedEffect
+        if (System.currentTimeMillis() < lyricHoldUntil) return@LaunchedEffect
+        val vh = listState.layoutInfo.viewportSize.height
+        if (vh <= 0) {
+            listState.animateScrollToItem(active)
+            return@LaunchedEffect
+        }
+        // 已经可见的行直接拿真实高度，不可见的按一行估
+        val rowH = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == active }?.size ?: (vh / 8)
+        listState.animateScrollToItem(active, -(vh / 2 - rowH / 2))
     }
 
     // 在线歌的 id 是负数，直接取模会得到负色相，Color.hsl 会抛异常
@@ -3285,20 +3305,47 @@ private fun NowPlayingScreen(
                             }
                         }
 
-                        else -> LazyColumn(
-                            state = listState,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
-                        ) {
-                            itemsIndexed(lines) { i, line ->
-                                Text(
-                                    line.text.ifBlank { "·" },
-                                    color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
-                                    fontSize = if (i == active) 16.sp else 13.5.sp,
-                                    fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                )
+                        // 用 BoxWithConstraints 拿视口高度，首尾各留半个高度：
+                        // 没有这段留白，第一句和最后一句永远滚不到正中。
+                        else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                            val halfH = maxHeight / 2
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        // 只观察、不拦截，否则歌词就滑不动了
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                val down = ev.changes.any { it.pressed }
+                                                if (down) {
+                                                    lyricHoldUntil = Long.MAX_VALUE
+                                                } else if (lyricHoldUntil == Long.MAX_VALUE) {
+                                                    lyricHoldUntil = System.currentTimeMillis() + 2500
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentPadding = PaddingValues(horizontal = 26.dp, vertical = halfH),
+                            ) {
+                                itemsIndexed(lines) { i, line ->
+                                    Text(
+                                        line.text.ifBlank { "·" },
+                                        color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
+                                        fontSize = if (i == active) 16.sp else 13.5.sp,
+                                        fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                // 点哪句就把它摆到正中，别等下一句才跟上
+                                                lyricHoldUntil = 0L
+                                                onSeek(line.timeMs.toLong())
+                                            }
+                                            .padding(vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }
