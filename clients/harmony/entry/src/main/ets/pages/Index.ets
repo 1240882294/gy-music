@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.72';
+const APP_VERSION: string = '0.10.73';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1152,8 +1152,32 @@ struct Index {
 
     // 期间又切歌了，别把上一首的词贴到这一首上
     if (this.lyricKey !== key) return;
-    this.lyrics = lines.slice();
+    this.lyrics = this.sanitizeLyrics(lines);
     this.lyricHint = lines.length === 0 ? '这首暂时没有找到歌词' : '';
+  }
+
+  /**
+   * 在线歌词常在正文前塞一堆没有时间轴的元信息行（词/曲/编曲/OP/SP、
+   * 版权声明之类，timeMs=-1）。混进歌词里有两宗罪：
+   *   1) 列表开头是 -1，syncLyric 会误判成「纯文本歌词」整首不高亮；
+   *   2) 这些行不该当歌词显示，还把第一句挤到屏幕下缘。
+   * 只要这份词里存在带时间轴的行，就丢掉所有 -1 行；
+   * 整份都没有时间轴（真正的纯文本词）时保持原样。
+   */
+  private sanitizeLyrics(lines: LyricLine[]): LyricLine[] {
+    let timed = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].timeMs >= 0) {
+        timed = true;
+        break;
+      }
+    }
+    if (!timed) return lines.slice();
+    const out: LyricLine[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].timeMs >= 0) out.push(lines[i]);
+    }
+    return out;
   }
 
   togglePlay(): void {
@@ -1833,14 +1857,27 @@ struct Index {
 
   syncLyric(pos: number): void {
     if (this.lyrics.length === 0) return;
-    // timeMs 为 -1 是纯文本歌词（在线词库常见），没有时间轴就别高亮
-    if (this.lyrics[0].timeMs < 0) {
+    // 判断「有没有时间轴」要扫全表，不能只看第 0 行：
+    // 在线词库会把元信息行（timeMs=-1）排在正文前面，只看第 0 行会误判成
+    // 纯文本歌词，导致整首不高亮、不滚动（0.10.72 就是这样全灰的）。
+    // 注意 sanitizeLyrics 已经把「有时间轴的词」里的 -1 行剔掉了；
+    // 这里再扫一遍，兼容缓存里还没经过清洗的旧歌词。
+    let hasTime = false;
+    for (let i = 0; i < this.lyrics.length; i++) {
+      if (this.lyrics[i].timeMs >= 0) {
+        hasTime = true;
+        break;
+      }
+    }
+    if (!hasTime) {
       this.activeLyric = -1;
       return;
     }
     const p = pos + this.lyricOffset;
     let idx = -1;
     for (let i = 0; i < this.lyrics.length; i++) {
+      // 跳过没时间轴的元信息行，别让「词：xxx」被当成当前句
+      if (this.lyrics[i].timeMs < 0) continue;
       if (this.lyrics[i].timeMs <= p) idx = i; else break;
     }
     if (idx !== this.activeLyric) {

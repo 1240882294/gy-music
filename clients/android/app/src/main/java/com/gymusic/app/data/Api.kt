@@ -761,12 +761,17 @@ class Api {
 
     private fun parseLines(o: JSONObject): List<LyricLine> {
         val arr = o.optJSONArray("lines") ?: return emptyList()
-        return buildList {
+        val all = buildList {
             for (i in 0 until arr.length()) {
                 val x = arr.getJSONObject(i)
                 add(LyricLine(x.optInt("timeMs", -1), x.optString("text")))
             }
         }
+        // 在线歌词常在正文前塞元信息行（词/曲/编曲/OP/版权声明，timeMs=-1）。
+        // 有带时间轴的行时把这些 -1 行剔掉：它们不该当歌词显示，
+        // 还会把第一句挤到屏幕下缘。整份都没有时间轴（纯文本词）时保留原样。
+        val timed = all.any { it.timeMs >= 0 }
+        return if (timed) all.filter { it.timeMs >= 0 } else all
     }
 
     // ---------------------------------------------------------------- 插件 / 歌词索引

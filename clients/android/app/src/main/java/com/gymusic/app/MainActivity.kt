@@ -3100,25 +3100,20 @@ private fun NowPlayingScreen(
     val lyrMs = (posMs - (offset * 1000f).toLong()).coerceAtLeast(0L)
     val active = lines.indices.lastOrNull { lines[it].timeMs in 0..lyrMs } ?: -1
     /*
-     * 当前句停在正中，而不是贴到列表顶端。
+     * 当前句停在正中，而不是贴到列表顶端 / 沉到列表底部。
      *
-     * 之前是 animateScrollToItem(active)：它只把命中行顶到视口上边缘，
-     * 越往后唱得越像"往下漏"，末尾几句更是永远到不了中间。
-     * 这里按视口高度换算出要往下压多少，再配合列表首尾各半个视口的留白，
-     * 让第一句和最后一句同样能停在中间。
+     * 列表用 contentPadding(vertical = halfH) 在首尾各垫了半个视口，
+     * 所以 scrollToItem(active, 0) 会把命中行顶到「上留白的底边」，
+     * 也就是视口正中——第一句和最后一句同样能居中。
+     *
+     * 0.10.72 曾按视口高度再叠加一个 -(vh/2 - rowH/2) 负偏移，
+     * 与 contentPadding 双重补偿，把当前句越推越往下，最后被 clamp 到
+     * 列表底部（截图里高亮句沉在最下面）。这里去掉负偏移，回到干净居中。
      */
     LaunchedEffect(active, page) {
         if (page != 1 || active < 0) return@LaunchedEffect
         if (System.currentTimeMillis() < lyricHoldUntil) return@LaunchedEffect
-        val vh = listState.layoutInfo.viewportSize.height
-        if (vh <= 0) {
-            listState.animateScrollToItem(active)
-            return@LaunchedEffect
-        }
-        // 已经可见的行直接拿真实高度，不可见的按一行估
-        val rowH = listState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.index == active }?.size ?: (vh / 8)
-        listState.animateScrollToItem(active, -(vh / 2 - rowH / 2))
+        listState.animateScrollToItem(active)
     }
 
     // 在线歌的 id 是负数，直接取模会得到负色相，Color.hsl 会抛异常
