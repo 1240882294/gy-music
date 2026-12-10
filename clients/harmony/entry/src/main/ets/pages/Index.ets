@@ -17,7 +17,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.59';
+const APP_VERSION: string = '0.10.60';
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -184,7 +184,14 @@ struct Index {
   @State onlineResults: OnlineSong[] = [];
   @State searchNote: string = '';
   @State onlineBusy: string[] = [];
-  @State tab: number = 0;              // 曲库 0..3
+  @State tab: number = 0;              // 曲库 0..3，4 = 歌单目录
+  /** 曲库页顶部那条搜索框：只过滤当前页签，不发请求，断网也能用 */
+  @State libQuery: string = '';
+  /**
+   * 长按刚开过详情页时要挡住紧随其后的 onClick，
+   * 否则松手会顺手把这首播了、盖住刚打开的详情。
+   */
+  private rowLongPressed: boolean = false;
   @State mineTab: number = 0;          // 我的 0 喜欢 1 在线收藏
 
   // ---------------- 设置与更新 ----------------
@@ -2865,6 +2872,14 @@ struct Index {
 
   // ---------------------------------------------------------------- 曲库
 
+  /**
+   * 曲库页：四个页签（曲库 / 喜欢 / 最近 / 推荐）+ 一个歌单目录，顶上一条搜索框。
+   *
+   * 搜索是本地过滤，只作用于当前页签，连在线搜索都不发——
+   * 断网、离线快照、只有缓存文件时都还能找歌。
+   * 点歌直接起播并打开播放页（以前要先弹一次歌曲详情，多按一下才听到）；
+   * 想看成详情、加歌单、删文件，长按那一行。
+   */
   @Builder
   LibraryPage() {
     Column() {
@@ -2907,43 +2922,245 @@ struct Index {
         .padding({ left: 28, right: 28, top: 40 })
         .alignItems(HorizontalAlign.Center)
       } else {
-        Row({ space: 8 }) {
+        // 搜索框：一直摆在页签上面，不藏进图标里——
+        // 曲库几百首，找一首不该要两步
+        Row() {
+          Row({ space: 8 }) {
+            Image($rawfile('ic/search.svg'))
+              .width(15)
+              .height(15)
+              .objectFit(ImageFit.Contain)
+              .fillColor('#8B8B98')
+            TextInput({ text: this.libQuery, placeholder: '在「' + this.libTabName() + '」里搜歌名 / 歌手 / 专辑' })
+              .placeholderColor('#6B6B78')
+              .fontColor('#ECECF1')
+              .fontSize(12.5)
+              .backgroundColor('#00000000')
+              .padding(0)
+              .layoutWeight(1)
+              .onChange((v: string) => {
+                this.libQuery = v;
+              })
+            if (this.libQuery.length > 0) {
+              Text('×')
+                .fontSize(15)
+                .fontColor('#8B8B98')
+                .padding(4)
+                .onClick(() => {
+                  this.libQuery = '';
+                })
+            }
+          }
+          .layoutWeight(1)
+          .height(40)
+          .padding({ left: 12, right: 8 })
+          .backgroundColor('#12FFFFFF')
+          .borderRadius(20)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 2, bottom: 6 })
+
+        Row({ space: 6 }) {
           this.TabChip('曲库', 0)
           this.TabChip('喜欢', 1)
           this.TabChip('最近', 2)
           this.TabChip('推荐', 3)
+          this.TabChip('歌单', 4)
         }
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 8 })
 
-        // 用 List + 单个 ListItem 而不是 Scroll：Scroll 在内容比屏幕短时会把内容
-        // 垂直居中，歌少的时候列表会从半屏开始，看着像页面空了。List 永远从顶部排。
-        List() {
-          ListItem() {
-            Column() {
-            if (this.tab === 0) {
-              ForEach(this.tracks, (t: Track) => {
-                this.TrackRow(t, this.tracks)
-              }, (t: Track) => trackKey(t))
-            } else if (this.tab === 1) {
-              if (this.favorites.length === 0) {
-                this.Empty('还没有喜欢的歌\n在播放页点 ♡ 就能收藏')
+        if (this.tab === 4) {
+          this.LibraryPlaylists()
+        } else {
+          // 用 List + 单个 ListItem 而不是 Scroll：Scroll 在内容比屏幕短时会把内容
+          // 垂直居中，歌少的时候列表会从半屏开始，看着像页面空了。List 永远从顶部排。
+          List() {
+            ListItem() {
+              Column() {
+                if (this.libQuery.trim().length > 0) {
+                  Text(this.libHits().length === 0 ? '没有匹配的歌' : this.libHits().length + ' 首匹配')
+                    .fontSize(10.5)
+                    .fontColor('#8B8B98')
+                    .width('100%')
+                    .padding({ left: 20, right: 20, top: 2, bottom: 6 })
+                }
+                if (this.libHits().length === 0 && this.libQuery.trim().length === 0) {
+                  if (this.tab === 1) {
+                    this.Empty('还没有喜欢的歌\n在播放页点 ♡ 就能收藏')
+                  } else if (this.tab === 2) {
+                    this.Empty('还没有播放记录\n随便放一首就有了')
+                  } else if (this.tab === 3) {
+                    this.Empty('推荐要先有曲库\n管理后台扫描完这里就有了')
+                  } else {
+                    this.Empty('曲库还是空的\n先去管理后台扫描一次')
+                  }
+                } else if (this.libHits().length === 0) {
+                  this.Empty('「' + this.libQuery.trim() + '」不在' + this.libTabName() + '里\n换个词，或切到别的页签')
+                }
+                ForEach(this.libHits(), (t: Track) => {
+                  this.TrackRow(t, this.libHits())
+                }, (t: Track) => trackKey(t))
+                Blank().height(16)
               }
-              ForEach(this.favorites, (t: Track) => {
-                this.TrackRow(t, this.favorites)
-              }, (t: Track) => trackKey(t))
-            } else if (this.tab === 2) {
-              ForEach(this.history, (t: Track) => {
-                this.TrackRow(t, this.history)
-              }, (t: Track) => trackKey(t))
-            } else {
-              ForEach(this.daily, (t: Track) => {
-                this.TrackRow(t, this.daily)
-              }, (t: Track) => trackKey(t))
+              .width('100%')
             }
-            Blank().height(16)
-            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .scrollBar(BarState.Off)
+        }
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+  }
+
+  /** 当前页签的名字，搜索框的提示语要用 */
+  libTabName(): string {
+    if (this.tab === 1) return '喜欢';
+    if (this.tab === 2) return '最近';
+    if (this.tab === 3) return '推荐';
+    if (this.tab === 4) return '歌单';
+    return '曲库';
+  }
+
+  /** 当前页签的全部曲目（未过滤） */
+  libSource(): Track[] {
+    if (this.tab === 1) return this.favorites;
+    if (this.tab === 2) return this.history;
+    if (this.tab === 3) return this.daily;
+    return this.tracks;
+  }
+
+  /** 按搜索词过滤后的曲目；没输入就是整份列表 */
+  libHits(): Track[] {
+    const all = this.libSource();
+    const key = this.libQuery.trim().toLowerCase();
+    if (key.length === 0) return all;
+    const out: Track[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const t = all[i];
+      const album = t.album === undefined ? '' : t.album;
+      if (t.title.toLowerCase().indexOf(key) >= 0 ||
+        t.artist.toLowerCase().indexOf(key) >= 0 ||
+        album.toLowerCase().indexOf(key) >= 0) {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  /** 歌单目录：按搜索词过滤（只匹配歌单名） */
+  libPlaylists(): Playlist[] {
+    const key = this.libQuery.trim().toLowerCase();
+    if (key.length === 0) return this.playlists;
+    const out: Playlist[] = [];
+    for (let i = 0; i < this.playlists.length; i++) {
+      if (this.playlists[i].name.toLowerCase().indexOf(key) >= 0) {
+        out.push(this.playlists[i]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 曲库页的「歌单」页签：所有歌单的目录。
+   * 点一个歌单才进它的曲目（PlaylistDetailSheet），和「我的」页看到的是同一份数据。
+   */
+  @Builder
+  LibraryPlaylists() {
+    Column() {
+      Row() {
+        Column({ space: 2 }) {
+          Text('我的歌单')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#ECECF1')
             .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.playlists.length === 0 ? '还没有歌单' : this.playlists.length + ' 个歌单 · 点名字进入')
+            .fontSize(10.5)
+            .fontColor('#8B8B98')
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text('新建')
+          .fontSize(11.5)
+          .fontColor('#8B8B98')
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .onClick(() => {
+            this.showPlaylists = true;
+          })
+        Text('导入')
+          .fontSize(11.5)
+          .fontColor('#C4B5FD')
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(14)
+          .backgroundColor('#16C4B5FD')
+          .margin({ left: 6 })
+          .onClick(() => {
+            this.showImport = true;
+            this.showPlaylists = true;
+          })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 16, top: 2, bottom: 10 })
+
+      if (this.libPlaylists().length === 0) {
+        Column({ space: 6 }) {
+          Text(this.libQuery.trim().length > 0 ? '没有叫「' + this.libQuery.trim() + '」的歌单'
+            : '还没有歌单')
+            .fontSize(13)
+            .fontColor('#B3ECECF1')
+          Text('点右上「新建」起一个，或「导入」粘贴 QQ / 酷狗 / 酷我 / 网易云的分享链接')
+            .fontSize(10.5)
+            .fontColor('#8B8B98')
+            .lineHeight(16)
+            .textAlign(TextAlign.Center)
+            .padding({ left: 30, right: 30 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 0 }) {
+          ForEach(this.libPlaylists(), (p: Playlist) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                this.PlCover(p, 46)
+                Column({ space: 2 }) {
+                  Text(p.name)
+                    .fontSize(13.5)
+                    .fontColor('#ECECF1')
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                  Text(p.trackCount + ' 首' + (p.origin !== undefined && p.origin.length > 0 ? ' · 外部导入' : ''))
+                    .fontSize(10.5)
+                    .fontColor('#8B8B98')
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text('›').fontSize(15).fontColor('#4C4C58')
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+              .onClick(() => {
+                this.openPlaylist(p);
+              })
+            }
+          }, (p: Playlist) => String(p.id))
+          ListItem() {
+            // Blank 只能挂在 Row/Column/Flex 下，ListItem 里直接给个空 Row 收尾
+            Row().width('100%').height(16)
           }
         }
         .layoutWeight(1)
@@ -2958,11 +3175,11 @@ struct Index {
   @Builder
   TabChip(label: string, idx: number) {
     Text(label)
-      .fontSize(12.5)
+      .fontSize(12)
       .fontColor(this.tab === idx ? '#0B0B10' : '#C9C9D4')
       .backgroundColor(this.tab === idx ? '#C4B5FD' : '#12FFFFFF')
       .borderRadius(20)
-      .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
       .onClick(() => {
         this.tab = idx;
       })
@@ -2986,6 +3203,12 @@ struct Index {
     .alignItems(HorizontalAlign.Start)
   }
 
+  /**
+   * 曲目行：点一下直接播并进播放页，长按才开详情。
+   *
+   * 以前点行是「先开详情、再点播放」，听一首歌要两次点击，搜索结果里尤其别扭。
+   * 详情页的内容（码率、文件信息、加入歌单、删文件）都是低频操作，长按更合适。
+   */
   @Builder
   TrackRow(t: Track, list: Track[]) {
     Row({ space: 12 }) {
@@ -3022,9 +3245,34 @@ struct Index {
     }
     .width('100%')
     .padding({ left: 16, right: 12, top: 9, bottom: 9 })
+    .gesture(
+      LongPressGesture({ repeat: false, duration: 420 })
+        .onAction(() => {
+          // 挂个标记：长按松手有时还会补一个 onClick，别顺手把这首又播了
+          this.rowLongPressed = true;
+          setTimeout(() => {
+            this.rowLongPressed = false;
+          }, 600);
+          this.openDetail(t, list);
+        })
+    )
     .onClick(() => {
-      this.openDetail(t, list);
+      if (this.rowLongPressed) {
+        this.rowLongPressed = false;
+        return;
+      }
+      this.playFromList(t, list);
     })
+  }
+
+  /**
+   * 列表里点歌：以这份列表为队列直接起播，并打开播放页。
+   * 不经过歌曲详情——多那一步只会让人多点一次。
+   */
+  playFromList(t: Track, list: Track[]): void {
+    const q = list.length > 0 ? list : [t];
+    this.playTrack(t, q);
+    this.showNow = true;
   }
 
   // ---------------------------------------------------------------- 我的
@@ -3875,14 +4123,18 @@ struct Index {
         .width('100%')
         .height('100%')
         .backgroundColor('#07070A')
-      // 中：封面铺满做氛围
-      if (this.current !== null && this.coverFor(this.current).length > 0 && this.coverTick >= 0) {
-        Image(this.coverFor(this.current))
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Cover)
-          .opacity(0.24)
-      }
+      // 中：一层淡紫径向光做氛围。
+      // 以前这里铺的是整屏封面（objectFit Cover），方形封面在长屏上会被裁成
+      // 一块带直角边的板子，压在唱片后面四角露边，看着像张"方纸"贴着；
+      // 换成纯光晕，唱片周围干净，也不再跟着封面分辨率糊成一片。
+      Column()
+        .width('100%')
+        .height('100%')
+        .radialGradient({
+          center: [this.winW * 0.5, this.winH * 0.3],
+          radius: this.winW * 0.95,
+          colors: [['#2EC4B5FD', 0.0], ['#1A7C5CF5', 0.42], ['#00000000', 0.92]]
+        })
       // 上：竖向压暗，保证文字可读
       Column()
         .width('100%')
@@ -4215,14 +4467,18 @@ struct Index {
               .backgroundColor(this.playMode === 0 ? '#0AFFFFFF' : '#26C4B5FD')
             Image(this.playMode === 0 ? $rawfile('ic/repeat_off.svg') :
               (this.playMode === 1 ? $rawfile('ic/repeat_one.svg') : $rawfile('ic/shuffle_on.svg')))
-              .width(25)
-              .height(25)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
+              .opacity(this.playMode === 0 ? 0.9 : 1)
           }
           .width(54)
           .height(54)
           .onClick(() => {
-            this.playMode = (this.playMode + 1) % 3;
+            // 三态循环；底色和图标亮度走 200ms 过渡，不再"啪"一下跳变
+            animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+              this.playMode = (this.playMode + 1) % 3;
+            });
           })
 
           Stack() {

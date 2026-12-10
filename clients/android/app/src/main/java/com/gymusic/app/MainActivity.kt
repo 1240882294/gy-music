@@ -163,6 +163,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Article
@@ -1637,7 +1638,11 @@ private fun Root(controller: MediaController?) {
                         favIds = favIds,
                         coverOf = { t -> api.coverOf(t) },
                         onFav = { toggleFav(it) },
-                        onPlay = { t -> play(t, shown) },
+                        onPlay = { t ->
+                            // 点一行就播，并直接进播放页，不再先弹详情
+                            play(t, shown)
+                            showNow = true
+                        },
                         onOpenDetail = { t -> openDetail(t, shown) },
                         onSearch = { showSearch = true },
                         emptyText = when {
@@ -1951,7 +1956,7 @@ private fun TrackRow(
     fav: Boolean,
     onFav: () -> Unit,
     onClick: () -> Unit,
-    onPlay: (() -> Unit)? = null,
+    onDetail: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
     Row(
@@ -1990,16 +1995,17 @@ private fun TrackRow(
                 DimText(t.format.uppercase(), 9)
             }
         }
-        // 一行两件事：点行看详情，点这里直接播。想听歌不该被迫多按一次。
+        // 一行一件事：点行直接播并进播放页；详情（码率/文件信息/加入歌单/删文件）
+        // 是低频操作，收进右边这颗 ⓘ 里，长按也还是它。
         IconButton(
-            onClick = { (onPlay ?: onClick)() },
+            onClick = { (onDetail ?: onClick)() },
             modifier = Modifier.size(34.dp),
         ) {
             Icon(
-                Icons.Rounded.PlayArrow,
-                contentDescription = "播放",
-                tint = if (active) GYPrimary else Color.White.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp),
+                Icons.Rounded.Info,
+                contentDescription = "详情",
+                tint = Color.White.copy(alpha = 0.4f),
+                modifier = Modifier.size(18.dp),
             )
         }
         // 心形单独可点：点行是详情，点这里是收藏，互不干扰
@@ -2114,8 +2120,8 @@ private fun LibraryPage(
                     fav = favIds.contains(t.id),
                     onFav = { onFav(t) },
                     onLongPress = { onDelete?.invoke(t) },
-                    onPlay = { onPlay(t) },
-                    onClick = { onOpenDetail(t) },
+                    onDetail = { onOpenDetail(t) },
+                    onClick = { onPlay(t) },
                 )
             }
             item { Spacer(Modifier.height(16.dp)) }
@@ -2258,8 +2264,8 @@ private fun SearchPage(
                             coverUrl = coverOf(t),
                             fav = favIds.contains(t.id),
                             onFav = { onFav(t) },
-                            onPlay = { onPlay(t) },
-                            onClick = { onOpenDetail(t) },
+                            onDetail = { onOpenDetail(t) },
+                            onClick = { onPlay(t) },
                         )
                     }
                     item { Spacer(Modifier.height(16.dp)) }
