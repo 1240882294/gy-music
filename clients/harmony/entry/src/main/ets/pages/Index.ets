@@ -12,7 +12,7 @@ import {
   ChangelogEntry, UpdateInfo, Playlist, TrackDetail,
   ExtPlaylistInfo, PlaylistOnlineItem, fromPlaylistOnline,
   OnlineMediaInfo,
-  str, num, bool, online, trackKey, fromOnlineSong, fromGuessSong,
+  str, num, bool, online, trackKey, fromOnlineSong, fromGuessSong, withFavTime,
   fmtDuration, fmtSize, qualityLabel, sampleRateLabel, greeting, relTime
 } from '../common/Models';
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
@@ -1407,7 +1407,7 @@ struct Index {
       } else {
         // on=false：当前未收藏，这一下是新增 → 打上收藏时间插到最前，
         // allFavorites() 才能把它排到全局第 1 首（时间格式与服务端 RFC3339 一致）
-        const stamped: Track = { ...t, favoritedAt: new Date().toISOString() };
+        const stamped: Track = withFavTime(t, new Date().toISOString());
         favs.push(stamped);
         for (let i = 0; i < this.favorites.length; i++) {
           if (this.favorites[i].id !== t.id) favs.push(this.favorites[i]);

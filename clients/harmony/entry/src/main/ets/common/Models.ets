@@ -273,6 +273,26 @@ export function hashId(s: string): number {
   return -(Math.abs(h) % 1000000000) - 1;
 }
 
+/** 复制一首歌并打上收藏时间。ArkTS 不支持对象展开（arkts-no-spread），显式构造。 */
+export function withFavTime(t: Track, favAt: string): Track {
+  const out: Track = {
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    format: t.format,
+    durationMs: t.durationMs,
+    hasCover: t.hasCover,
+    onlineSource: t.onlineSource,
+    onlineId: t.onlineId,
+    onlineQuality: t.onlineQuality,
+    coverUrl: t.coverUrl,
+    playedAt: t.playedAt,
+    favoritedAt: favAt
+  };
+  return out;
+}
+
 export function fromOnlineSong(s: OnlineSong): Track {
   const t: Track = {
     id: hashId(str(s.source) + ':' + str(s.id)),
