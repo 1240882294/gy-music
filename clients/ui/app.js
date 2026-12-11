@@ -95,6 +95,8 @@ const Library = {
   favorites: [],
   history: [],
   favIds: new Set(),
+  /** 在线收藏：键 = source + ':' + songId，与本地数字 id 的收藏分开记 */
+  onlineFavKeys: new Set(),
   dailyDate: '',
   basedOn: { favorites: 0, history: 0 },
   /** 普通用户默认看不到本地曲库：登录后由 /system/library-access 决定 */
@@ -117,8 +119,16 @@ function normTrack(t, i = 0) {
   };
 }
 
-function favBtn(id) {
-  const on = Library.favIds.has(Number(id));
+/** 是否已收藏：在线歌看 source:songId，本地歌看数字 id。 */
+function isFav(t) {
+  if (!t) return false;
+  if (t.onlineId) return Library.onlineFavKeys.has(String(t.onlineSource || '') + ':' + String(t.onlineId));
+  return Library.favIds.has(Number(t.id));
+}
+
+function favBtn(id, knownTrack) {
+  const t = knownTrack || findTrack(id);
+  const on = t ? isFav(t) : Library.favIds.has(Number(id));
   return `<button class="fav-btn ${on ? 'on' : ''}" data-fav="${id}" title="${on ? '取消喜欢' : '喜欢'}">
     <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/></svg>
   </button>`;
@@ -128,7 +138,7 @@ function trackCard(t) {
   return `
     <div class="card-album" data-play="${t.id || ''}">
       ${cover(t)}
-      ${t.id ? favBtn(t.id) : ''}
+      ${t.id ? favBtn(t.id, t) : ''}
       <b>${esc(t.title)}</b><span>${esc(t.artist)}</span>
     </div>`;
 }
@@ -139,7 +149,7 @@ function dailyRow(t, i) {
       <span class="idx">0${i + 1}</span>
       ${cover(t)}
       <div class="m"><b>${esc(t.title)}</b><span>${esc(t.artist)}</span></div>
-      ${favBtn(t.id)}
+      ${favBtn(t.id, t)}
     </div>`;
 }
 
@@ -206,7 +216,7 @@ function renderMine() {
         <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
         <span class="c">${mineTab === 'history' ? relTime(t.playedAt) : (t.dur || '')}</span>
         <button class="row-play" data-play="${t.id}" title="播放">▶</button>
-        ${favBtn(t.id)}
+        ${favBtn(t.id, t)}
         <button class="row-add" data-addtrack="${t.id}" title="加入歌单">＋</button>
       </div>`).join('')
     : `<div class="mine-empty">${empty}</div>`;
@@ -373,7 +383,7 @@ function resultRow(t, i) {
     <div class="m"><b>${esc(t.title)}</b><span>${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></div>
     <span class="c">${t.dur || ''}</span>
     <button class="row-play" data-play="${t.id}" title="播放">▶</button>
-    ${favBtn(t.id)}
+    ${favBtn(t.id, t)}
     <button class="row-add" data-addtrack="${t.id}" title="加入歌单">＋</button>
     ${GY.isAdmin() ? `<button class="row-del" data-deltrack="${t.id}" data-title="${esc(t.title)}" title="删除（含服务器文件）">✕</button>` : ''}
   </div>`;
@@ -1508,7 +1518,8 @@ const HotRank = {
     { id: 'kw:26', name: '酷我 经典' },
   ],
 
-  async load(refresh) {
+  async load(refresh, silent) {
+    const myBang = this.bang;
     if (refresh) {
       if (this.refreshing) return;
       this.refreshing = true;
@@ -1516,12 +1527,16 @@ const HotRank = {
       if (this.loading) return;
       this.loading = true;
     }
-    this.paint();
+    // 只有「手上没数据」时才画 loading 空态；切换榜单已有旧数据/快照时
+    // 保持现有列表不动，避免闪一下空白。
+    if (!silent && !this.data) this.paint();
     try {
       const r = await cachedGet(
         `/api/v1/plugins/sqmusic/rank?bang=${encodeURIComponent(this.bang)}&limit=30${refresh ? '&refresh=1' : ''}`,
         'rank_' + this.bang,
       );
+      // 请求期间用户又切了页签：别把旧榜单的数据贴到新榜单上
+      if (myBang !== this.bang) return;
       this.data = r || null;
     } catch (e) {
       // 离线时已经有快照，别再拿红字盖住「离线」状态
@@ -1529,7 +1544,8 @@ const HotRank = {
     } finally {
       this.loading = false;
       this.refreshing = false;
-      this.paint();
+      // 只有请求仍属于当前页签时才重绘；被新页签抢占后别用旧数据盖掉新列表
+      if (myBang === this.bang) this.paint();
     }
   },
 
@@ -1540,9 +1556,17 @@ const HotRank = {
   switch(id) {
     if (id === this.bang) return;
     this.bang = id;
-    this.data = null;
     this.expand = false;
-    this.load(false);
+    // 切页签不清空列表：新榜单有快照就先铺上，没有就暂时留着上一份，
+    // 等新数据回来直接替换。避免先闪一下「正在取榜单…」空态再填回去。
+    const hit = Snap.get('rank_' + id);
+    if (hit) this.data = hit;
+    // 快速连切时允许新页签抢占上一次尚未回来的请求
+    this.loading = false;
+    this.refreshing = false;
+    this.paint();
+    // 已有快照时静默后台刷新，别把标题/列表打回 loading 态
+    this.load(false, !!hit);
   },
 
   paint() {
@@ -2008,7 +2032,7 @@ const Player = {
     $('#now-title').textContent = t.title;
     $('#now-artist').textContent = [t.artist, t.album].filter(Boolean).join(' · ');
     $('#now-source').textContent = this.queueName || sourceLabel(t);
-    $('#now-fav').classList.toggle('on', Library.favIds.has(Number(t.id)));
+    $('#now-fav').classList.toggle('on', isFav(t));
 
     // 迷你条
     const mini = $('#minibar');
@@ -2118,7 +2142,7 @@ const Player = {
 
   refreshFav() {
     if (!this.track) return;
-    $('#now-fav').classList.toggle('on', Library.favIds.has(Number(this.track.id)));
+    $('#now-fav').classList.toggle('on', isFav(this.track));
   },
 
   savePos(force) {
@@ -2496,13 +2520,14 @@ async function bootstrap() {
     await GY.flushPending();
     setTracks([]);
     Snap.put('tracks', { items: [] });
+    // 在线模式也要拉收藏/最近播放/推荐：在线收藏和在线播放记录不依赖本地曲库，
+    // 以前这里直接 return 跳过 loadLibrary，导致普通用户永远看不到别的端同步来的喜欢。
+    await loadLibrary();
     Player.restore();
     Guess.load(false);
     HotRank.load(false);
     updateConnLabel('已连接 · 在线模式');
     GYUpdate.afterConnect();
-    renderHome();
-    renderMine();
     return;
   }
 
@@ -2554,11 +2579,15 @@ async function bootstrap() {
 /* ---------------- 收藏 / 历史 / 推荐 ---------------- */
 
 async function loadLibrary() {
-  const [daily, favs, ids, hist] = await Promise.allSettled([
+  const [daily, favs, ids, hist, onlineFavs] = await Promise.allSettled([
     cachedGet('/api/v1/recommend/daily?limit=30', 'daily'),
     cachedGet('/api/v1/favorites?limit=500', 'favorites'),
     cachedGet('/api/v1/favorites/ids', 'favids'),
     cachedGet('/api/v1/history?limit=60', 'history'),
+    // 在线收藏独立于本地曲库：普通用户（libraryLocked）本地收藏为空，
+    // 但手机/鸿蒙端收藏的在线歌都在这里。以前电脑端没拉它，才导致「喜欢」
+    // 和别的端对不上。这里和鸿蒙/安卓一样，把两份合起来显示。
+    cachedGet('/api/v1/favorites/online?limit=500', 'onlinefavs'),
   ]);
 
   if (daily.status === 'fulfilled') {
@@ -2576,8 +2605,23 @@ async function loadLibrary() {
     Library.history = (hist.value.items || []).map(normTrack);
   }
 
+  // 合并在线收藏：服务端按 created_at DESC 返回（最新在前），放在最前面，
+  // 刚收藏的在线歌就是第 1 个；用 track id 去重（在线为负 id，和本地不冲突）。
+  const onlineTracks = [];
+  if (onlineFavs.status === 'fulfilled') {
+    Library.onlineFavKeys = new Set(
+      (onlineFavs.value.items || []).map((s) => String(s.source || '') + ':' + String(s.songId ?? s.id ?? '')),
+    );
+    for (const s of (onlineFavs.value.items || [])) {
+      const t = onlineTrackOf(s);
+      if (!Library.favorites.some((x) => String(x.id) === String(t.id))) onlineTracks.push(t);
+    }
+  }
+  Library.favorites = [...onlineTracks, ...Library.favorites];
+
   renderHome();
   renderMine();
+  if (Player.track) Player.refreshFav();
 }
 
 /** 在线歌入库：提交给服务器下载，成功后它就成了真正的曲库成员。 */
@@ -2599,16 +2643,50 @@ async function downloadOnline(s, btn) {
   }
 }
 
-/** 收藏：本地立即生效、入离线队列，联网后自动补传（断网也能收藏）。 */
-async function toggleFav(id) {
-  id = Number(id);
-  const target = findTrack(id);
-  if (target && target.onlineId) {
-    updateConnLabel('在线歌曲先点「＋」入库，再收藏');
+/** 收藏：本地立即生效、入离线队列，联网后自动补传（断网也能收藏）。
+ *  接受数字 id 或整首 track（播放页红心传的是 track）。
+ *  在线歌走 /favorites/online，本地歌走 /favorites/{id}，与鸿蒙/安卓一致。 */
+async function toggleFav(arg) {
+  // 播放页直接把当前 track 传进来；列表里传的是 data-fav 的数字 id
+  const direct = arg && typeof arg === 'object' ? arg : null;
+  const id = direct ? Number(direct.id) : Number(arg);
+  const target = direct || findTrack(id);
+  if (!target) return;
+
+  // —— 在线歌：用 source + songId 收藏，和手机/鸿蒙端写同一张表 ——
+  if (target.onlineId) {
+    const source = String(target.onlineSource || '');
+    const sid = String(target.onlineId);
+    const key = source + ':' + sid;
+    const on = !Library.onlineFavKeys.has(key);
+    const body = JSON.stringify({
+      source, songId: sid,
+      title: target.title || '未知曲目', artist: target.artist || '',
+      album: target.album || '', cover: target.coverUrl || '',
+      durationMs: target.durationMs || 0, quality: target.onlineQuality || '',
+    });
+    // 先入队落本地再改界面；移除是独立接口，用 POST
+    await GY.write(`favon:${key}`, on ? '/api/v1/favorites/online' : '/api/v1/favorites/online/remove', {
+      method: 'POST', body,
+    });
+    if (on) {
+      Library.onlineFavKeys.add(key);
+      if (!Library.favorites.some((x) => String(x.id) === String(id))) {
+        Library.favorites.unshift({ ...target, favoritedAt: new Date().toISOString() });
+      }
+    } else {
+      Library.onlineFavKeys.delete(key);
+      Library.favorites = Library.favorites.filter((x) => String(x.id) !== String(id));
+    }
+    renderHome();
+    renderMine();
+    Player.refreshFav();
+    updateConnLabel(on ? '已加入喜欢' : '已取消喜欢');
     return;
   }
+
+  // —— 本地曲库歌 ——
   const on = !Library.favIds.has(id);
-  // 先入队落本地再改界面：写失败不回滚，队列会在联网后补传
   await GY.write(`fav:${id}`, `/api/v1/favorites/${id}`, { method: on ? 'PUT' : 'DELETE' });
 
   if (on) {
