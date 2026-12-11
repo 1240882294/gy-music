@@ -436,15 +436,41 @@
 
     </main>
 
-    <!-- 迷你播放条：右侧空白区放当前行彩色歌词 -->
+    <!-- 迷你播放条：歌名 → 功能键 → 歌词（最后）。播放/暂停在功能键组里 -->
     <div class="minibar hidden" id="minibar" data-nav="lyrics">
       <div class="mini-track"><i id="mini-fill"></i></div>
       <div class="cover sm" id="mini-cover"></div>
       <div class="mini-meta"><b id="mini-title">还没有播放</b><span class="dim small" id="mini-artist">点一首歌开始</span></div>
+      <div class="mini-ctrls" data-noopen>
+        <button class="mini-ctrl mini-fav" id="mini-fav" title="喜欢">
+          <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-prev" title="上一曲">
+          <svg viewBox="0 0 24 24"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg>
+        </button>
+        <button class="mini-ctrl mini-toggle" id="mini-toggle" title="播放 / 暂停">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-next" title="下一曲">
+          <svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l9 7-9 7z"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-queue" title="播放队列">
+          <svg viewBox="0 0 24 24"><path d="M4 6h13M4 11h13M4 16h9"/><path d="M18 13l3 3-3 3"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-add" title="加入歌单">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-repeat" title="循环：列表">
+          <svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/></svg>
+        </button>
+        <button class="mini-ctrl" id="mini-shuffle" title="随机播放">
+          <svg viewBox="0 0 24 24"><path d="M4 7h3l9 10h4M4 17h3l2.2-2.4M14 7h6M17 4l3 3-3 3M17 14l3 3-3 3"/></svg>
+        </button>
+        <button class="mini-ctrl mini-one" id="mini-one" title="单曲循环">
+          <svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/><text x="12" y="15" font-size="9" fill="currentColor" stroke="none" text-anchor="middle">1</text></svg>
+        </button>
+      </div>
       <div class="mini-lyric" id="mini-lyric"></div>
-      <button class="mini-toggle" id="mini-toggle" title="播放 / 暂停">
-        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>
-      </button>
     </div>
 
     <!-- 底部 dock -->

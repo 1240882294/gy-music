@@ -174,4 +174,32 @@ object Store {
     fun clearQueue() {
         sp.edit().remove("queue").apply()
     }
+
+    // ---------------------------------------------------------------- 歌单加入顺序
+    // 服务端已把新歌 position 排到最小，但歌单详情是「本地曲目 + 在线曲目」两段拼的，
+    // 在线新歌会掉到本地那段后面。这里记一份「刚加进来的歌」（最新在前），打开歌单
+    // 时据此把这几首顶到最前，和鸿蒙端一致。key = 曲目的 stable key。
+    // 每个歌单一行：前缀 "plo:<playlistId>"，值用 \u0001 分隔，最新在最前。
+
+    private fun plOrderKey(playlistId: Long) = "plo:$playlistId"
+
+    fun playlistOrder(playlistId: Long): List<String> =
+        (sp.getString(plOrderKey(playlistId), "") ?: "")
+            .split("\u0001")
+            .filter { it.isNotEmpty() }
+
+    /** 记一次加入：最新排最前，去重。 */
+    fun notePlaylistAdd(playlistId: Long, trackKey: String) {
+        val next = (listOf(trackKey) + playlistOrder(playlistId).filter { it != trackKey }).take(300)
+        sp.edit().putString(plOrderKey(playlistId), next.joinToString("\u0001")).apply()
+    }
+
+    fun notePlaylistRemove(playlistId: Long, trackKey: String) {
+        val next = playlistOrder(playlistId).filter { it != trackKey }
+        sp.edit().putString(plOrderKey(playlistId), next.joinToString("\u0001")).apply()
+    }
+
+    fun dropPlaylist(playlistId: Long) {
+        sp.edit().remove(plOrderKey(playlistId)).apply()
+    }
 }

@@ -463,6 +463,39 @@ const Collection = {
 
 /* ---------------- 歌单 ---------------- */
 
+// 刚加进某歌单的曲目顺序（最新在前），按账号隔离。
+// 服务端 position 已置顶，但详情是本地段+在线段拼的，在线新歌会掉到本地后面；
+// 这里记一份顺序，打开歌单时把刚加的顶到最前，和鸿蒙端一致。
+const PlOrder = {
+  key(id) { return 'gy.plorder.' + (GY.store.get(GY.KEY.user) || 'anon') + '.' + id; },
+  get(id) {
+    try { return JSON.parse(GY.store.get(this.key(id), '[]')) || []; } catch (e) { return []; }
+  },
+  note(id, key) {
+    const next = [key, ...this.get(id).filter((k) => k !== key)].slice(0, 300);
+    GY.store.set(this.key(id), JSON.stringify(next));
+  },
+  remove(id, key) {
+    GY.store.set(this.key(id), JSON.stringify(this.get(id).filter((k) => k !== key)));
+  },
+  drop(id) { GY.store.del(this.key(id)); },
+};
+function trackKeyOf(t) {
+  return t.onlineId ? 'on:' + String(t.onlineSource || '') + ':' + String(t.onlineId)
+    : 'lo:' + String(t.id);
+}
+function orderPlTracks(id, merged) {
+  const ord = PlOrder.get(id);
+  if (!ord.length) return merged;
+  const out = [];
+  for (const k of ord) {
+    const hit = merged.find((t) => trackKeyOf(t) === k);
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  for (const t of merged) if (!out.includes(t)) out.push(t);
+  return out;
+}
+
 const Playlists = {
   list: [],
   cur: null,
@@ -531,7 +564,7 @@ const Playlists = {
         onlineQuality: o.quality || '',
         coverUrl: o.cover || '',
       }, i));
-      this.curItems = locals.concat(onlines);
+      this.curItems = orderPlTracks(Number(id), locals.concat(onlines));
       this.renderDetail();
     } catch (e) {
       $('#pl-title').textContent = '加载失败';
@@ -689,6 +722,7 @@ const Playlists = {
       updateConnLabel('删除失败：' + e.message);
       return;
     }
+    PlOrder.drop(Number(this.cur.id));
     this.cur = null;
     this.curItems = [];
     updateConnLabel('歌单已删除');
@@ -783,12 +817,14 @@ const Playlists = {
 
   async pick(playlistId) {
     if (!this.pickTrack) return;
+    const t = this.pickTrack;
     try {
-      await this.add(playlistId, this.pickTrack);
+      await this.add(playlistId, t);
     } catch (e) {
       updateConnLabel('加入失败：' + e.message);
       return;
     }
+    PlOrder.note(Number(playlistId), trackKeyOf(t));
     const name = (this.list.find((p) => p.id === Number(playlistId)) || {}).name || '歌单';
     updateConnLabel(`已加入「${name}」`);
     this.closePicker();
@@ -1691,9 +1727,29 @@ const Player = {
     $('#now-fav').addEventListener('click', () => {
       if (this.current) toggleFav(this.current);
     });
-    $('#mini-toggle').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.togglePlay();
+    // Dock 功能键（都在 .mini-ctrls 内，点它们不要触发打开歌词页）
+    const bindMini = (id, fn) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+    };
+    bindMini('#mini-toggle', () => this.togglePlay());
+    bindMini('#mini-prev', () => this.prev());
+    bindMini('#mini-next', () => this.next(false));
+    bindMini('#mini-fav', () => { if (this.current) toggleFav(this.current); });
+    bindMini('#mini-queue', () => this.showTab('queue', true));
+    bindMini('#mini-add', () => { if (this.current) Playlists.openPicker(this.current); });
+    bindMini('#mini-shuffle', () => this.toggleShuffle());
+    bindMini('#mini-repeat', () => {
+      // 列表循环键：在列表循环与关闭之间切，单曲状态点它回到列表
+      this.repeat = this.repeat === 'list' ? 'off' : 'list';
+      this.paintMode();
+      updateConnLabel(this.repeat === 'list' ? '循环：列表' : '循环：关闭');
+    });
+    bindMini('#mini-one', () => {
+      // 单曲键：当前已是单曲则切回列表循环，否则直接切到单曲循环
+      this.repeat = this.repeat === 'one' ? 'list' : 'one';
+      this.paintMode();
+      updateConnLabel(this.repeat === 'one' ? '单曲循环' : '循环：列表');
     });
     $('#now-queue-btn').addEventListener('click', () => this.showTab('queue', true));
 
@@ -1819,12 +1875,8 @@ const Player = {
 
   prev() {
     if (!this.track) return;
-    // 常见的播放器习惯：播过 3 秒以上，先回到本曲开头
-    if ((this.audio.currentTime || 0) > 3) {
-      this.audio.currentTime = 0;
-      this.sync();
-      return;
-    }
+    // 以前这里「播过 3 秒先回到本曲开头」，导致点上一曲常常只是把当前歌
+    // 从 0 重播、要连点几次才真正切歌。现在点一下就是切上一曲。
     const q = this.queue;
     if (!q.length) return;
     if (this.shuffle) {
@@ -2064,6 +2116,9 @@ const Player = {
     if (btn) btn.innerHTML = svg(html);
     const mini = $('#mini-toggle');
     if (mini) mini.innerHTML = svg(html, paused ? 'ic-play' : '');
+    // Dock 红心跟着当前歌的收藏状态走
+    const mf = $('#mini-fav');
+    if (mf) mf.classList.toggle('on', isFav(this.track));
   },
 
   paintMode() {
@@ -2076,6 +2131,13 @@ const Player = {
       rp.classList.toggle('one', this.repeat === 'one');
       rp.title = this.repeat === 'list' ? '循环：列表' : this.repeat === 'one' ? '循环：单曲' : '循环：关闭';
     }
+    // Dock 上的随机 / 循环 / 单曲高亮同步
+    const msh = $('#mini-shuffle');
+    if (msh) msh.classList.toggle('active', this.shuffle);
+    const mr = $('#mini-repeat');
+    if (mr) mr.classList.toggle('active', this.repeat === 'list');
+    const mo = $('#mini-one');
+    if (mo) mo.classList.toggle('active', this.repeat === 'one');
     const radio = $('#btn-radio');
     if (radio) radio.classList.toggle('on', this.radio);
     const sp = $('#btn-speed');

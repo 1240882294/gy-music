@@ -524,13 +524,7 @@ body {
   background: linear-gradient(90deg, #a78bfa, #7dd3fc);
   border-radius: 2px; transition: width .2s linear;
 }
-.mini-toggle {
-  width: 34px; height: 34px; flex: 0 0 34px; border: 0; border-radius: 50%; cursor: pointer;
-  background: linear-gradient(135deg, #b49cff, #7c5cf5); color: #fff;
-  display: grid; place-items: center; box-shadow: 0 8px 20px -8px rgba(124, 92, 245, .9);
-}
-.mini-toggle svg { width: 16px; height: 16px; }
-.mini-toggle svg.ic-play { margin-left: 2px; }
+/* 播放/暂停已并入功能键组（.mini-ctrl.mini-toggle），这里不再单独成大圆按钮 */
 
 /* 播放中的电平条（列表里的当前曲） */
 .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
@@ -645,11 +639,26 @@ body {
 }
 .minibar:hover { border-color: rgba(255, 255, 255, .16); }
 .cover.sm { width: 38px; height: 38px; border-radius: 11px; }
-.mini-meta { flex: 0 1 auto; min-width: 0; max-width: 34%; }
+.mini-meta { flex: 0 1 auto; min-width: 0; max-width: 26%; }
 .mini-meta b { display: block; font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 迷你条右侧空白区：当前行歌词，彩色渐变，一次只显示一行 */
+/* 功能键组：上一曲/下一曲/喜欢/队列/加入歌单/循环/随机/单曲 + 播放暂停 */
+.mini-ctrls { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.mini-ctrl {
+  width: 27px; height: 27px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: #b9b9cc;
+  cursor: pointer; transition: color .15s, background .15s;
+}
+.mini-ctrl:hover { color: #fff; background: rgba(255, 255, 255, .09); }
+.mini-ctrl svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.mini-ctrl.mini-toggle { color: #cfc4ff; }
+.mini-ctrl.mini-toggle svg { width: 16px; height: 16px; }
+.mini-ctrl.active { color: #a78bfa; }
+.mini-ctrl.mini-fav.on { color: #f472b6; }
+.mini-ctrl.mini-fav.on svg { fill: currentColor; }
+.mini-one { font-size: 10px; }
+/* 最后：当前行歌词，彩色渐变，一次只显示一行 */
 .mini-lyric {
-  flex: 1; min-width: 0; margin-left: 8px; text-align: center;
+  flex: 1; min-width: 0; margin-left: 10px; text-align: center;
   font-size: 13.5px; font-weight: 650; line-height: 1.3;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: rgba(255, 255, 255, .28); transition: opacity .25s;

@@ -23,6 +23,10 @@ data class Track(
 ) {
     val online: Boolean get() = onlineId.isNotBlank()
 
+    /** 稳定 key：在线歌用 source:id，本地歌用数字 id。与鸿蒙 plKey 一致。 */
+    val key: String
+        get() = if (online) "on:$onlineSource:$onlineId" else "lo:$id"
+
     /** 列表右侧显示的时长。解析不出时长时返回空串，不显示 "--:--" 这种噪音。 */
     val durationLabel: String
         get() {

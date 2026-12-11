@@ -1733,7 +1733,7 @@ private fun Root(controller: MediaController?) {
                             scope.launch {
                                 runCatching { api.playlistDetail(p.id) }
                                     .onSuccess { d ->
-                                        val merged = d.items + d.onlineItems.map { it.toTrack() }
+                                        val merged = orderPlTracks(p.id, d.items + d.onlineItems.map { it.toTrack() })
                                         if (merged.isEmpty()) {
                                             error = "「${p.name}」还没有歌"
                                         } else {
@@ -1759,6 +1759,7 @@ private fun Root(controller: MediaController?) {
                             scope.launch {
                                 runCatching { api.deletePlaylist(p.id) }
                                     .onSuccess {
+                                        Store.dropPlaylist(p.id)
                                         myPlaylists = myPlaylists.filterNot { it.id == p.id }
                                         error = "已删除歌单《${p.name}》"
                                     }
@@ -3843,6 +3844,26 @@ private suspend fun addTrackToPlaylist(api: Api, playlistId: Long, t: Track) {
     } else {
         api.addToPlaylist(playlistId, t.id)
     }
+    // 记住「刚加进这个歌单」，打开歌单时据此把它顶到最前（和鸿蒙端一致）。
+    // 服务端 position 已置顶，但详情是本地段+在线段拼的，在线歌会掉段。
+    Store.notePlaylistAdd(playlistId, t.key)
+}
+
+/**
+ * 按客户端记下的加入顺序重排歌单曲目：刚加的在最前，旧的往下叠。
+ * 服务端 position 已把每组新歌排第一，但本地/在线两段拼接会让在线新歌掉到本地后面；
+ * 这里用「刚加的」记录跨两段统一排序。别的端加的、导入的（本地没记录）保持服务端顺序。
+ */
+private fun orderPlTracks(playlistId: Long, merged: List<Track>): List<Track> {
+    val ord = Store.playlistOrder(playlistId)
+    if (ord.isEmpty()) return merged
+    val out = mutableListOf<Track>()
+    for (k in ord) {
+        val hit = merged.firstOrNull { it.key == k }
+        if (hit != null && !out.any { it.key == k }) out.add(hit)
+    }
+    for (t in merged) if (!out.any { it.key == t.key }) out.add(t)
+    return out
 }
 
 /* ---------------------------------------------------------------- 歌单弹窗 */
@@ -4292,7 +4313,10 @@ private fun PlaylistDetailPage(
     // 歌单内搜索结果点歌：插播进现有队列（和首页搜在线歌一致）并进播放页
     onPlayInsert: ((Track) -> Unit)? = null,
 ) {
-    val merged = remember(detail) { detail.items + detail.onlineItems.map { it.toTrack() } }
+    // 刚加进来的歌顶到最前：本地/在线两段拼接后按客户端记录的顺序重排。
+    val merged = remember(detail) {
+        orderPlTracks(detail.playlist.id, detail.items + detail.onlineItems.map { it.toTrack() })
+    }
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val pullPx = with(density) { 110.dp.toPx() }
