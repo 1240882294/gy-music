@@ -18,7 +18,14 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.76';
+const APP_VERSION: string = '0.10.77';
+
+/** 「喜欢」列表排序用的中间条目：显式声明，避免 ArkTS 对内联对象数组的推断歧义 */
+interface FavSortEntry {
+  t: Track;
+  i: number;
+  ts: number;
+}
 
 
 const FALLBACK_BANGS: RankBoard[] = [
@@ -1318,25 +1325,37 @@ struct Index {
   }
 
   /**
-   * 「喜欢」页签的完整列表 = 在线收藏 + 本地收藏。
+   * 「喜欢」页签的完整列表 = 在线收藏 + 本地收藏，按收藏时间统一排序。
    *
-   * 以前这里只读本地 favorites，在线收藏只存在 onlineFavSongs 里、仅用于点亮
-   * 红心，从不进任何列表——所以在线歌点了红心、红心亮了，但「喜欢」里永远
-   * 看不到那首歌。现在把两份合起来：在线收藏服务端按 created_at DESC 返回
-   * （最新在前），放在最前面，刚收藏的在线歌就是第 1 个；本地收藏上一轮已改成
-   * 新收藏插最前，接在后面。用 trackKey 去重（在线 'on:source:id' 与本地数字
-   * id 天然不冲突）。两份都是 @State，收藏后会自动重算，红心和列表一次到位。
+   * 以前这里是「在线整段 + 本地整段」拼接：本地在服务端收藏的歌落在本地段、
+   * 在线歌落在在线段，刚点的歌不在全局最前，看起来像分了两个队列。
+   * 服务端两套接口其实都回了时间（本地 favoritedAt / 在线 createdAt），
+   * 现在合并后用时间倒序统一排——无论在线还是本地，最新收藏的就是第 1 首，
+   * 和安卓保持一致。用 trackKey 去重，时间缺失的排在后面、保持原顺序。
    */
   allFavorites(): Track[] {
-    const out: Track[] = [];
+    const merged: Track[] = [];
     for (let i = 0; i < this.onlineFavSongs.length; i++) {
       const t = fromOnlineSong(this.onlineFavSongs[i]);
-      if (this.indexOf(out, t) < 0) out.push(t);
+      if (this.indexOf(merged, t) < 0) merged.push(t);
     }
     for (let i = 0; i < this.favorites.length; i++) {
       const t = this.favorites[i];
-      if (this.indexOf(out, t) < 0) out.push(t);
+      if (this.indexOf(merged, t) < 0) merged.push(t);
     }
+    // 稳定降序：时间新的在前；无时间的排末尾且不打乱相对顺序。
+    // 索引作次级键可确保同时间不翻转。
+    const entries: FavSortEntry[] = [];
+    for (let i = 0; i < merged.length; i++) {
+      const raw = Date.parse(str(merged[i].favoritedAt));
+      entries.push({ t: merged[i], i: i, ts: isNaN(raw) ? -1 : raw });
+    }
+    entries.sort((a: FavSortEntry, b: FavSortEntry) => {
+      if (a.ts !== b.ts) return a.ts > b.ts ? -1 : 1;
+      return a.i - b.i;
+    });
+    const out: Track[] = [];
+    for (let i = 0; i < entries.length; i++) out.push(entries[i].t);
     return out;
   }
 
@@ -1381,11 +1400,15 @@ struct Index {
        */
       const favs: Track[] = [];
       if (on) {
+        // on=true：当前已收藏，这一下是取消 → 从 favorites 移除
         for (let i = 0; i < this.favorites.length; i++) {
           if (this.favorites[i].id !== t.id) favs.push(this.favorites[i]);
         }
       } else {
-        favs.push(t);
+        // on=false：当前未收藏，这一下是新增 → 打上收藏时间插到最前，
+        // allFavorites() 才能把它排到全局第 1 首（时间格式与服务端 RFC3339 一致）
+        const stamped: Track = { ...t, favoritedAt: new Date().toISOString() };
+        favs.push(stamped);
         for (let i = 0; i < this.favorites.length; i++) {
           if (this.favorites[i].id !== t.id) favs.push(this.favorites[i]);
         }

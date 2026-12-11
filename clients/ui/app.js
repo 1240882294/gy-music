@@ -57,6 +57,16 @@ const I = {
 
 const svg = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${d}</svg>`;
 
+/* Dock 合并后的播放模式键：列表循环 → 随机 → 单曲 → 关闭，四态轮换 */
+const PModeIcons = {
+  list: '<path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/>',
+  shuffle: '<path d="M4 7h3l9 10h4M4 17h3l2.2-2.4M14 7h6M17 4l3 3-3 3M17 14l3 3-3 3"/>',
+  one: '<path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/><text x="12" y="15" font-size="9" fill="currentColor" stroke="none" text-anchor="middle">1</text>',
+  off: '<path d="M4 7h11M4 12h8M4 17h11"/>',
+};
+const PModeTitles = { list: '列表循环', shuffle: '随机播放', one: '单曲循环', off: '顺序播放' };
+const PModeOrder = ['list', 'shuffle', 'one', 'off'];
+
 /* ---------------- 封面 ---------------- */
 function gradientCss(hue, seed = 0) {
   const a = (hue + seed * 17) % 360;
@@ -88,6 +98,22 @@ function cover(t, cls = '') {
 }
 
 /* ---------------- 渲染 ---------------- */
+
+/**
+ * 「喜欢」列表按收藏时间倒序：新收藏的在前，不区分本地/在线。
+ * 稳定排序：时间相同或缺失时保持原相对顺序。
+ */
+function sortFavoritesByTime(items) {
+  return items
+    .map((t, i) => ({ t, i, ts: Date.parse(t.favoritedAt || '') }))
+    .sort((a, b) => {
+      const at = isNaN(a.ts) ? -Infinity : a.ts;
+      const bt = isNaN(b.ts) ? -Infinity : b.ts;
+      if (at !== bt) return at > bt ? -1 : 1;
+      return a.i - b.i;
+    })
+    .map((x) => x.t);
+}
 
 /* 收藏、历史、每日推荐：从服务端拿，换设备也在 */
 const Library = {
@@ -1310,6 +1336,8 @@ function onlineTrackOf(s) {
     onlineId: String(sid),
     onlineQuality: s.quality || '',
     coverUrl: s.cover || '',
+    // 在线收藏时间，「喜欢」列表据此与本地收藏统一按时间排序
+    favoritedAt: s.createdAt || s.favoritedAt || '',
   });
 }
 
@@ -1736,21 +1764,9 @@ const Player = {
     bindMini('#mini-prev', () => this.prev());
     bindMini('#mini-next', () => this.next(false));
     bindMini('#mini-fav', () => { if (this.current) toggleFav(this.current); });
-    bindMini('#mini-queue', () => this.showTab('queue', true));
     bindMini('#mini-add', () => { if (this.current) Playlists.openPicker(this.current); });
-    bindMini('#mini-shuffle', () => this.toggleShuffle());
-    bindMini('#mini-repeat', () => {
-      // 列表循环键：在列表循环与关闭之间切，单曲状态点它回到列表
-      this.repeat = this.repeat === 'list' ? 'off' : 'list';
-      this.paintMode();
-      updateConnLabel(this.repeat === 'list' ? '循环：列表' : '循环：关闭');
-    });
-    bindMini('#mini-one', () => {
-      // 单曲键：当前已是单曲则切回列表循环，否则直接切到单曲循环
-      this.repeat = this.repeat === 'one' ? 'list' : 'one';
-      this.paintMode();
-      updateConnLabel(this.repeat === 'one' ? '单曲循环' : '循环：列表');
-    });
+    // 播放模式合成一个键：列表循环 → 随机 → 单曲 → 关闭 → 循环
+    bindMini('#mini-mode', () => this.cycleMode());
     $('#now-queue-btn').addEventListener('click', () => this.showTab('queue', true));
 
     $$('.now-tabs button').forEach((b) => {
@@ -2131,13 +2147,14 @@ const Player = {
       rp.classList.toggle('one', this.repeat === 'one');
       rp.title = this.repeat === 'list' ? '循环：列表' : this.repeat === 'one' ? '循环：单曲' : '循环：关闭';
     }
-    // Dock 上的随机 / 循环 / 单曲高亮同步
-    const msh = $('#mini-shuffle');
-    if (msh) msh.classList.toggle('active', this.shuffle);
-    const mr = $('#mini-repeat');
-    if (mr) mr.classList.toggle('active', this.repeat === 'list');
-    const mo = $('#mini-one');
-    if (mo) mo.classList.toggle('active', this.repeat === 'one');
+    // Dock 上的合并模式键：按当前模式换图标 + 标题 + 高亮
+    const mm = $('#mini-mode');
+    if (mm) {
+      const mode = this.modeOf();
+      mm.innerHTML = svg(PModeIcons[mode] || PModeIcons.list);
+      mm.title = PModeTitles[mode] || PModeTitles.list;
+      mm.classList.toggle('active', mode === 'shuffle' || mode === 'one');
+    }
     const radio = $('#btn-radio');
     if (radio) radio.classList.toggle('on', this.radio);
     const sp = $('#btn-speed');
@@ -2156,6 +2173,23 @@ const Player = {
     updateConnLabel(
       this.repeat === 'list' ? '循环：列表' : this.repeat === 'one' ? '循环：单曲' : '循环：关闭',
     );
+  },
+
+  /** 当前播放模式：随机优先，再看单曲/列表/关闭。 */
+  modeOf() {
+    if (this.shuffle) return 'shuffle';
+    if (this.repeat === 'one') return 'one';
+    if (this.repeat === 'list') return 'list';
+    return 'off';
+  },
+
+  /** Dock 合并键：列表循环 → 随机 → 单曲 → 关闭 → 循环。 */
+  cycleMode() {
+    const next = PModeOrder[(PModeOrder.indexOf(this.modeOf()) + 1) % PModeOrder.length];
+    this.shuffle = next === 'shuffle';
+    this.repeat = next === 'one' ? 'one' : next === 'list' || next === 'shuffle' ? 'list' : 'off';
+    this.paintMode();
+    updateConnLabel(PModeTitles[next]);
   },
 
   toggleRadio() {
@@ -2667,19 +2701,21 @@ async function loadLibrary() {
     Library.history = (hist.value.items || []).map(normTrack);
   }
 
-  // 合并在线收藏：服务端按 created_at DESC 返回（最新在前），放在最前面，
-  // 刚收藏的在线歌就是第 1 个；用 track id 去重（在线为负 id，和本地不冲突）。
-  const onlineTracks = [];
+  // 合并在线收藏 + 本地收藏，按收藏时间统一倒序排（与鸿蒙/安卓一致）：
+  // 以前是「在线整段 + 本地整段」拼接，刚收藏的本地歌掉到本地段、不在全局最前。
+  // 服务端两套接口都回了时间（在线 createdAt / 本地 favoritedAt），这里统一按它排序，
+  // 无论在线还是本地，最新收藏的就是第 1 首。用 track id 去重。
+  const mergedFavs = Library.favorites.slice();
   if (onlineFavs.status === 'fulfilled') {
     Library.onlineFavKeys = new Set(
       (onlineFavs.value.items || []).map((s) => String(s.source || '') + ':' + String(s.songId ?? s.id ?? '')),
     );
     for (const s of (onlineFavs.value.items || [])) {
       const t = onlineTrackOf(s);
-      if (!Library.favorites.some((x) => String(x.id) === String(t.id))) onlineTracks.push(t);
+      if (!mergedFavs.some((x) => String(x.id) === String(t.id))) mergedFavs.push(t);
     }
   }
-  Library.favorites = [...onlineTracks, ...Library.favorites];
+  Library.favorites = sortFavoritesByTime(mergedFavs);
 
   renderHome();
   renderMine();
@@ -3267,23 +3303,36 @@ const GYUpdate = {
       const token = GY.store.get(GY.KEY.token);
       const q = `platform=${encodeURIComponent(a.platform)}&arch=${encodeURIComponent(a.arch || '')}`;
 
-      // 两条路：自己的服务器代理（快、稳，但要鉴权）→ GitHub 原站（兜底）。
-      // 以前只发一次整包请求，服务器那头正在从 GitHub 拉包时会几十秒没响应，
-      // WebView 直接判失败；现在先各测一个字节，挑先回来的那条分片并发下。
+      // 三条路：自己的服务器代理 → 加速源 → GitHub 原站。
+      // 服务端 dist 里通常只有 APK，Windows 包要靠服务端实时去 GitHub 拉，
+      // 国内网络常常拉不动；而 GitHub 原站本身也连不上。所以把服务端下发的
+      // 加速源（ghfast.top / gh-proxy.com）一并纳入竞速，国内至少有一条能下。
+      // 先各测一个字节，挑先回来的那条分片并发下；探测必须带超时，否则
+      // Promise.all 会被一个卡死的源拖到永远不返回，界面停在"下载中"。
       const cands = [];
       if (base) cands.push({ url: `${base}/api/v1/system/update/download?${q}`,
         headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      const mirrors = (this.info && this.info.sources) || [];
+      for (const p of mirrors) {
+        if (a.url) {
+          cands.push({ url: String(p).replace(/\/+$/, '') + '/' + String(a.url).replace(/^https?:\/\//i, ''), headers: {} });
+        }
+      }
       if (a.url) cands.push({ url: a.url, headers: {} });
 
       const tested = await Promise.all(cands.map(async (c) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
         try {
           const t0 = performance.now();
           const r = await fetch(c.url, {
             headers: { ...c.headers, Range: 'bytes=0-0' }, cache: 'no-store',
+            signal: ctrl.signal,
           });
           if (!r.ok && r.status !== 206) return null;
           return { ...c, ms: performance.now() - t0 };
         } catch { return null; }
+        finally { clearTimeout(timer); }
       }));
       const ok = tested.filter(Boolean).sort((x, y) => x.ms - y.ms);
       const order = ok.length ? ok : cands;
@@ -3313,13 +3362,25 @@ const GYUpdate = {
 
       const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
       if (tauri && typeof tauri.invoke === 'function') {
-        const buf = await blob.arrayBuffer();
         if (hint) hint.textContent = '下载完成，正在启动安装…';
         if (btn) btn.textContent = '正在启动安装…';
-        await tauri.invoke('install_update', {
-          data: Array.from(new Uint8Array(buf)),
-          name: a.name || 'gy-music-setup.exe',
-        });
+        try {
+          // 安装包约 2MB。以前用 Array.from(new Uint8Array(buf)) 展开成
+          // 两百多万个元素的普通数组再走 IPC，序列化又慢又容易失败，
+          // 失败后落到外层 catch 被笼统显示成"网络错误"——其实包早就下完了。
+          // Tauri v2 的 Rust 端 Vec<u8> 可直接接收 Uint8Array，无需展开。
+          await tauri.invoke('install_update', {
+            data: new Uint8Array(await blob.arrayBuffer()),
+            name: a.name || 'gy-music-setup.exe',
+          });
+        } catch (ie) {
+          // 安装阶段的错误单独说清楚，别再伪装成下载失败
+          const why = ie && (ie.message || ie) ? (ie.message || String(ie)) : '未知错误';
+          if (hint) hint.textContent = '安装启动失败：' + why;
+          if (btn) { btn.disabled = false; btn.textContent = '重试安装'; }
+          this.failUrl = a.url || '';
+          return;
+        }
         if (hint) hint.textContent = '已启动安装程序';
         if (btn) btn.textContent = '已启动安装，按提示下一步';
         return;
@@ -3345,6 +3406,8 @@ const GYUpdate = {
       }
       // 不再自动弹浏览器：桌面端浏览器打不开也别乱跳，给个手动下载入口
       this.failUrl = a.url || '';
+      // 下载确实失败时再提示可手动去 Release 页取包，方便网络差的用户
+      if (hint) hint.title = this.failUrl ? '也可到 GitHub Release 手动下载：' + this.failUrl : '';
     } finally {
       this.downloading = false;
       if (btn && btn.textContent.indexOf('已启动') < 0) btn.disabled = false;

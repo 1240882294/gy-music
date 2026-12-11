@@ -119,7 +119,8 @@ func (a *App) handleOnlineFavAdd(w http.ResponseWriter, r *http.Request) {
 			album = EXCLUDED.album,
 			cover = EXCLUDED.cover,
 			duration_ms = EXCLUDED.duration_ms,
-			quality = EXCLUDED.quality`,
+			quality = EXCLUDED.quality,
+			created_at = now()`,
 		nameOf(r), in.Source, in.SongID, in.Title, in.Artist, in.Album,
 		in.Cover, in.DurationMs, in.Quality)
 	if err != nil {

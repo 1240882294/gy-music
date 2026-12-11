@@ -655,7 +655,6 @@ body {
 .mini-ctrl.active { color: #a78bfa; }
 .mini-ctrl.mini-fav.on { color: #f472b6; }
 .mini-ctrl.mini-fav.on svg { fill: currentColor; }
-.mini-one { font-size: 10px; }
 /* 最后：当前行歌词，彩色渐变，一次只显示一行 */
 .mini-lyric {
   flex: 1; min-width: 0; margin-left: 10px; text-align: center;

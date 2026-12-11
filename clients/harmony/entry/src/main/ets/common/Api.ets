@@ -102,6 +102,7 @@ interface OnlineFavRow {
   cover?: string;
   durationMs?: number;
   quality?: string;
+  createdAt?: string;
 }
 
 /**
@@ -770,7 +771,8 @@ export class Api {
         album: str(r.album),
         durationMs: num(r.durationMs),
         cover: str(r.cover),
-        quality: str(r.quality)
+        quality: str(r.quality),
+        createdAt: str(r.createdAt)
       });
     }
     return out;

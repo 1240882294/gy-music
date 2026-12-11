@@ -18,6 +18,9 @@ export interface Track {
   /** 在线结果的封面是外部 URL；本地歌仍走 /cover/{id} */
   coverUrl?: string;
   playedAt?: string;
+  /** 收藏时间：本地来自 favorites.favoritedAt，在线来自 online_favorites.createdAt。
+   *  「喜欢」列表靠它把本地/在线两类歌按收藏先后统一排序，不再分段。 */
+  favoritedAt?: string;
 }
 
 export interface OnlineSong {
@@ -32,6 +35,8 @@ export interface OnlineSong {
   quality?: string;
   owned?: boolean;
   localId?: number;
+  /** 在线收藏时间（服务端 online_favorites.createdAt），用于「喜欢」统一排序 */
+  createdAt?: string;
 }
 
 export interface RankBoard {
@@ -280,7 +285,8 @@ export function fromOnlineSong(s: OnlineSong): Track {
     onlineSource: str(s.source),
     onlineId: str(s.id),
     onlineQuality: str(s.quality),
-    coverUrl: str(s.cover)
+    coverUrl: str(s.cover),
+    favoritedAt: str(s.createdAt)
   };
   return t;
 }
