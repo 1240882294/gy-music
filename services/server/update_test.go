@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -179,5 +180,97 @@ func TestUpdateCheckPerPlatform(t *testing.T) {
 	win2 := a.buildUpdateInfoFor(context.Background(), "0.10.79", "windows")
 	if win2.HasUpdate {
 		t.Fatal("电脑端 0.10.79 不该再提示更新")
+	}
+}
+
+// 清单里只有电脑端的包时，还停在旧版的安卓必须能拿到"为安卓发布的那一版"。
+//
+// 线上真实故障：手机 0.10.76，服务端拿 latest.json 的全局 0.10.79 去比，
+// 直接跨过 0.10.78 报 79；而 79 根本没打过安卓包，用户看到 0 B、点下载报网络错误。
+// 反过来，如果把"清单里没安卓资产"当成"安卓没发版"，76 又永远升不到 78。
+func TestUpdateCheckAndroidGetsItsOwnVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"version": "0.10.79",
+			"channel": "stable",
+			"notes": "电脑端歌词补全",
+			"assets": [
+				{"platform":"windows","arch":"x64","name":"GY-Music_0.10.79_x64-setup.exe","url":"https://github.com/x/y/releases/download/v0.10.79/a.exe"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("UPDATE_MANIFEST_URL", srv.URL)
+	resetUpdateCache()
+	a := &App{}
+
+	info := a.buildUpdateInfoFor(context.Background(), "0.10.76", "android")
+	if info.Latest != "0.10.78" {
+		t.Fatalf("0.10.76 应被告知升到 0.10.78，得到 %q", info.Latest)
+	}
+	if !info.HasUpdate {
+		t.Fatal("0.10.76 应该收到 0.10.78 的更新")
+	}
+	as := androidAsset(info.Assets)
+	if as == nil {
+		t.Fatal("清单里没有安卓资产时应补一条，否则客户端没有下载地址")
+	}
+	if !strings.Contains(as.Name, "0.10.78") {
+		t.Fatalf("下发的安卓包必须是 0.10.78 的，得到 %q", as.Name)
+	}
+	// 说明必须换成安卓自己那一版，不能把电脑端 79 的歌词说明塞给手机
+	if strings.Contains(info.Notes, "lrclib") || !strings.Contains(info.Notes, "安卓端 0.10.78") {
+		t.Fatalf("安卓应看到自己那一版的说明，而不是电脑端的：%q", info.Notes)
+	}
+
+	// 鸿蒙同理：清单里没有 harmony 资产，也要按表提示 0.10.77
+	hm := a.buildUpdateInfoFor(context.Background(), "0.10.76", "harmony")
+	if !hm.HasUpdate || hm.Latest != "0.10.77" {
+		t.Fatalf("鸿蒙 0.10.76 应提示 0.10.77，得到 %q hasUpdate=%v", hm.Latest, hm.HasUpdate)
+	}
+
+	// 电脑端不受影响
+	win := a.buildUpdateInfoFor(context.Background(), "0.10.77", "windows")
+	if !win.HasUpdate || win.Latest != "0.10.79" {
+		t.Fatalf("电脑端 0.10.77 应提示 0.10.79，得到 %q", win.Latest)
+	}
+}
+
+// 清单里还留着错版本的安卓资产时，不能让它顶掉"安卓该升的那一版"。
+// 线上出现过：提示 0.10.78，资产地址却指向 0.10.79 的包。
+func TestUpdateCheckDropsStaleAndroidAsset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"version": "0.10.79",
+			"channel": "stable",
+			"assets": [
+				{"platform":"android","arch":"arm64-v8a","name":"gy-music-0.10.79.apk","url":"https://github.com/x/y/releases/download/v0.10.79/gy-music-0.10.79.apk","size":0},
+				{"platform":"windows","arch":"x64","name":"GY-Music_0.10.79_x64-setup.exe","url":"https://github.com/x/y/releases/download/v0.10.79/a.exe"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("UPDATE_MANIFEST_URL", srv.URL)
+	resetUpdateCache()
+	a := &App{}
+
+	info := a.buildUpdateInfoFor(context.Background(), "0.10.76", "android")
+	if info.Latest != "0.10.78" {
+		t.Fatalf("安卓应升到 0.10.78，得到 %q", info.Latest)
+	}
+	as := androidAsset(info.Assets)
+	if as == nil {
+		t.Fatal("应补出 0.10.78 的安卓资产")
+	}
+	if !strings.Contains(as.Name, "0.10.78") || strings.Contains(as.URL, "0.10.79") {
+		t.Fatalf("安卓资产仍是错版本：name=%q url=%q", as.Name, as.URL)
+	}
+	// 电脑端资产不受影响
+	if win := platformAssetIn(info.Assets, "windows"); win == nil {
+		t.Fatal("不该误删电脑端资产")
 	}
 }

@@ -30,6 +30,12 @@ type ChangelogEntry struct {
 	Date    string   `json:"date"`
 	Title   string   `json:"title"`
 	Notes   []string `json:"notes"`
+	// ByPlatform 是给某一端单独写的说明。
+	//
+	// 三端版本各自独立之后，同一个版本号对不同端意味着不同的事：
+	// 0.10.78 在电脑端是"红心修复"，在安卓端是"回退后的稳定版"。
+	// 只发一端的版本，别端用户不该读到一段跟自己无关的功能说明。
+	ByPlatform map[string]string `json:"byPlatform,omitempty"`
 }
 
 type Changelog struct {
@@ -51,6 +57,56 @@ func loadChangelog() Changelog {
 // handleChangelog 下发完整更新历史，客户端设置页直接渲染。
 func (a *App) handleChangelog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, loadChangelog())
+}
+
+// changelogOf 取某一版的更新说明与日期，供按端下发时用。
+//
+// 更新说明是共享的（changelog.json 一份），但三端版本号是各自前进的：
+// 安卓要升到 0.10.78 就该看到 78 的说明，而不是 changelog 顶部那段
+// 电脑端 0.10.79 的歌词说明。
+func changelogOf(v, platform string) (string, string) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	c := loadChangelog()
+	for _, h := range c.History {
+		if strings.TrimPrefix(strings.TrimSpace(h.Version), "v") != v {
+			continue
+		}
+		if platform != "" {
+			if s := strings.TrimSpace(h.ByPlatform[platform]); s != "" {
+				return s, h.Date
+			}
+		}
+		if len(h.Notes) == 0 {
+			return h.Title, h.Date
+		}
+		return strings.Join(h.Notes, "\n"), h.Date
+	}
+	return "", ""
+}
+
+// builtinAssetFor 按 Release 的命名约定拼出某端某个版本的安装包信息。
+//
+// 远端清单常常只写了发版那一端的资产（latest.json 里只有 windows 一条），
+// 别的端不能用"没有资产"来判定"没有新版"，得有办法补出地址。
+func builtinAssetFor(platform, ver string) UpdateAsset {
+	ver = strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	repo := strings.TrimSpace(os.Getenv("GITHUB_REPO"))
+	if repo == "" {
+		repo = "1240882294/gy-music"
+	}
+	as := UpdateAsset{Platform: platform}
+	switch platform {
+	case "android":
+		as.Arch, as.Name = "arm64-v8a", fmt.Sprintf("gy-music-%s.apk", ver)
+	case "windows":
+		as.Arch, as.Name = "x64", fmt.Sprintf("GY-Music_%s_x64-setup.exe", ver)
+	case "harmony":
+		as.Arch, as.Name = "universal", fmt.Sprintf("gy-music-%s-harmony-unsigned.hap", ver)
+	default:
+		return UpdateAsset{}
+	}
+	as.URL = fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", repo, ver, as.Name)
+	return as
 }
 
 // Notice 是应用内的轻量公告。
@@ -202,9 +258,13 @@ func platformAsset(m *UpdateManifest, platform string) *UpdateAsset {
 	if m == nil {
 		return nil
 	}
-	for i := range m.Assets {
-		if m.Assets[i].Platform == platform {
-			return &m.Assets[i]
+	return platformAssetIn(m.Assets, platform)
+}
+
+func platformAssetIn(assets []UpdateAsset, platform string) *UpdateAsset {
+	for i := range assets {
+		if assets[i].Platform == platform {
+			return &assets[i]
 		}
 	}
 	return nil
@@ -545,23 +605,68 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 	info.Channel = m.Channel
 	info.ReleasedAt = m.ReleasedAt
 	info.Notes = m.Notes
-	info.Assets = m.Assets
+	// 复制一份：下面会按端裁剪资产，直接改 m.Assets 会把缓存里的清单也改了
+	info.Assets = append([]UpdateAsset(nil), m.Assets...)
 	info.HasUpdate = compareSemver(m.Version, current) > 0
 	info.Mandatory = m.MinVersion != "" && compareSemver(current, m.MinVersion) < 0
 
 	if platform != "" {
-		if as := platformAsset(m, platform); as != nil {
-			// 这一段的版本号就在它自己的包名里，以它为准
-			if v := versionOfAsset(as); v != "" {
-				info.Latest = v
+		// 这一端该升到哪一版：以 platformLatest 这张表为准。
+		//
+		// 表里写的就是"这一端当前对外提供的版本"（安卓 0.10.78、鸿蒙 0.10.77、
+		// 电脑端 0.10.79）。Release 的 latest.json 只有一个全局 version，
+		// 还常常只写了发版那一端的资产，拿它去比，手机 0.10.76 会被直接报成
+		// 0.10.79——而 79 从没为安卓打过包，用户看到 0 B、点下载报网络错误。
+		//
+		// 以前这里依赖清单里必须有这一端的资产，否则判成"这轮没发版"，
+		// 于是 76 又永远升不到 78。改成查表之后两种情况都对了。
+		want := platformLatest[platform]
+		if want == "" {
+			if as := platformAsset(m, platform); as != nil {
+				want = versionOfAsset(as)
 			}
-			info.HasUpdate = compareSemver(info.Latest, current) > 0
-		} else {
-			// 清单里没有这一端的包：它这一轮没发版。
-			// 既不要说有新版，也不要把别的端的版本号回显给它。
+		}
+		if want == "" {
+			// 表里也没记录这一端：只回显它自己的版本，不提示
 			info.Latest = current
 			info.HasUpdate = false
 			info.Mandatory = false
+			info.Notes = ""
+			return info
+		}
+		// 清掉版本对不上的同端资产：清单里可能还留着 0.10.79 的安卓包，
+		// 留着它客户端就会照着下——那正是"提示 78、装的却是 79"的来源。
+		kept := info.Assets[:0]
+		for i := range info.Assets {
+			as := info.Assets[i]
+			if as.Platform == platform && versionOfAsset(&as) != want {
+				continue
+			}
+			kept = append(kept, as)
+		}
+		info.Assets = kept
+		info.Latest = want
+		info.HasUpdate = compareSemver(want, current) > 0
+		info.Mandatory = m.MinVersion != "" && compareSemver(current, m.MinVersion) < 0
+		// 更新说明必须换成「这一版」的：安卓弹出一大段电脑端 0.10.79 的
+		// 歌词说明，用户只会以为自己下错了包。
+		if note, at := changelogOf(want, platform); note != "" {
+			info.Notes = note
+			if at != "" {
+				info.ReleasedAt = at
+			}
+		} else {
+			info.Notes = ""
+		}
+		// 清单里没有这一端的资产时补一条，否则客户端拿不到下载地址
+		// （截图里那个「安装包 0 B、点下载报网络错误」就是这么来的）。
+		if platformAssetIn(info.Assets, platform) == nil {
+			if as := builtinAssetFor(platform, want); as.Name != "" {
+				info.Assets = append(info.Assets, as)
+			}
+		}
+		if !info.HasUpdate {
+			info.Notes = ""
 		}
 	}
 
@@ -569,7 +674,9 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 	// 局域网里从服务器拉 13MB 只要一两秒，比任何 GitHub 加速源都靠得住。
 	// 注意要按「这一端资产自己的版本」去找包：0.10.79 的包绝不能顶到
 	// 0.10.78 的资产上，否则安卓会下到它不想要的那一版。
-	if as := androidAsset(info.Assets); as != nil {
+	// 只有安卓端（或没带平台的旧调用）才需要补安卓包的地址与大小，
+	// 别的端拿到一条安卓资产只会多一次无用的探测。
+	if as := androidAsset(info.Assets); as != nil && (platform == "" || platform == "android") {
 		want := versionOfAsset(as)
 		if want == "" {
 			want = info.Latest
