@@ -158,12 +158,13 @@ func TestUpdateCheckPerPlatform(t *testing.T) {
 	resetUpdateCache()
 	a := &App{}
 
-	// 安卓：清单里没有安卓包 → 不提示，也不回显 0.10.79
-	android := a.buildUpdateInfoFor(context.Background(), "0.10.78", "android")
+	// 安卓：清单里没有安卓包 → 按发布表回显它自己那一版，不提示
+	androidWant := platformLatest["android"]
+	android := a.buildUpdateInfoFor(context.Background(), androidWant, "android")
 	if android.HasUpdate {
-		t.Fatalf("安卓 0.10.78 不该被提示升级到 %q", android.Latest)
+		t.Fatalf("安卓 %s 不该被提示升级到 %q", androidWant, android.Latest)
 	}
-	if android.Latest != "0.10.78" {
+	if android.Latest != androidWant {
 		t.Fatalf("安卓 latest 应回显自己的版本，得到 %q", android.Latest)
 	}
 
@@ -206,22 +207,23 @@ func TestUpdateCheckAndroidGetsItsOwnVersion(t *testing.T) {
 	resetUpdateCache()
 	a := &App{}
 
+	wantAndroid := platformLatest["android"]
 	info := a.buildUpdateInfoFor(context.Background(), "0.10.76", "android")
-	if info.Latest != "0.10.78" {
-		t.Fatalf("0.10.76 应被告知升到 0.10.78，得到 %q", info.Latest)
+	if info.Latest != wantAndroid {
+		t.Fatalf("0.10.76 应被告知升到 %s，得到 %q", wantAndroid, info.Latest)
 	}
 	if !info.HasUpdate {
-		t.Fatal("0.10.76 应该收到 0.10.78 的更新")
+		t.Fatal("0.10.76 应该收到安卓最新版的更新")
 	}
 	as := androidAsset(info.Assets)
 	if as == nil {
 		t.Fatal("清单里没有安卓资产时应补一条，否则客户端没有下载地址")
 	}
-	if !strings.Contains(as.Name, "0.10.78") {
-		t.Fatalf("下发的安卓包必须是 0.10.78 的，得到 %q", as.Name)
+	if !strings.Contains(as.Name, wantAndroid) {
+		t.Fatalf("下发的安卓包必须是 %s 的，得到 %q", wantAndroid, as.Name)
 	}
 	// 说明必须换成安卓自己那一版，不能把电脑端 79 的歌词说明塞给手机
-	if strings.Contains(info.Notes, "lrclib") || !strings.Contains(info.Notes, "安卓端 0.10.78") {
+	if strings.Contains(info.Notes, "lrclib") || !strings.Contains(info.Notes, "安卓端 "+wantAndroid) {
 		t.Fatalf("安卓应看到自己那一版的说明，而不是电脑端的：%q", info.Notes)
 	}
 
@@ -258,15 +260,16 @@ func TestUpdateCheckDropsStaleAndroidAsset(t *testing.T) {
 	resetUpdateCache()
 	a := &App{}
 
+	wantAndroid := platformLatest["android"]
 	info := a.buildUpdateInfoFor(context.Background(), "0.10.76", "android")
-	if info.Latest != "0.10.78" {
-		t.Fatalf("安卓应升到 0.10.78，得到 %q", info.Latest)
+	if info.Latest != wantAndroid {
+		t.Fatalf("安卓应升到 %s，得到 %q", wantAndroid, info.Latest)
 	}
 	as := androidAsset(info.Assets)
 	if as == nil {
-		t.Fatal("应补出 0.10.78 的安卓资产")
+		t.Fatalf("应补出 %s 的安卓资产", wantAndroid)
 	}
-	if !strings.Contains(as.Name, "0.10.78") || strings.Contains(as.URL, "0.10.79") {
+	if !strings.Contains(as.Name, wantAndroid) || strings.Contains(as.Name, "0.10.78") {
 		t.Fatalf("安卓资产仍是错版本：name=%q url=%q", as.Name, as.URL)
 	}
 	// 电脑端资产不受影响

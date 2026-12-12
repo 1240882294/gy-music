@@ -248,8 +248,8 @@ var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 // 版本号偏低的那一端会被无限提示"有新版本"，可它那一版根本没为这一端发布过。
 // 所以判断一律按"这一端自己的包"来，外网清单拉不到时就用这张表兜底。
 var platformLatest = map[string]string{
-	"android": "0.10.78",
-	"harmony": "0.10.77",
+	"android": "0.10.79",
+	"harmony": "0.10.77", // 鸿蒙端已冻结：不再发版，这里保持不变，它就不会再被提示升级
 	"windows": "0.10.79",
 }
 
