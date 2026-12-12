@@ -57,15 +57,14 @@ const I = {
 
 const svg = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${d}</svg>`;
 
-/* Dock 合并后的播放模式键：列表循环 → 随机 → 单曲 → 关闭，四态轮换 */
+/* Dock 合并后的播放模式键：列表循环 → 随机 → 单曲 → 列表，三态轮换 */
 const PModeIcons = {
   list: '<path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/>',
   shuffle: '<path d="M4 7h3l9 10h4M4 17h3l2.2-2.4M14 7h6M17 4l3 3-3 3M17 14l3 3-3 3"/>',
   one: '<path d="M17 3l3 3-3 3"/><path d="M20 6H8a4 4 0 00-4 4v1"/><path d="M7 21l-3-3 3-3"/><path d="M4 18h12a4 4 0 004-4v-1"/><text x="12" y="15" font-size="9" fill="currentColor" stroke="none" text-anchor="middle">1</text>',
-  off: '<path d="M4 7h11M4 12h8M4 17h11"/>',
 };
-const PModeTitles = { list: '列表循环', shuffle: '随机播放', one: '单曲循环', off: '顺序播放' };
-const PModeOrder = ['list', 'shuffle', 'one', 'off'];
+const PModeTitles = { list: '列表循环', shuffle: '随机播放', one: '单曲循环' };
+const PModeOrder = ['list', 'shuffle', 'one'];
 
 /* ---------------- 封面 ---------------- */
 function gradientCss(hue, seed = 0) {
@@ -1763,7 +1762,7 @@ const Player = {
     bindMini('#mini-toggle', () => this.togglePlay());
     bindMini('#mini-prev', () => this.prev());
     bindMini('#mini-next', () => this.next(false));
-    bindMini('#mini-fav', () => { if (this.current) toggleFav(this.current); });
+    bindMini('#mini-fav', () => { toggleFav(this.track || this.current); });
     bindMini('#mini-add', () => { if (this.current) Playlists.openPicker(this.current); });
     // 播放模式合成一个键：列表循环 → 随机 → 单曲 → 关闭 → 循环
     bindMini('#mini-mode', () => this.cycleMode());
@@ -2183,11 +2182,14 @@ const Player = {
     return 'off';
   },
 
-  /** Dock 合并键：列表循环 → 随机 → 单曲 → 关闭 → 循环。 */
+  /** Dock 合并键：列表循环 → 随机 → 单曲 → 列表。不再提供「顺序播放」。 */
   cycleMode() {
-    const next = PModeOrder[(PModeOrder.indexOf(this.modeOf()) + 1) % PModeOrder.length];
+    const cur = this.modeOf();
+    const at = PModeOrder.indexOf(cur);
+    // 主播放页可能把循环关掉（off），此时点 Dock 键直接进入列表循环
+    const next = at < 0 ? 'list' : PModeOrder[(at + 1) % PModeOrder.length];
     this.shuffle = next === 'shuffle';
-    this.repeat = next === 'one' ? 'one' : next === 'list' || next === 'shuffle' ? 'list' : 'off';
+    this.repeat = next === 'one' ? 'one' : 'list';
     this.paintMode();
     updateConnLabel(PModeTitles[next]);
   },
@@ -2238,7 +2240,16 @@ const Player = {
 
   refreshFav() {
     if (!this.track) return;
-    $('#now-fav').classList.toggle('on', isFav(this.track));
+    const on = isFav(this.track);
+    // 播放页大红心
+    const nf = $('#now-fav');
+    if (nf) nf.classList.toggle('on', on);
+    // Dock 小红心：以前只刷新了播放页那颗，底部这颗点了没反应
+    const mf = $('#mini-fav');
+    if (mf) {
+      mf.classList.toggle('on', on);
+      mf.title = on ? '取消喜欢' : '喜欢';
+    }
   },
 
   savePos(force) {
