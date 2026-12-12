@@ -15,6 +15,7 @@
 """
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +23,35 @@ SRC = os.path.join(ROOT, "services/server/changelog.json")
 DST = os.path.join(
     ROOT, "clients/harmony/entry/src/main/ets/common/ChangelogData.ets"
 )
+APP_VER_ETS = os.path.join(
+    ROOT, "clients/harmony/entry/src/main/ets/pages/Index.ets"
+)
+
+
+def ver_tuple(v) -> tuple:
+    """'0.10.77' -> (0, 10, 77)，非法版本当 0 处理。"""
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except (TypeError, ValueError):
+        return (0,)
+
+
+def harmony_app_version():
+    """读鸿蒙端的 APP_VERSION。
+
+    服务端 changelog 会记录所有端的改动（比如只改电脑端的 0.10.78/0.10.79），
+    鸿蒙如果还停在 0.10.77，就不该把比本机新的日志塞给它，否则「关于」页会显示
+    一堆自己根本没有的版本。所以按 APP_VERSION 裁掉更新的条目。
+    """
+    try:
+        with open(APP_VER_ETS, encoding="utf-8") as f:
+            for line in f:
+                m = re.search(r"const APP_VERSION: string = '([\d.]+)'", line)
+                if m:
+                    return ver_tuple(m.group(1))
+    except OSError:
+        pass
+    return None
 
 
 def q(s: str) -> str:
@@ -31,14 +61,19 @@ def q(s: str) -> str:
 
 
 def render(data: dict) -> str:
+    ceiling = harmony_app_version()
+    entries = data.get("history", [])
+    if ceiling:
+        entries = [e for e in entries if ver_tuple(e.get("version", "0")) <= ceiling]
     lines = [
         "// 由 scripts/gen-changelog-ets.py 从 services/server/changelog.json 生成，请勿手改。",
         "// 客户端用它兜底：服务端 changelog 还停在旧版本时，也能看到自己这版的说明。",
+        "// 已按鸿蒙端 APP_VERSION 裁剪，不会出现比本机更新的版本条目。",
         "import { ChangelogEntry } from './Models';",
         "",
         "export const LOCAL_CHANGELOG: ChangelogEntry[] = [",
     ]
-    for e in data.get("history", []):
+    for e in entries:
         lines.append("  {")
         lines.append("    version: %s," % q(str(e.get("version", ""))))
         lines.append("    date: %s," % q(str(e.get("date", ""))))
