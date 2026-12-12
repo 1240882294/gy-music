@@ -2934,18 +2934,118 @@ const GYLogout = {
 /* ---------------- 歌词 ---------------- */
 
 /**
- * 歌词来自服务端 /api/v1/lyrics/{id}：优先同目录 .lrc，其次内嵌歌词。
- * 拿不到就明确写一句，而不是留着上一首的歌词误导人。
+ * 把 LRC 文本切成播放器要的 { t, cls, timeMs }。
+ * 带时间轴的行按时间升序；没有时间轴的纯文本行 timeMs=-1 排在最前，
+ * 免得 syncLyric 的线性扫描被它们截断高亮。
+ */
+function parseLrcText(text) {
+  const out = [];
+  const re = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    re.lastIndex = 0;
+    const stamps = [];
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const frac = m[3] ? Number((m[3] + '00').slice(0, 3)) : 0;
+      stamps.push(Number(m[1]) * 60000 + Number(m[2]) * 1000 + frac);
+    }
+    const body = raw.replace(/\[[^\]]*\]/g, '').trim();
+    if (!body) continue;
+    if (!stamps.length) {
+      out.push({ t: body, cls: '', timeMs: -1 });
+      continue;
+    }
+    for (const ms of stamps) out.push({ t: body, cls: '', timeMs: ms });
+  }
+  out.sort((a, b) => (a.timeMs < 0 ? -1 : a.timeMs) - (b.timeMs < 0 ? -1 : b.timeMs));
+  return out;
+}
+
+/**
+ * 公共歌词库兜底（lrclib.net：免费、无需 key、CORS 开放）。
+ *
+ * 服务端 /api/v1/lyrics/{id} 在本地无词时会拿音源补一次，但音源没配好、
+ * 或那首歌音源确实没词时仍然是空的。这里按「歌名 + 歌手」直接问公共库：
+ * 先打精确接口，查不到再用搜索接口，多条时挑时长最接近的，避开现场版/翻唱。
+ */
+async function fetchWebLyrics(t) {
+  const title = (t.title || '').trim();
+  const artist = (t.artist || '').trim();
+  if (!title) return null;
+
+  const dur = Math.round((t.durationMs || 0) / 1000);
+  const exact = new URLSearchParams({ track_name: title, artist_name: artist });
+  if (t.album) exact.set('album_name', t.album);
+  if (dur > 0) exact.set('duration', String(dur));
+
+  const urls = [`https://lrclib.net/api/get?${exact.toString()}`];
+  if (artist) {
+    urls.push(`https://lrclib.net/api/search?${new URLSearchParams({ q: title + ' ' + artist }).toString()}`);
+  }
+
+  const found = [];
+  for (const url of urls) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 7000);
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (!r.ok) continue;
+      const d = await r.json();
+      for (const it of (Array.isArray(d) ? d : [d])) {
+        if (!it || it.instrumental) continue;
+        const synced = it.syncedLyrics || '';
+        const plain = it.plainLyrics || '';
+        const lines = synced
+          ? parseLrcText(synced)
+          : plain
+            ? plain.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+              .map((s) => ({ t: s, cls: '', timeMs: -1 }))
+            : [];
+        if (lines.length) found.push({ lines, dur: Number(it.duration) || 0 });
+      }
+    } catch (e) {
+      // 超时 / 域名不通：同一个站的搜索入口也大概率不通，直接收手别让用户干等
+      break;
+    } finally {
+      clearTimeout(timer);
+    }
+    // 精确接口已经命中，不必再搜
+    if (found.length) break;
+  }
+
+  if (!found.length) return null;
+  if (dur > 0) {
+    found.sort((a, b) => Math.abs(a.dur - dur) - Math.abs(b.dur - dur));
+    // 时长差 5 秒内才认，否则可能张冠李戴
+    if (Math.abs(found[0].dur - dur) <= 5) return found[0].lines;
+  }
+  return found[0].lines;
+}
+
+/** 歌词请求序号：快速切歌时丢掉迟到的旧结果，免得歌词串台。 */
+let lyricReqSeq = 0;
+
+/**
+ * 歌词来源按顺序尝试：
+ * 1) 服务端 /api/v1/lyrics/{id}：同目录 .lrc → 内嵌 → 服务端拿音源补；
+ * 2) 本地曲库歌服务端也没词（或没连服务器）→ 公共歌词库 lrclib.net。
+ * 全都拿不到才写一句提示，而不是留着上一首的歌词误导人。
  */
 async function loadLyrics(track) {
+  const seq = ++lyricReqSeq;
   const base = GY.getBase();
   const token = GY.store.get(GY.KEY.token);
   LYRICS.length = 0;
 
   // 兼容老的 loadLyrics(id) 调用
   const t = track && typeof track === 'object' ? track : { id: track };
+  let hint = '';
 
   if (base && token) {
+    const ctl = new AbortController();
+    // 服务端在线补词最长 12 秒，等太久没必要：超时就让公共库接手，
+    // 服务端那边用 WithoutCancel 继续查，查到会进缓存，下次秒回。
+    const timer = setTimeout(() => ctl.abort(), 7000);
     try {
       // 在线歌没有本地 track id：/api/v1/lyrics/{id} 只认曲库数字 id，
       // 拿 "online-xxx" 去请求只会 400，最后就变成一句「没有歌词」。
@@ -2964,22 +3064,32 @@ async function loadLyrics(track) {
       }
       const res = await fetch(url, {
         headers: { Authorization: 'Bearer ' + token },
+        signal: ctl.signal,
       });
+      if (seq !== lyricReqSeq) return;
       if (res.ok) {
         const d = await res.json();
         (d.lines || []).forEach((l) => LYRICS.push({ t: l.text, cls: '', timeMs: l.timeMs }));
-        // 服务端说清了卡在哪一步（音源没词 / 接口报错），比干巴巴一句更有用
-        if (!LYRICS.length && d.hint) {
-          LYRICS.push({ t: d.hint, cls: 'dim', timeMs: -1 });
-        }
+        // 服务端说清了卡在哪一步（音源没词 / 接口报错），留着做最后兜底提示
+        if (!LYRICS.length) hint = d.hint || '';
       }
     } catch (e) {
-      console.warn('歌词加载失败', e);
+      if (e && e.name !== 'AbortError') console.warn('歌词加载失败', e);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
+  // 本地曲库歌：服务端没词就上网找（在线歌已由音源插件负责）
+  if (!LYRICS.length && !t.onlineId && (t.title || '').trim()) {
+    const web = await fetchWebLyrics(t);
+    if (seq !== lyricReqSeq) return;
+    if (web) web.forEach((l) => LYRICS.push(l));
+  }
+
+  if (seq !== lyricReqSeq) return;
   if (!LYRICS.length) {
-    LYRICS.push({ t: '这首歌还没有歌词', cls: 'dim', timeMs: -1 });
+    LYRICS.push({ t: hint || '这首歌还没有歌词', cls: 'dim', timeMs: -1 });
   }
   renderLyrics();
 }

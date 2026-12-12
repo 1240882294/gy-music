@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.78';
+const APP_VERSION: string = '0.10.79';
 
 /** 「喜欢」列表排序用的中间条目：显式声明，避免 ArkTS 对内联对象数组的推断歧义 */
 interface FavSortEntry {
