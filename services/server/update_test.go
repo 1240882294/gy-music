@@ -109,7 +109,10 @@ func TestUpdateCheckFallsBackToBuiltin(t *testing.T) {
 // 本机有安装包时，清单里的地址要指回本机，客户端才能走局域网。
 func TestUpdateUsesLocalAPK(t *testing.T) {
 	dir := t.TempDir()
-	name := "gy-music-" + builtinManifest().Version + ".apk"
+	// 本机放的是「安卓那一版」的包。不能再用清单全局版本命名了——
+	// 三端版本独立之后，全局版本往往是电脑端的，和安卓包不是一回事。
+	ver := platformLatest["android"]
+	name := "gy-music-" + ver + ".apk"
 	body := make([]byte, 2048)
 	if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestUpdateUsesLocalAPK(t *testing.T) {
 	t.Setenv("UPDATE_MANIFEST_URL", "http://127.0.0.1:1/latest.json")
 	resetUpdateCache()
 
-	info := (&App{}).buildUpdateInfo(context.Background(), "0.1.0")
+	info := (&App{}).buildUpdateInfoFor(context.Background(), "0.1.0", "android")
 	if len(info.Assets) == 0 {
 		t.Fatal("没有资产")
 	}
@@ -131,5 +134,50 @@ func TestUpdateUsesLocalAPK(t *testing.T) {
 	}
 	if got.SHA256 == "" {
 		t.Fatal("应带校验值")
+	}
+}
+
+// 三端版本分裂时，只能拿「自己那一端」的版本比。
+// 清单里只有电脑端的 0.10.79，安卓 0.10.78 不该被提示升级——
+// 那一版安卓根本没发布过，升上去就是把用户推到别的端的版本号上。
+func TestUpdateCheckPerPlatform(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"version": "0.10.79",
+			"channel": "stable",
+			"assets": [
+				{"platform":"windows","arch":"x64","name":"GY-Music_0.10.79_x64-setup.exe","url":"https://github.com/x/y/releases/download/v0.10.79/a.exe"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("UPDATE_MANIFEST_URL", srv.URL)
+	resetUpdateCache()
+	a := &App{}
+
+	// 安卓：清单里没有安卓包 → 不提示，也不回显 0.10.79
+	android := a.buildUpdateInfoFor(context.Background(), "0.10.78", "android")
+	if android.HasUpdate {
+		t.Fatalf("安卓 0.10.78 不该被提示升级到 %q", android.Latest)
+	}
+	if android.Latest != "0.10.78" {
+		t.Fatalf("安卓 latest 应回显自己的版本，得到 %q", android.Latest)
+	}
+
+	// 电脑端：清单里有 0.10.79，旧版应提示
+	win := a.buildUpdateInfoFor(context.Background(), "0.10.78", "windows")
+	if !win.HasUpdate {
+		t.Fatal("电脑端 0.10.78 应该看到 0.10.79 的更新")
+	}
+	if win.Latest != "0.10.79" {
+		t.Fatalf("电脑端 latest 应为 0.10.79，得到 %q", win.Latest)
+	}
+
+	// 电脑端已经是最新：不该再提示
+	win2 := a.buildUpdateInfoFor(context.Background(), "0.10.79", "windows")
+	if win2.HasUpdate {
+		t.Fatal("电脑端 0.10.79 不该再提示更新")
 	}
 }

@@ -185,6 +185,52 @@ func apkDirs() []string {
 
 var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 
+// platformLatest 记录各端当前对外提供的版本。
+//
+// 三端早就各自独立前进了（安卓 0.10.78、鸿蒙 0.10.77、电脑端 0.10.79），
+// 但 Release 里的 latest.json 只有一个全局 version。拿它去和客户端版本比，
+// 版本号偏低的那一端会被无限提示"有新版本"，可它那一版根本没为这一端发布过。
+// 所以判断一律按"这一端自己的包"来，外网清单拉不到时就用这张表兜底。
+var platformLatest = map[string]string{
+	"android": "0.10.78",
+	"harmony": "0.10.77",
+	"windows": "0.10.79",
+}
+
+// platformAsset 取清单里属于该平台的安装包，没有就返回 nil。
+func platformAsset(m *UpdateManifest, platform string) *UpdateAsset {
+	if m == nil {
+		return nil
+	}
+	for i := range m.Assets {
+		if m.Assets[i].Platform == platform {
+			return &m.Assets[i]
+		}
+	}
+	return nil
+}
+
+// androidAsset 在资产列表里找安卓那一项（返回指针，便于就地补全大小/校验值）。
+func androidAsset(assets []UpdateAsset) *UpdateAsset {
+	for i := range assets {
+		if assets[i].Platform == "android" {
+			return &assets[i]
+		}
+	}
+	return nil
+}
+
+// versionOfAsset 从包名（或地址）里解析版本号，形如 gy-music-0.10.78.apk。
+func versionOfAsset(a *UpdateAsset) string {
+	if a == nil {
+		return ""
+	}
+	if v := apkVerRe.FindString(a.Name); v != "" {
+		return v
+	}
+	return apkVerRe.FindString(a.URL)
+}
+
 // localAPK 找出本地与 want 版本匹配（或版本最高）的安装包。
 func localAPK(want string) (LocalAPK, bool) {
 	best := LocalAPK{}
@@ -394,17 +440,21 @@ func (a *App) prefetchAPK(ver, rawURL, sum string, size int64) {
 
 // maybePrefetch 从清单里挑安卓包，后台预取。已是本机包就不动。
 func (a *App) maybePrefetch(m *UpdateManifest) {
-	for _, as := range m.Assets {
+	for i := range m.Assets {
+		as := &m.Assets[i]
 		if as.Platform != "android" {
 			continue
 		}
-		if strings.HasPrefix(as.URL, "/") {
+		if strings.HasPrefix(as.URL, "/") || as.URL == "" {
 			return
 		}
-		if as.URL == "" {
-			return
+		// 版本号取这个包自己的，不能拿清单全局版本——三端版本已经不同了，
+		// 用错版本会把 0.10.78 的包存成 0.10.79，之后就会被当成新版发出去。
+		v := versionOfAsset(as)
+		if v == "" {
+			v = m.Version
 		}
-		go a.prefetchAPK(m.Version, as.URL, as.SHA256, as.Size)
+		go a.prefetchAPK(v, as.URL, as.SHA256, as.Size)
 		return
 	}
 }
@@ -451,12 +501,25 @@ func (a *App) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	// current 是客户端自己的版本号。手机、桌面、网页各有各的版本，
 	// 拿服务端版本去比会把"App 旧了"误判成"已是最新"。
 	cur := strings.TrimSpace(r.URL.Query().Get("current"))
-	info := a.buildUpdateInfo(r.Context(), cur)
+	// platform 决定"拿哪一端的包来比"，以前只用来挑下载地址，
+	// 结果三端版本一分裂就互相误报。
+	platform := strings.TrimSpace(r.URL.Query().Get("platform"))
+	info := a.buildUpdateInfoFor(r.Context(), cur, platform)
 	// 检查失败也返回 200，让客户端拿到 current 与 error，不要因为一个 404 就白屏
 	writeJSON(w, http.StatusOK, info)
 }
 
+// buildUpdateInfo 兼容不带平台的调用：按清单全局版本判断。
 func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
+	return a.buildUpdateInfoFor(ctx, current, "")
+}
+
+// buildUpdateInfoFor 按平台给出更新判断。
+//
+// 判断依据从"清单全局 version"改成"该平台自己那个包的版本"：
+// 没有这一端的包，说明这一端这轮没有发版，就不提示——而不是把别的端
+// 先进去的版本号硬塞给它。
+func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) UpdateInfo {
 	if current == "" {
 		current = version
 	}
@@ -486,25 +549,45 @@ func (a *App) buildUpdateInfo(ctx context.Context, current string) UpdateInfo {
 	info.HasUpdate = compareSemver(m.Version, current) > 0
 	info.Mandatory = m.MinVersion != "" && compareSemver(current, m.MinVersion) < 0
 
+	if platform != "" {
+		if as := platformAsset(m, platform); as != nil {
+			// 这一段的版本号就在它自己的包名里，以它为准
+			if v := versionOfAsset(as); v != "" {
+				info.Latest = v
+			}
+			info.HasUpdate = compareSemver(info.Latest, current) > 0
+		} else {
+			// 清单里没有这一端的包：它这一轮没发版。
+			// 既不要说有新版，也不要把别的端的版本号回显给它。
+			info.Latest = current
+			info.HasUpdate = false
+			info.Mandatory = false
+		}
+	}
+
 	// 本地有安装包时，把它的真实大小与校验值补进去，并把地址指到本机。
 	// 局域网里从服务器拉 13MB 只要一两秒，比任何 GitHub 加速源都靠得住。
-	if apk, ok := localAPK(m.Version); ok {
-		for i := range info.Assets {
-			if info.Assets[i].Platform != "android" {
-				continue
-			}
-			info.Assets[i].Size = apk.Size
+	// 注意要按「这一端资产自己的版本」去找包：0.10.79 的包绝不能顶到
+	// 0.10.78 的资产上，否则安卓会下到它不想要的那一版。
+	if as := androidAsset(info.Assets); as != nil {
+		want := versionOfAsset(as)
+		if want == "" {
+			want = info.Latest
+		}
+		if apk, ok := localAPK(want); ok {
+			as.Size = apk.Size
 			if apk.SHA256 != "" {
-				info.Assets[i].SHA256 = apk.SHA256
+				as.SHA256 = apk.SHA256
 			}
 			// 本机有包就一律指向本机：客户端不必再去试 GitHub 或加速源，
 			// 少一次几秒的探测失败，也少一次下到一半换源的折腾。
-			info.Assets[i].URL = "/api/v1/system/update/apk"
-			break
+			as.URL = "/api/v1/system/update/apk"
+		} else {
+			// 本机还没有这一版的包：后台开始拉，用户这一轮可能还是要等，
+			// 但重试或第二台设备就能从本机直取。
+			a.maybePrefetch(m)
 		}
 	} else {
-		// 本机还没有这一版的包：后台开始拉，用户这一轮可能还是要等，
-		// 但重试或第二台设备就能从本机直取。
 		a.maybePrefetch(m)
 	}
 	return info
@@ -590,20 +673,34 @@ func builtinManifest() *UpdateManifest {
 			m.Notes = strings.Join(top.Notes, "\n")
 		}
 	}
-	base := fmt.Sprintf("https://github.com/%s/releases/download/v%s", repo, ver)
-	m.Assets = []UpdateAsset{
-		{
-			Platform: "android",
-			Arch:     "arm64-v8a",
-			Name:     fmt.Sprintf("gy-music-%s.apk", ver),
-			URL:      fmt.Sprintf("%s/gy-music-%s.apk", base, ver),
-		},
+	// 内置清单也要按端给版本。
+	// 以前这里统一用 ver（清单里最新的那一版，通常是最先前进的电脑端），
+	// 于是外网一断，安卓就会被反复提示升级到一个它根本没发布的版本。
+	type builtinPkg struct {
+		platform string
+		arch     string
+		name     string
 	}
-	if apk, ok := localAPK(ver); ok {
-		m.Assets[0].Size = apk.Size
-		m.Assets[0].SHA256 = apk.SHA256
-		// 指向本机：客户端拿到后优先走局域网
-		m.Assets[0].URL = "/api/v1/system/update/apk"
+	pkgs := []builtinPkg{
+		{"android", "arm64-v8a", fmt.Sprintf("gy-music-%s.apk", platformLatest["android"])},
+		{"windows", "x64", fmt.Sprintf("GY-Music_%s_x64-setup.exe", platformLatest["windows"])},
+	}
+	for _, p := range pkgs {
+		v := platformLatest[p.platform]
+		if v == "" || p.name == "" {
+			continue
+		}
+		base := fmt.Sprintf("https://github.com/%s/releases/download/v%s", repo, v)
+		as := UpdateAsset{Platform: p.platform, Arch: p.arch, Name: p.name, URL: base + "/" + p.name}
+		if p.platform == "android" {
+			if apk, ok := localAPK(v); ok {
+				as.Size = apk.Size
+				as.SHA256 = apk.SHA256
+				// 指向本机：客户端拿到后优先走局域网
+				as.URL = "/api/v1/system/update/apk"
+			}
+		}
+		m.Assets = append(m.Assets, as)
 	}
 	return m
 }
@@ -684,9 +781,19 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	// 走 GitHub 加速源则可能只有几 KB/s，还经常断。
 	// 注意版本要用「清单里的最新版」，不能用服务端自己的版本——
 	// 服务端镜像常常落后一版，按自己的版本找会把旧包当成新包发出去。
-	info := a.buildUpdateInfo(r.Context(), "")
+	info := a.buildUpdateInfoFor(r.Context(), "", platform)
 	if platform == "android" {
-		if apk, ok := localAPK(info.Latest); ok && (arch == "" || arch == "arm64-v8a") {
+		// 找包要按「这一端自己那一版」：清单里有安卓资产就按它的版本，
+		// 清单里没有（这一轮安卓没发版）就退回平台基线版本，
+		// 这样局域网里依然能把正确的那一版直接发出去。
+		want := ""
+		if as := androidAsset(info.Assets); as != nil {
+			want = versionOfAsset(as)
+		}
+		if want == "" {
+			want = platformLatest["android"]
+		}
+		if apk, ok := localAPK(want); ok && (arch == "" || arch == "arm64-v8a") {
 			if apk.SHA256 != "" {
 				w.Header().Set("X-Checksum-SHA256", apk.SHA256)
 			}
