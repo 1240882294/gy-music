@@ -1,7 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { Track } from './Models';
+import { Track, str } from './Models';
 
 const SEP = '\u0001';
 
@@ -20,6 +20,9 @@ interface StateFile {
   onlineQuality?: string;
   /** 每个歌单的加入顺序：歌单 id -> 曲目 key 列表，最新加的排最前 */
   playlistOrder?: Record<string, string[]>;
+  /** 在线播放记录。服务端 /history 只收曲库里的歌，在线歌没有曲库 id，
+   *  只能在客户端留一份，否则「最近」里永远看不到在线听过的歌。 */
+  onlineHistory?: Track[];
 }
 
 /**
@@ -219,5 +222,52 @@ export class Store {
       await this.sp.put('lyricOffset', v);
       await this.sp.flush();
     }
+  }
+
+  /* ------------------------------------------------------------ 在线播放记录 */
+
+  /** 在线歌稳定 key：同一首换音质不算新记录 */
+  private onlineKey(t: Track): string {
+    return str(t.onlineSource) + ':' + str(t.onlineId);
+  }
+
+  /**
+   * 记一次在线起播。只保留最近 200 首，同一首按 source+songId 去重、时间刷新，
+   * 按播放时间从新到旧。落 play_state.json，跟队列放一起，重启不丢。
+   */
+  noteOnlinePlay(t: Track): void {
+    if (str(t.onlineId).length === 0) return;
+    const prev = this.state.onlineHistory === undefined || this.state.onlineHistory === null
+      ? [] : this.state.onlineHistory;
+    const key = this.onlineKey(t);
+    const at = new Date().toISOString();
+    // ArkTS 不支持对象展开，显式构造
+    const copy: Track = {
+      id: t.id,
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      format: t.format,
+      durationMs: t.durationMs,
+      hasCover: t.hasCover,
+      onlineSource: t.onlineSource,
+      onlineId: t.onlineId,
+      onlineQuality: t.onlineQuality,
+      coverUrl: t.coverUrl,
+      playedAt: at,
+      favoritedAt: t.favoritedAt
+    };
+    const next: Track[] = [copy];
+    for (let i = 0; i < prev.length && next.length < 200; i++) {
+      if (this.onlineKey(prev[i]) !== key) next.push(prev[i]);
+    }
+    this.state.onlineHistory = next;
+    this.saveState();
+  }
+
+  /** 取本机在线播放记录（按时间从新到旧） */
+  onlineHistory(): Track[] {
+    const v = this.state.onlineHistory;
+    return v === undefined || v === null ? [] : v.slice();
   }
 }

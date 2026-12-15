@@ -27,6 +27,12 @@ interface FavSortEntry {
   ts: number;
 }
 
+/** 「最近」混排用的中间条目：服务端曲库历史 + 本机在线播放记录 */
+interface HistSortEntry {
+  t: Track;
+  ts: number;
+}
+
 
 const FALLBACK_BANGS: RankBoard[] = [
   { id: 'kw:16', name: '酷我 热歌' },
@@ -515,7 +521,7 @@ struct Index {
         if (firstErr.length === 0) firstErr = (e as Error).message;
       }
       try {
-        this.history = await this.api.history(60);
+        this.history = this.mergeHistory(await this.api.history(60));
       } catch (e) {
         if (firstErr.length === 0) firstErr = (e as Error).message;
       }
@@ -558,7 +564,7 @@ struct Index {
       try {
         const r = JSON.parse(h) as Record<string, Object>;
         const items = r['items'] as Track[];
-        if (items !== undefined && items !== null) this.history = items;
+        if (items !== undefined && items !== null) this.history = this.mergeHistory(items);
       } catch (e) { /* ignore */ }
     }
     const f = this.cache.get('favorites');
@@ -892,11 +898,50 @@ struct Index {
     return false;
   }
 
+  /** 播放时间（毫秒），旧记录没有 playedAt 时排到末尾 */
+  private playTs(t: Track): number {
+    const raw = Date.parse(str(t.playedAt));
+    return isNaN(raw) ? 0 : raw;
+  }
+
+  /**
+   * 服务端的 /history 只查 play_history JOIN tracks，在线歌没有曲库 id，
+   * 所以「最近」里一直只有本地歌。这里把本机记下的在线播放记录并进来，
+   * 去重后按播放时间倒序，两类歌都能出现。只改鸿蒙端，不动服务端。
+   */
+  private mergeHistory(local: Track[]): Track[] {
+    const entries: HistSortEntry[] = [];
+    const seen: string[] = [];
+    for (let i = 0; i < local.length; i++) {
+      const t = local[i];
+      const key = 'lo:' + String(t.id);
+      if (seen.indexOf(key) >= 0) continue;
+      seen.push(key);
+      entries.push({ t: t, ts: this.playTs(t) });
+    }
+    const onlineHist = this.store.onlineHistory();
+    for (let i = 0; i < onlineHist.length; i++) {
+      const t = onlineHist[i];
+      const key = 'on:' + str(t.onlineSource) + ':' + str(t.onlineId);
+      if (seen.indexOf(key) >= 0) continue;
+      seen.push(key);
+      entries.push({ t: t, ts: this.playTs(t) });
+    }
+    entries.sort((a: HistSortEntry, b: HistSortEntry) => b.ts - a.ts);
+    const out: Track[] = [];
+    for (let i = 0; i < entries.length && out.length < 60; i++) {
+      out.push(entries[i].t);
+    }
+    return out;
+  }
+
   afterPlay(t: Track): void {
     if (online(t)) {
+      // 服务端 /history 只记曲库里的歌，在线歌先在本机落一笔，合并后「最近」里才看得到
+      this.store.noteOnlinePlay(t);
       this.api.reportOnlinePlay(t).then(() => {
         this.api.history(60).then((h: Track[]) => {
-          this.history = h;
+          this.history = this.mergeHistory(h);
         }).catch(() => {});
       }).catch(() => {});
       // 边听边存：等 3 秒再下，别跟起播抢带宽
@@ -910,7 +955,7 @@ struct Index {
     } else {
       this.api.reportPlay(t.id).then(() => {
         this.api.history(60).then((h: Track[]) => {
-          this.history = h;
+          this.history = this.mergeHistory(h);
         }).catch(() => {});
       }).catch(() => {});
     }
