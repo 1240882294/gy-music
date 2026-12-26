@@ -45,6 +45,8 @@ ghcr.io/1240882294/gy-music-server:0.10.64    # 也可以钉具体版本
 ## 服务器部署（Docker Compose）
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
+>
+> **0.10.80 升级说明**：本次**无需修改 docker-compose.yml / .env**，只需拉新镜像重建 `server` 容器（并保证 `JWT_SECRET` 固定、升级后重新登录一次）。完整步骤与可直接复制的 compose 见 **[docs/COMPOSE-0.10.80.md](docs/COMPOSE-0.10.80.md)**。
 
 ### 环境要求
 
