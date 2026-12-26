@@ -228,10 +228,11 @@ func TestUpdateCheckAndroidGetsItsOwnVersion(t *testing.T) {
 		t.Fatalf("安卓应看到自己那一版的说明，而不是电脑端的：%q", info.Notes)
 	}
 
-	// 鸿蒙同理：清单里没有 harmony 资产，也要按表提示 0.10.77
+	// 鸿蒙同理：清单里没有 harmony 资产，也要按表提示它自己那一版
+	hmWant := platformLatest["harmony"]
 	hm := a.buildUpdateInfoFor(context.Background(), "0.10.76", "harmony")
-	if !hm.HasUpdate || hm.Latest != "0.10.77" {
-		t.Fatalf("鸿蒙 0.10.76 应提示 0.10.77，得到 %q hasUpdate=%v", hm.Latest, hm.HasUpdate)
+	if !hm.HasUpdate || hm.Latest != hmWant {
+		t.Fatalf("鸿蒙 0.10.76 应提示 %s，得到 %q hasUpdate=%v", hmWant, hm.Latest, hm.HasUpdate)
 	}
 
 	// 电脑端不受影响

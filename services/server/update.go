@@ -249,7 +249,7 @@ var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 // 所以判断一律按"这一端自己的包"来，外网清单拉不到时就用这张表兜底。
 var platformLatest = map[string]string{
 	"android": "0.10.80",
-	"harmony": "0.10.77", // 鸿蒙端已冻结：不再发版，这里保持不变，它就不会再被提示升级
+	"harmony": "0.10.80",
 	"windows": "0.10.80",
 }
 
@@ -613,7 +613,7 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 	if platform != "" {
 		// 这一端该升到哪一版：以 platformLatest 这张表为准。
 		//
-		// 表里写的就是"这一端当前对外提供的版本"（安卓/电脑端 0.10.80、鸿蒙 0.10.77）。
+		// 表里写的就是"这一端当前对外提供的版本"（三端均为 0.10.80）。
 		// Release 的 latest.json 只有一个全局 version，
 		// 还常常只写了发版那一端的资产，拿它去比，手机 0.10.76 会被直接报成
 		// 0.10.79——而 79 从没为安卓打过包，用户看到 0 B、点下载报网络错误。
