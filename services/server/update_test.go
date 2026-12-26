@@ -168,19 +168,20 @@ func TestUpdateCheckPerPlatform(t *testing.T) {
 		t.Fatalf("安卓 latest 应回显自己的版本，得到 %q", android.Latest)
 	}
 
-	// 电脑端：清单里有 0.10.79，旧版应提示
+	// 电脑端：按发布表提示自己那一版
+	winWant := platformLatest["windows"]
 	win := a.buildUpdateInfoFor(context.Background(), "0.10.78", "windows")
 	if !win.HasUpdate {
-		t.Fatal("电脑端 0.10.78 应该看到 0.10.79 的更新")
+		t.Fatal("电脑端 0.10.78 应该看到 " + winWant + " 的更新")
 	}
-	if win.Latest != "0.10.79" {
-		t.Fatalf("电脑端 latest 应为 0.10.79，得到 %q", win.Latest)
+	if win.Latest != winWant {
+		t.Fatalf("电脑端 latest 应为 %s，得到 %q", winWant, win.Latest)
 	}
 
 	// 电脑端已经是最新：不该再提示
-	win2 := a.buildUpdateInfoFor(context.Background(), "0.10.79", "windows")
+	win2 := a.buildUpdateInfoFor(context.Background(), winWant, "windows")
 	if win2.HasUpdate {
-		t.Fatal("电脑端 0.10.79 不该再提示更新")
+		t.Fatal("电脑端 " + winWant + " 不该再提示更新")
 	}
 }
 
@@ -234,9 +235,10 @@ func TestUpdateCheckAndroidGetsItsOwnVersion(t *testing.T) {
 	}
 
 	// 电脑端不受影响
+	winWant := platformLatest["windows"]
 	win := a.buildUpdateInfoFor(context.Background(), "0.10.77", "windows")
-	if !win.HasUpdate || win.Latest != "0.10.79" {
-		t.Fatalf("电脑端 0.10.77 应提示 0.10.79，得到 %q", win.Latest)
+	if !win.HasUpdate || win.Latest != winWant {
+		t.Fatalf("电脑端 0.10.77 应提示 %s，得到 %q", winWant, win.Latest)
 	}
 }
 
