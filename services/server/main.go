@@ -255,6 +255,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Expose-Headers", "X-New-Token")
 	// 基础安全头：接口是纯 JSON，这几条不会影响任何客户端，
 	// 但能挡掉「把 JSON 当 HTML 渲染」和「被 iframe 套住」这类边角问题。
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -295,6 +296,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		role = live
 		r = r.WithContext(context.WithValue(r.Context(), ctxUser, name))
 		r = r.WithContext(context.WithValue(r.Context(), ctxRole, role))
+		// 滑动续期：token 过半就静默换发新的一张，放进响应头让客户端存下。
+		// 客户端不认这个头也不影响旧行为。
+		a.maybeRenewToken(w, tok, name, role)
 	}
 
 	// 普通用户默认看不到本地曲库：整段挡在最前面，不依赖每个 handler 自己记得校验。
@@ -481,4 +485,12 @@ func ensureAdminOn(db *sql.DB, cfg Config) error {
 	defer cancel()
 	app := &App{cfg: cfg, db: db}
 	return app.ensureAdmin(ctx)
+}
+
+// maybeRenewToken 在 token 过半时静默换发一张新 token，放进响应头让客户端存下。
+// 只在过半才换，避免每次请求都重算 HMAC；流式/封面请求拿不到这个头也不影响。
+func (a *App) maybeRenewToken(w http.ResponseWriter, tok, name, role string) {
+	if exp := tokenExp(tok); exp-time.Now().Unix() < int64(tokenTTL.Seconds()/2) {
+		w.Header().Set("X-New-Token", a.signToken(name, role))
+	}
 }

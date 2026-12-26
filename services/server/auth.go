@@ -64,6 +64,25 @@ func (a *App) verifyToken(token string) (name, role string, err error) {
 	return kv[0], kv[1], nil
 }
 
+// tokenExp 从已验签的 token 里取过期时间（Unix 秒）。
+// 用于滑动续期：过了半程就静默换发新 token，避免用户隔几天回来被 401。
+func tokenExp(token string) int64 {
+	parts := strings.SplitN(token, ".", 2)
+	if len(parts) != 2 {
+		return 0
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return 0
+	}
+	kv := strings.Split(string(raw), "|")
+	if len(kv) != 3 {
+		return 0
+	}
+	exp, _ := strconv.ParseInt(kv[2], 10, 64)
+	return exp
+}
+
 func nameOf(r *http.Request) string {
 	v, _ := r.Context().Value(ctxUser).(string)
 	return v

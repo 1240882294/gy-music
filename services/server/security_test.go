@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // 权限门禁：这几个接口能改上游地址 / 触发全盘扫描，普通账号必须被挡。
@@ -89,5 +94,44 @@ func TestImportDoesNotReachInternalServer(t *testing.T) {
 	}
 	if rr.Code == 200 {
 		t.Fatalf("内网链接不该被受理：%s", rr.Body.String())
+	}
+}
+
+// 滑动续期：token 过半后服务端静默换发新 token，客户端存下就不会再隔几天被 401。
+func TestTokenSlidingRenewal(t *testing.T) {
+	app := &App{cfg: Config{Secret: "test-secret-1234567890"}}
+	signAt := func(user, role string, exp int64) string {
+		payload := fmt.Sprintf("%s|%s|%d", user, role, exp)
+		mac := hmac.New(sha256.New, []byte(app.cfg.Secret))
+		mac.Write([]byte(payload))
+		return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
+			base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	// 刚签发的 token：不换发
+	fresh := app.signToken("admin", "admin")
+	rr := httptest.NewRecorder()
+	app.maybeRenewToken(rr, fresh, "admin", "admin")
+	if v := rr.Header().Get("X-New-Token"); v != "" {
+		t.Fatalf("刚签发的 token 不该换发，得到 %q", v)
+	}
+
+	// 剩 3 天（已过半）：应换发一张全新 7 天的 token
+	old := signAt("admin", "admin", time.Now().Add(3*24*time.Hour).Unix())
+	if got := tokenExp(old); got < time.Now().Unix() {
+		t.Fatalf("tokenExp 解析异常：%d", got)
+	}
+	rr = httptest.NewRecorder()
+	app.maybeRenewToken(rr, old, "admin", "admin")
+	renewed := rr.Header().Get("X-New-Token")
+	if renewed == "" {
+		t.Fatal("过半的 token 应换发 X-New-Token")
+	}
+	name, role, err := app.verifyToken(renewed)
+	if err != nil || name != "admin" || role != "admin" {
+		t.Fatalf("换发的 token 无效：name=%q role=%q err=%v", name, role, err)
+	}
+	if tokenExp(renewed)-time.Now().Unix() < int64(6*24*time.Hour.Seconds()) {
+		t.Fatal("换发的 token 有效期应重新给满 7 天")
 	}
 }

@@ -327,6 +327,22 @@ export class Api {
       }
       const resp = await req.request(this.base + path, opt);
       text = resp.result as string;
+      // 滑动续期：服务端在 token 过半时静默换发新 token，存下后就不会再过期。
+      // 头名大小写按系统实现可能不同，忽略大小写找一次。
+      if (resp.header !== undefined && resp.header !== null) {
+        const hdr = resp.header as Record<string, string>;
+        const keys = Object.keys(hdr);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === 'x-new-token') {
+            const fresh = hdr[keys[i]];
+            if (fresh.length > 0 && fresh !== this.token) {
+              this.token = fresh;
+              await this.put('token', fresh);
+            }
+            break;
+          }
+        }
+      }
       // 先认反代认证：302 到登录页、或 2xx 直接回一张 HTML 登录页。
       // 不认就会落到下面当成普通 HTTP 错误，甚至被兜成「连接不上服务器」。
       if (looksLikeAuthGate(resp.responseCode, text)) {

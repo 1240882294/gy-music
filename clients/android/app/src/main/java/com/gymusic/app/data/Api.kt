@@ -143,6 +143,9 @@ class Api {
         try {
             client.newCall(r.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
+                // 滑动续期：服务端在 token 过半时静默换发新 token，存下后就不会再过期
+                val fresh = resp.header("X-New-Token")
+                if (!fresh.isNullOrBlank() && fresh != Store.token) Store.token = fresh
                 // 反代认证要先认：OkHttp 默认跟随重定向，302 会变成 200 + 登录页 HTML
                 if (looksLikeAuthGate(resp.code, text)) {
                     Logs.add("http", "$method $path → 被网页认证拦下")

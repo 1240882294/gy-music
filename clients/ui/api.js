@@ -87,6 +87,9 @@ const GY = (() => {
     if (token) headers.Authorization = 'Bearer ' + token;
 
     const res = await fetch(base + path, { ...opts, headers });
+    // 滑动续期：服务端在 token 过半时静默换发新 token，存下后就不会再过期
+    const fresh = res.headers.get('X-New-Token');
+    if (fresh && fresh !== store.get(KEY.token)) store.set(KEY.token, fresh);
     // 反代认证网关（Lucky 网页认证等）拦下时，回的是一张 HTML 登录页；
     // 跟随重定向后就是 200 + HTML。不认出来，下面只会解析出一个 raw 字段，
     // 错误提示变成一堆标签，谁也看不出问题在哪。
