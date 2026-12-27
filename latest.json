@@ -1,17 +1,17 @@
 {
-  "version": "0.10.88",
+  "version": "0.10.89",
   "channel": "stable",
-  "releasedAt": "2026-12-27T13:44:45Z",
-  "notes": "电脑端 0.10.88：固定桌面宽屏布局，修复退回手机海报预览与原型工具条外露",
+  "releasedAt": "2026-12-27T14:10:25Z",
+  "notes": "电脑端 0.10.89：修复点击更新后弹出「Windows 找不到 '\\'」报错与空 cmd 黑框，改为原始命令行启动安装程序并隐藏控制台窗口",
   "minVersion": "",
   "assets": [
     {
       "platform": "windows",
       "arch": "x64",
-      "name": "GY-Music_0.10.88_x64-setup.exe",
-      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.88/GY-Music_0.10.88_x64-setup.exe",
-      "size": 2257961,
-      "sha256": "bb6316fad1f1bb228652e2e96ac2b1fac04687c42de39638a9b42a2b1ba5a71e"
+      "name": "GY-Music_0.10.89_x64-setup.exe",
+      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.89/GY-Music_0.10.89_x64-setup.exe",
+      "size": 2256775,
+      "sha256": "6e43a534aeec0ff626c72be6051a5e7d9b7e6bc78263f89454178f21b1091332"
     }
   ]
 }
