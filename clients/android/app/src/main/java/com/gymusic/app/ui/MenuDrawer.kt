@@ -92,7 +92,7 @@ fun MenuDrawer(
                     .fillMaxHeight()
                     .width(272.dp)
                     .background(
-                        Brush.horizontalGradient(listOf(Color(0xFF14141C), Color(0xFF0B0B10))),
+                        Brush.horizontalGradient(listOf(GYCard, GYSurface)),
                     )
                     .statusBarsPadding()
                     .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 18.dp),
@@ -106,7 +106,7 @@ fun MenuDrawer(
                         fontSize = 11.5.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.06f))
+                            .background(GYCard)
                             .clickable { onClose() }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
@@ -119,7 +119,7 @@ fun MenuDrawer(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.045f))
+                            .background(GYCard)
                             .clickable { onClose(); onOpenPlayer() }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,

@@ -3229,13 +3229,13 @@ function renderUser() {
   const name = GY.store.get('gy.displayName', '') || GY.store.get(GY.KEY.user, '') || '—';
   const rail = $('#rail-user');
   if (rail) rail.textContent = name;
+  const h = new Date().getHours();
+  const helloWord = h < 6 ? '夜深了' : h < 12 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+  // 留白版：问候语做衬线大标题，用户名退到眉题
   const greet = $('#greet-name');
-  if (greet) greet.textContent = name;
+  if (greet) greet.textContent = helloWord;
   const hello = $('#greet-hello');
-  if (hello) {
-    const h = new Date().getHours();
-    hello.textContent = h < 6 ? '夜深了' : h < 12 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
-  }
+  if (hello) hello.textContent = (name && name !== '—' ? name + ' · ' : '') + 'GY MUSIC · 曲库已就绪';
   const acc = $('#acc-user');
   if (acc) acc.textContent = name;
 }

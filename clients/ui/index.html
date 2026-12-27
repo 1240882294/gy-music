@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GY Music · 客户端 UI 原型</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="blank.css">
 </head>
 <body>
 
@@ -300,6 +301,7 @@
           </div>
 
           <div class="now-tools">
+            <button class="ntool" id="btn-fx-lyrics" onclick="FxLyrics.open()">✦ 动效歌词</button>
             <button class="ntool on" id="btn-radio"><i class="ndot"></i>电台续播</button>
             <button class="ntool" id="btn-speed">1.0×</button>
             <button class="ntool" id="btn-sleep" title="睡眠定时">
@@ -331,6 +333,68 @@
             <div class="queue-list" id="queue-list"></div>
           </div>
           <div class="now-bottom-space"></div>
+        </div>
+      </section>
+
+      <!-- ============ 动态歌词（Folia · 8 套主题） ============ -->
+      <section class="fx-screen" id="s-fx">
+        <header class="fx-top">
+          <button class="fx-round" id="fx-back" title="返回播放页">
+            <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <div class="fx-title">
+            <b id="fx-title">还没有播放</b>
+            <span id="fx-sub">从曲库挑一首开始</span>
+          </div>
+          <button class="fx-round" id="fx-queue" title="播放队列" onclick="FxLyrics.close();go('lyrics');Player.showTab('queue', true)">
+            <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h8M4 17h9"/><path d="M17 14l4 3-4 3"/></svg>
+          </button>
+        </header>
+
+        <button class="fx-theme-btn" id="fx-theme-btn">
+          <em>✦</em> 歌词动效 · <strong id="fx-theme-label">云阶</strong> ⇄
+        </button>
+
+        <div class="fx-stage-wrap" id="fx-stage-wrap">
+          <canvas id="fx-canvas"></canvas>
+          <div class="fx-empty" id="fx-empty" style="display:none">
+            <span>这首歌暂时没有可用的时间轴歌词</span>
+            <small>动态歌词需要带时间戳的 LRC 歌词<br>可以先换一首有歌词的歌试试</small>
+            <button id="fx-empty-back">返回播放页</button>
+          </div>
+        </div>
+
+        <div class="fx-picker" id="fx-picker">
+          <div class="fx-picker-head">
+            <b>歌词主题</b>
+            <span>FOLIA · 8 THEMES</span>
+          </div>
+          <div class="fx-themes" id="fx-themes"></div>
+        </div>
+
+        <div class="fx-dock">
+          <input class="fx-seek" id="fx-seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+          <div class="fx-times">
+            <span id="fx-time-cur">00:00</span>
+            <span id="fx-time-dur">00:00</span>
+          </div>
+          <div class="fx-ctl">
+            <button class="fx-fav" id="fx-fav" title="喜欢">
+              <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 017-2.6A4 4 0 0119 11c0 4.6-7 9-7 9z"/></svg>
+            </button>
+            <button id="fx-prev" title="上一首">
+              <svg viewBox="0 0 24 24"><path d="M6 5v14M19 5l-9 7 9 7z"/></svg>
+            </button>
+            <button class="fx-play" id="fx-play" title="播放 / 暂停">
+              <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <button id="fx-next" title="下一首">
+              <svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l9 7-9 7z"/></svg>
+            </button>
+            <button id="fx-queue2" title="播放队列" onclick="FxLyrics.close();go('lyrics');Player.showTab('queue', true)">
+              <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h8M4 17h9"/><path d="M17 14l4 3-4 3"/></svg>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -581,5 +645,6 @@
 
 <script src="api.js"></script>
 <script src="app.js"></script>
+<script src="fxlyrics.js"></script>
 </body>
 </html>

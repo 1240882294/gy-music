@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -46,22 +47,27 @@ import coil.compose.AsyncImage
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** GY Music 配色：近黑底 + 紫色主色，与 Web 端、鸿蒙端保持同一套 token。 */
-val GYBackground = Color(0xFF07070A)
-val GYSurface = Color(0xFF121218)
-val GYCard = Color(0xFF16161E)
-val GYPrimary = Color(0xFFA78BFA)
-val GYPrimaryDeep = Color(0xFF6D5EF0)
-val GYText = Color(0xFFECECF1)
-val GYDim = Color(0xFF8B8B98)
+/** GY Music 配色：留白（Quiet Paper）—— 暖纸底 + 墨色 + 朱砂点缀，与 Web 端、鸿蒙端同一套 token。 */
+val GYBackground = Color(0xFFF4F1EB)
+val GYSurface = Color(0xFFFBFAF7)
+val GYCard = Color(0xFFFFFFFF)
+val GYPrimary = Color(0xFFD2482F)
+val GYPrimaryDeep = Color(0xFFB33A23)
+val GYText = Color(0xFF17191D)
+val GYDim = Color(0xFF8E8C85)
+val GYLine = Color(0xFFE5E0D6)
+val GYInkSoft = Color(0x1417191D)
 
-private val scheme = darkColorScheme(
+private val scheme = lightColorScheme(
     primary = GYPrimary,
     onPrimary = Color.White,
     background = GYBackground,
     onBackground = GYText,
     surface = GYSurface,
     onSurface = GYText,
+    surfaceVariant = GYCard,
+    onSurfaceVariant = GYDim,
+    outline = GYLine,
 )
 
 @Composable
@@ -369,7 +375,7 @@ fun ProgressLine(progress: Float, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .height(3.dp)
             .clip(RoundedCornerShape(2.dp))
-            .background(Color.White.copy(alpha = 0.08f)),
+            .background(GYLine),
     ) {
         Box(
             Modifier

@@ -108,6 +108,11 @@ object Store {
         get() = sp.getFloat("lyricOffset", 0f)
         set(v) = sp.edit().putFloat("lyricOffset", v).apply()
 
+    /** 动效歌词主题：yunjie（云阶）/ xinxiang（心象），默认云阶 */
+    var fxTheme: String
+        get() = sp.getString("fxTheme", "yunjie") ?: "yunjie"
+        set(v) = sp.edit().putString("fxTheme", v).apply()
+
     // ---------------------------------------------------------------- 断点续播
     // 退出时记下"放到哪首、放到第几秒"，下次打开接回去。
     // 存成一行文本而不是 JSON：字段固定，省掉一个序列化依赖。

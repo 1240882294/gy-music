@@ -101,9 +101,9 @@ fun BottomDock(
                 .height(58.dp)
                 .clip(RoundedCornerShape(29.dp))
                 .background(
-                    Brush.verticalGradient(listOf(Color(0xFF1B1B24), Color(0xFF0C0C11))),
+                    Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFFBFAF7))),
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(29.dp)),
+                .border(1.dp, GYLine, RoundedCornerShape(29.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val home = dockItems[0]
@@ -148,8 +148,8 @@ private fun PlayOrb(
             Modifier
                 .size(64.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF12121A))
-                .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+                .background(if (title != null) GYCard else GYText)
+                .border(1.dp, GYLine, CircleShape),
         )
         if (title != null) {
             CircularProgressIndicator(
@@ -157,7 +157,7 @@ private fun PlayOrb(
                 modifier = Modifier.size(64.dp),
                 color = if (playing) GYPrimary else GYPrimary.copy(alpha = 0.42f),
                 strokeWidth = 2.4.dp,
-                trackColor = Color.White.copy(alpha = 0.09f),
+                trackColor = GYLine,
             )
             Box(
                 modifier = Modifier
@@ -202,7 +202,7 @@ private fun PlayOrb(
 @Composable
 private fun RowScope.DockCell(item: DockItem, on: Boolean, onClick: () -> Unit) {
     val tint by animateColorAsState(
-        if (on) GYPrimary else Color(0xFF6B6B78),
+        if (on) GYText else GYDim,
         label = "dockTint",
     )
     Column(
@@ -253,7 +253,13 @@ fun PageHeader(
             Spacer(Modifier.width(6.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = GYText, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            Text(
+                title,
+                color = GYText,
+                fontSize = 27.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+            )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(subtitle, color = GYDim, fontSize = 11.5.sp)

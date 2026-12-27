@@ -246,8 +246,8 @@ fun PluginsPage(
                 }
                 val (chipText, chipColor) = when {
                     p == null || !p.configured -> "未配置" to GYDim
-                    p.enabled -> "已启用" to Color(0xFF4ADE80)
-                    else -> "已停用" to Color(0xFFF0A35E)
+                    p.enabled -> "已启用" to Color(0xFF1E8E4E)
+                    else -> "已停用" to Color(0xFFB46A1F)
                 }
                 StatusChip(chipText, chipColor)
             }
@@ -268,13 +268,13 @@ fun PluginsPage(
                     p!!.sources.take(4).forEach { s ->
                         Text(
                             s.label,
-                            color = if (s.enabled) Color(0xFFDDD6FE) else Color(0xFF6B6B78),
+                            color = if (s.enabled) GYText else GYDim,
                             fontSize = 10.5.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(
                                     if (s.enabled) GYPrimary.copy(alpha = 0.16f)
-                                    else Color.White.copy(alpha = 0.05f),
+                                    else GYCard,
                                 )
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
@@ -328,7 +328,7 @@ fun PluginsPage(
                     fontSize = 11.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.05f))
+                        .background(GYCard)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
@@ -362,11 +362,11 @@ fun PluginsPage(
                     if (d.missing > 0) {
                         Text(
                             "差 ${d.missing} 首",
-                            color = Color(0xFFF0A35E),
+                            color = Color(0xFFB46A1F),
                             fontSize = 11.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0xFFF0A35E).copy(alpha = 0.12f))
+                                .background(Color(0xFFB46A1F).copy(alpha = 0.12f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
@@ -375,7 +375,7 @@ fun PluginsPage(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "磁盘上有但没入库的，多半是扫描失败或格式不支持。点「重新扫描」再试。",
-                        color = Color.White.copy(alpha = 0.35f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                         lineHeight = 16.sp,
                     )
@@ -399,7 +399,7 @@ fun PluginsPage(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (r.inDb == r.files) "已全部入库" else "入库 ${r.inDb}",
-                                color = if (r.inDb == r.files) Color(0xFF4ADE80).copy(alpha = 0.8f) else Color(0xFFF0A35E),
+                                color = if (r.inDb == r.files) Color(0xFF1E8E4E).copy(alpha = 0.8f) else Color(0xFFB46A1F),
                                 fontSize = 10.5.sp,
                             )
                         }
@@ -457,7 +457,7 @@ fun PluginsPage(
                             .clip(RoundedCornerShape(50))
                             .background(
                                 if (on) GYPrimary.copy(alpha = 0.22f)
-                                else Color.White.copy(alpha = 0.05f),
+                                else GYCard,
                             )
                             .clickable(enabled = !rankLoading) {
                                 rankBang = b.id
@@ -478,7 +478,7 @@ fun PluginsPage(
 
                 rank == null -> Text(
                     "榜单没拉到，检查服务端能不能连外网（酷我榜单直连，不走 SQMusic）",
-                    color = Color.White.copy(alpha = 0.34f),
+                    color = GYDim,
                     fontSize = 11.5.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 )
@@ -493,7 +493,7 @@ fun PluginsPage(
                     ) {
                         Text(
                             "${idx + 1}",
-                            color = if (idx < 3) GYPrimary else Color.White.copy(alpha = 0.28f),
+                            color = if (idx < 3) GYPrimary else GYDim,
                             fontSize = 11.sp,
                             fontWeight = if (idx < 3) FontWeight.Medium else FontWeight.Normal,
                             modifier = Modifier.width(22.dp),
@@ -510,14 +510,14 @@ fun PluginsPage(
                                 listOf(song.artist.ifBlank { "未知歌手" }, song.album)
                                     .filter { it.isNotBlank() }
                                     .joinToString(" · "),
-                                color = Color.White.copy(alpha = 0.30f),
+                                color = GYDim,
                                 fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         if (song.owned) {
-                            Text("已下载", color = Color(0xFF4ADE80), fontSize = 10.sp)
+                            Text("已下载", color = Color(0xFF1E8E4E), fontSize = 10.sp)
                             Spacer(Modifier.width(6.dp))
                         }
                         Icon(
@@ -587,7 +587,7 @@ fun PluginsPage(
                             fontSize = 10.5.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                                .background(if (on) GYPrimary else GYCard)
                                 .clickable { source = id }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
@@ -597,7 +597,7 @@ fun PluginsPage(
 
             if (searchMsg.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(searchMsg, color = Color(0xFFF0A35E), fontSize = 11.5.sp, lineHeight = 17.sp)
+                Text(searchMsg, color = Color(0xFFB46A1F), fontSize = 11.5.sp, lineHeight = 17.sp)
             }
 
             if (songs.isNotEmpty()) {
@@ -782,7 +782,7 @@ private fun OnlineRow(
             Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.06f))
+                .background(GYCard)
                 .clickable(onClick = onPlay),
             contentAlignment = Alignment.Center,
         ) {
@@ -802,8 +802,8 @@ private fun OnlineRow(
                 .size(32.dp)
                 .clip(CircleShape)
                 .background(
-                    if (downloaded) Color(0xFF4ADE80).copy(alpha = 0.14f)
-                    else Color.White.copy(alpha = 0.06f),
+                    if (downloaded) Color(0xFF1E8E4E).copy(alpha = 0.14f)
+                    else GYCard,
                 )
                 .clickable(enabled = !downloading && !downloaded, onClick = onDownload),
             contentAlignment = Alignment.Center,
@@ -817,7 +817,7 @@ private fun OnlineRow(
                 downloaded -> Icon(
                     Icons.Rounded.Check,
                     contentDescription = "已加入下载",
-                    tint = Color(0xFF4ADE80),
+                    tint = Color(0xFF1E8E4E),
                     modifier = Modifier.size(17.dp),
                 )
                 else -> Icon(
@@ -835,9 +835,9 @@ private fun OnlineRow(
 @Composable
 private fun TaskRow(t: DownloadTask) {
     val color = when {
-        t.ok -> Color(0xFF4ADE80)
+        t.ok -> Color(0xFF1E8E4E)
         t.failed -> Color(0xFFF2657A)
-        else -> Color(0xFFF0A35E)
+        else -> Color(0xFFB46A1F)
     }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),

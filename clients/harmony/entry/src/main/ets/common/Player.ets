@@ -14,6 +14,7 @@ interface PendingPlay {
   url: string;
   title: string;
   artist: string;
+  album: string;
   id: string;
   startMs: number;
   coverUrl: string;
@@ -61,6 +62,7 @@ export class Player {
   private wantSeek: number = 0;
   private metaTitle: string = '';
   private metaArtist: string = '';
+  private metaAlbum: string = '';
   private metaId: string = '';
   private coverUrl: string = '';
   private coverPix: image.PixelMap | null = null;
@@ -92,7 +94,12 @@ export class Player {
     try {
       this.player = await media.createAVPlayer();
       this.session = await avSession.createAVSession(ctx, 'gymusic', 'audio');
-      await this.session.activate();
+      /*
+       * 激活必须放在「控制命令注册完、回跳入口设好」之后。
+       * 系统播控中心 / HiCar 是在会话激活那一刻读取能力集的：
+       * 若先 activate 再注册命令，车机侧会把它当成不完整的会话，
+       * 媒体信息整块留空（或只显示应用名）。见文件末尾 activate 调用。
+       */
       /*
        * 车机（HiCar）/ 控制中心的「回到应用」入口来自 AVSession 的 launchAbility。
        * 不设的话，手机上锁屏卡片还能显示个标题，车机侧却经常整块留空——
@@ -172,6 +179,9 @@ export class Player {
         this.onToggleFavorite(assetId);
       });
 
+      // 控制命令、launchAbility 都注册完了，最后激活会话，播控中心/HiCar 才能拿到完整能力集
+      await this.session.activate();
+
       this.ready = true;
       this.startTick();
       /*
@@ -182,7 +192,7 @@ export class Player {
       const pend = this.pending;
       this.pending = null;
       if (pend !== null) {
-        this.play(pend.url, pend.title, pend.artist, pend.id, pend.startMs, pend.coverUrl);
+        this.play(pend.url, pend.title, pend.artist, pend.id, pend.startMs, pend.coverUrl, pend.album);
       }
     } catch (e) {
       hilog.error(0x0000, TAG, 'init failed: %{public}s', (e as Error).message);
@@ -298,14 +308,21 @@ export class Player {
     }
   }
 
-  /** 推送媒体元数据（含封面），让锁屏 / 灵动岛 / 桌面卡片有画面 */
+  /**
+   * 推送媒体元数据（含封面），让锁屏 / 灵动岛 / 桌面卡片 / HiCar 车机有画面。
+   *
+   * HiCar 的音频元数据（歌名/歌手/专辑/时长）只在「音频播放状态发生变化」时
+   * 由手机 HiCar App 转发给车机，而且依赖播控中心里 assetId 对应的 AVMetadata。
+   * 所以：切歌第一时刻就要把新歌元数据推下去，并配合一次 BUFFERING 状态变化，
+   * 不能等到 prepared 才推——否则车机一直认为「状态没变」，仍显示上一首或空白。
+   */
   private applyMeta(): void {
     if (this.session === null) return;
     const meta: avSession.AVMetadata = {
       assetId: this.metaId,
       title: this.metaTitle,
       artist: this.metaArtist,
-      album: 'GY Music'
+      album: this.metaAlbum.length > 0 ? this.metaAlbum : 'GY Music'
     };
     /*
      * duration 必须给，单位毫秒。卡片上的「03:45」总时长就是从这里取的；
@@ -328,12 +345,16 @@ export class Player {
    * 才会展开成「封面 + 歌名 + 歌手 + 进度条 + 时间 + 控制键」的完整形态。
    * 光给 state 时卡片会退化成只剩标题的一小块，连播放键都没有。
    */
-  private pushState(): void {
+  private pushState(buffering: boolean = false): void {
     if (this.session === null) return;
     const p = this.player;
     if (p === null) return;
     let st: avSession.PlaybackState = avSession.PlaybackState.PLAYBACK_STATE_PREPARE;
-    if (p.state === 'playing') {
+    if (buffering) {
+      // 切歌/起播瞬间主动报一次 BUFFERING：制造一次播放状态变化，
+      // HiCar 才会重新向车机推送新这首歌的元数据（否则状态没变、车机不刷新）
+      st = avSession.PlaybackState.PLAYBACK_STATE_BUFFERING;
+    } else if (p.state === 'playing') {
       st = avSession.PlaybackState.PLAYBACK_STATE_PLAY;
     } else if (p.state === 'paused') {
       st = avSession.PlaybackState.PLAYBACK_STATE_PAUSE;
@@ -457,7 +478,7 @@ export class Player {
    * 这样既不会在 idle 状态调 play 报错，也不会因为网络慢卡住 UI。
    */
   async play(url: string, title: string, artist: string, id: string,
-             startMs: number = 0, coverUrl: string = ''): Promise<void> {
+             startMs: number = 0, coverUrl: string = '', album: string = ''): Promise<void> {
     const p = this.player;
     if (p === null) {
       /*
@@ -465,7 +486,7 @@ export class Player {
        * 那样这次点击就凭空消失了。记下来，init 完成后自动补放。
        */
       if (url.length > 0) {
-        this.pending = { url, title, artist, id, startMs, coverUrl };
+        this.pending = { url, title, artist, album, id, startMs, coverUrl };
       }
       return;
     }
@@ -476,6 +497,7 @@ export class Player {
 
     this.metaTitle = title;
     this.metaArtist = artist;
+    this.metaAlbum = album;
     this.metaId = id;
     // 时长是上一首的，先清零；prepared 之后拿到新时长再补推
     this.metaDuration = 0;
@@ -487,6 +509,14 @@ export class Player {
       this.coverUrl = '';
     }
     this.ensureBackground();
+    /*
+     * 切歌第一时间推新歌元数据 + BUFFERING 状态。
+     * HiCar 车机侧的歌名/歌手/专辑是在「播放状态变化时」由手机 HiCar App
+     * 从播控中心取走转发的；等到 prepared 才推、且中间没有状态变化的话，
+     * 车机不会重新拉，就会一直停在上一首或空白。
+     */
+    this.applyMeta();
+    this.pushState(true);
 
     const isRemote = url.startsWith('http://') || url.startsWith('https://');
     const same = this.curSource === url;

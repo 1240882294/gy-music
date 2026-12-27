@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
 const TAG = 'GYMusic';
-const BG = '#07070A';
+const BG = '#F4F1EB';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -41,7 +41,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   /**
-   * 状态栏 / 导航条跟页面同一个底色、白色图标。
+   * 状态栏 / 导航条跟页面同一个底色（暖纸）、深色图标。
    * 不用 setWindowLayoutFullScreen：全屏后页面要自己算安全区，
    * 各机型状态栏高度不一致，容易出现内容被状态栏压住。
    */
@@ -49,7 +49,7 @@ export default class EntryAbility extends UIAbility {
     /*
      * 窗口自身底色。HarmonyOS 的窗口默认背景是白色，页面只铺满「内容区」，
      * 于是分屏 / 悬浮窗 / 多任务卡片这些「窗口被缩小」的场景里，
-     * 圆角与四周会露出一圈白边。把窗口底色刷成同一个深色即可。
+     * 圆角与四周会露出一圈白边。把窗口底色刷成同一个纸色即可。
      * 注意它和 statusBarColor 是两码事，必须单独设。
      */
     try {
@@ -59,9 +59,9 @@ export default class EntryAbility extends UIAbility {
     }
     w.setWindowSystemBarProperties({
       statusBarColor: BG,
-      statusBarContentColor: '#FFFFFF',
+      statusBarContentColor: '#17191D',
       navigationBarColor: BG,
-      navigationBarContentColor: '#FFFFFF'
+      navigationBarContentColor: '#17191D'
     }).catch((e: Error) => {
       hilog.warn(0x0000, TAG, 'set system bar failed: %{public}s', e.message);
     });

@@ -1,5 +1,6 @@
 package com.gymusic.app
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
@@ -75,6 +76,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -112,9 +114,11 @@ import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -143,12 +147,17 @@ import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.player.PlaybackService
 import com.gymusic.app.ui.CoverBox
 import com.gymusic.app.ui.DimText
+import com.gymusic.app.ui.FxNowPlayingScreen
+import com.gymusic.app.ui.FxTheme
 import com.gymusic.app.ui.GYBackground
 import com.gymusic.app.ui.GYCard
 import com.gymusic.app.ui.GYDim
 import com.gymusic.app.ui.GYPrimary
 import com.gymusic.app.ui.GYPrimaryDeep
 import com.gymusic.app.ui.GYText
+import com.gymusic.app.ui.GYSurface
+import com.gymusic.app.ui.GYLine
+import com.gymusic.app.ui.GYInkSoft
 import com.gymusic.app.ui.GYTheme
 import com.gymusic.app.ui.VinylDisc
 import com.gymusic.app.ui.greetingText
@@ -1556,14 +1565,14 @@ private fun Root(controller: MediaController?) {
             ) {
                 Text(
                     error,
-                    color = Color(0xFFFCA5A5),
+                    color = GYPrimary,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
                     maxLines = 3,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("✕", color = Color(0xFFFCA5A5), fontSize = 13.sp)
+                Text("✕", color = GYPrimary, fontSize = 13.sp)
             }
         }
 
@@ -1908,7 +1917,7 @@ private fun DeleteTrackDialog(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF14141B))
+                .background(GYSurface)
                 .padding(20.dp),
         ) {
             Text("删除《${track.title}》", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1977,13 +1986,13 @@ private fun DialogAction(title: String, desc: String, color: Color, onClick: () 
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(GYInkSoft)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(title, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(3.dp))
-        Text(desc, color = Color.White.copy(alpha = 0.35f), fontSize = 10.5.sp, lineHeight = 15.sp)
+        Text(desc, color = GYDim, fontSize = 10.5.sp, lineHeight = 15.sp)
     }
 }
 
@@ -2004,7 +2013,7 @@ private fun TrackRow(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (active) Color.White.copy(alpha = 0.05f) else Color.Transparent)
+            .background(if (active) GYInkSoft else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = { onLongPress?.invoke() })
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2044,7 +2053,7 @@ private fun TrackRow(
             Icon(
                 Icons.Rounded.Info,
                 contentDescription = "详情",
-                tint = Color.White.copy(alpha = 0.4f),
+                tint = GYDim,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -2055,7 +2064,7 @@ private fun TrackRow(
         ) {
             Text(
                 if (fav) "♥" else "♡",
-                color = if (fav) Color(0xFFF472B6) else GYDim,
+                color = if (fav) GYPrimary else GYDim,
                 fontSize = 19.sp,
             )
         }
@@ -2116,14 +2125,14 @@ private fun LibraryPage(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.07f))
+                .background(GYCard)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Rounded.Search,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.42f),
+                tint = GYDim,
                 modifier = Modifier.size(15.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -2140,7 +2149,7 @@ private fun LibraryPage(
                         if (query.isEmpty()) {
                             Text(
                                 "在本页搜歌名 / 歌手 / 专辑",
-                                color = Color.White.copy(alpha = 0.35f),
+                                color = GYDim,
                                 fontSize = 12.5.sp,
                             )
                         }
@@ -2174,13 +2183,13 @@ private fun LibraryPage(
                 val on = tab == i
                 Text(
                     if (n > 0) "$label $n" else label,
-                    color = if (on) GYPrimary else Color(0xFF7E7E8C),
+                    color = if (on) GYPrimary else GYDim,
                     fontSize = 12.sp,
                     fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (on) GYPrimary.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.045f),
+                            if (on) GYPrimary.copy(alpha = 0.14f) else GYCard,
                         )
                         .clickable { onTab(i) }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -2350,7 +2359,7 @@ private fun SearchPage(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.05f))
+                                        .background(GYInkSoft)
                                         .clickable { onPickHistory(h) }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                 )
@@ -2402,7 +2411,7 @@ private fun SearchPage(
                 if (note.isNotBlank()) {
                     Text(
                         note,
-                        color = Color(0xFFF0A35E),
+                        color = Color(0xFFB46A1F),
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -2456,7 +2465,7 @@ private fun OnlineSearchRow(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.03f))
+            .background(GYCard)
             .clickable(onClick = onPlay)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2488,7 +2497,7 @@ private fun OnlineSearchRow(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         song.qualityLabel,
-                        color = Color(0xFFB9A8FF),
+                        color = GYPrimary,
                         fontSize = 9.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -2500,11 +2509,11 @@ private fun OnlineSearchRow(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "本地",
-                        color = Color(0xFF67E8F9),
+                        color = Color(0xFF1E7A8C),
                         fontSize = 9.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF67E8F9).copy(alpha = 0.14f))
+                            .background(Color(0xFF1E7A8C).copy(alpha = 0.14f))
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
@@ -2515,7 +2524,7 @@ private fun OnlineSearchRow(
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF4ADE80).copy(alpha = 0.13f))
+                    .background(Color(0xFF1E8E4E).copy(alpha = 0.13f))
                     .clickable(enabled = false, onClick = onDownload)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2523,18 +2532,18 @@ private fun OnlineSearchRow(
                 Icon(
                     Icons.Rounded.Check,
                     contentDescription = null,
-                    tint = Color(0xFF4ADE80),
+                    tint = Color(0xFF1E8E4E),
                     modifier = Modifier.size(12.dp),
                 )
                 Spacer(Modifier.width(3.dp))
-                Text("已下载", color = Color(0xFF4ADE80), fontSize = 10.sp)
+                Text("已下载", color = Color(0xFF1E8E4E), fontSize = 10.sp)
             }
         } else {
             Box(
                 Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f))
+                    .background(GYCard)
                     .clickable(enabled = !busy, onClick = onDownload),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2609,7 +2618,7 @@ private fun MinePage(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(
-                        Brush.linearGradient(listOf(Color(0xFF251C46), Color(0xFF14131C))),
+                        Brush.linearGradient(listOf(GYCard, GYSurface)),
                     )
                     .padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2643,7 +2652,7 @@ private fun MinePage(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         "今天想听点什么？",
-                        color = Color.White.copy(alpha = 0.34f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                     )
                 }
@@ -2707,7 +2716,7 @@ private fun MinePage(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.03f))
+                        .background(GYCard)
                         .padding(vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -2738,7 +2747,7 @@ private fun MinePage(
 
         Text(
             "GY Music · 自托管音乐库",
-            color = Color(0xFF3E3E48),
+            color = GYDim,
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
             textAlign = TextAlign.Center,
@@ -2749,12 +2758,12 @@ private fun MinePage(
     pendingDel?.let { p ->
         AlertDialog(
             onDismissRequest = { pendingDel = null },
-            containerColor = Color(0xFF16161E),
+            containerColor = GYSurface,
             title = { Text("歌单 · ${p.name}", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "删除后《${p.name}》会从歌单列表里移除，里面的歌和手机上的文件都不会被删。",
-                    color = Color.White.copy(alpha = 0.62f),
+                    color = GYText.copy(alpha = 0.78f),
                     fontSize = 12.5.sp,
                     lineHeight = 19.sp,
                 )
@@ -2772,7 +2781,7 @@ private fun MinePage(
                         onDeletePlaylist(p)
                         pendingDel = null
                     }) {
-                        Text("删除", color = Color(0xFFFF6B6B), fontSize = 13.5.sp)
+                        Text("删除", color = GYPrimary, fontSize = 13.5.sp)
                     }
                 }
             },
@@ -2789,7 +2798,7 @@ private fun MinePage(
         var name by remember(p.id) { mutableStateOf(p.name) }
         AlertDialog(
             onDismissRequest = { renaming = null },
-            containerColor = Color(0xFF16161E),
+            containerColor = GYSurface,
             title = { Text("修改歌单名", color = GYText, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
@@ -2802,7 +2811,7 @@ private fun MinePage(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "最多 40 个字，重名会提示",
-                        color = Color.White.copy(alpha = 0.38f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                     )
                 }
@@ -2843,7 +2852,7 @@ private fun MineStat(
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.04f))
+            .background(GYInkSoft)
             .clickable { onClick() }
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3030,6 +3039,22 @@ private fun NowPlayingScreen(
     var dragMs by remember { mutableStateOf(0L) }
     // 0 封面页 / 1 歌词页：左右滑动切换（和鸿蒙端一致）
     var page by remember { mutableStateOf(0) }
+    // 动效歌词（方案 D · 云阶 / 心象）测试页：整屏接管，主题存本地
+    var fxOpen by remember { mutableStateOf(false) }
+    var fxTheme by remember { mutableStateOf(FxTheme.of(Store.fxTheme)) }
+    BackHandler(enabled = fxOpen) { fxOpen = false }
+    // 系统栏跟随页面：普通页暖纸底 + 深色图标；全屏动效歌词页墨底 + 浅色图标
+    val fxView = LocalView.current
+    SideEffect {
+        val win = (fxView.context as? Activity)?.window ?: return@SideEffect
+        val bar = if (fxOpen) 0xFF07090F.toInt() else 0xFFF4F1EB.toInt()
+        win.statusBarColor = bar
+        win.navigationBarColor = bar
+        WindowCompat.getInsetsController(win, fxView).apply {
+            isAppearanceLightStatusBars = !fxOpen
+            isAppearanceLightNavigationBars = !fxOpen
+        }
+    }
     var showQueue by remember { mutableStateOf(false) }
     var swipeX by remember { mutableStateOf(0f) }
     // 竖向下拉的位移：在图4 这个封面页往下拖就收起播放页
@@ -3120,9 +3145,36 @@ private fun NowPlayingScreen(
     // 在线歌的 id 是负数，直接取模会得到负色相，Color.hsl 会抛异常
     val hue = Math.floorMod(track.id * 37, 360L).toFloat()
     val bg = Brush.verticalGradient(
-        listOf(Color.hsl(hue, 0.42f, 0.17f), GYBackground, GYBackground),
+        listOf(Color(0xFFF7F4EE), GYBackground, GYBackground),
     )
 
+    // 动效歌词测试页（方案 D · 云阶 / 心象）：整屏接管，收起后回到经典播放页
+    if (fxOpen) {
+        FxNowPlayingScreen(
+            track = track,
+            playing = playing,
+            fav = fav,
+            lines = lines,
+            loading = loading,
+            lyricHint = lyricHint,
+            offsetSec = offset,
+            controller = controller,
+            posMs = posMs,
+            theme = fxTheme,
+            onTheme = {
+                fxTheme = it
+                Store.fxTheme = it.key
+            },
+            coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
+            onBack = { fxOpen = false },
+            onToggle = onToggle,
+            onPrev = onPrev,
+            onNext = onNext,
+            onFav = onFav,
+            onQueue = { showQueue = true },
+            onSeek = onSeek,
+        )
+    } else {
     // 版式（自上而下）：顶栏 → 可滑内容（封面 / 歌词）→ 进度 → 控制
     // 左滑看歌词、右滑回封面；队列单独全屏，不再和歌词挤同一块地方。
     Column(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding()) {
@@ -3135,7 +3187,7 @@ private fun NowPlayingScreen(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "收起",
-                    tint = Color.White.copy(alpha = 0.75f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -3150,15 +3202,26 @@ private fun NowPlayingScreen(
                 )
                 Text(
                     track.artist,
-                    color = Color.White.copy(alpha = 0.42f),
+                    color = GYDim,
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            // 右上角不再放播放列表：它已经挪到控制行最右边，
-            // 这里留一个等宽空位，歌名才是真正居中的。
-            Spacer(Modifier.width(44.dp))
+            // 右上角：动效歌词入口（方案 D · 云阶 / 心象），和左侧收起键等宽，歌名保持居中。
+            Text(
+                "动效",
+                color = GYPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .width(44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(GYPrimary.copy(alpha = 0.13f))
+                    .clickable { fxOpen = true }
+                    .padding(vertical = 6.dp),
+            )
         }
 
         // 内容区：封面页 ↔ 歌词页，横向滑动切换；封面页往下拖则收起播放页。
@@ -3241,7 +3304,7 @@ private fun NowPlayingScreen(
                             Icon(
                                 Icons.Rounded.PlaylistAdd,
                                 contentDescription = "加入歌单",
-                                tint = Color.White.copy(alpha = 0.45f),
+                                tint = GYDim,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -3249,7 +3312,7 @@ private fun NowPlayingScreen(
                             Icon(
                                 if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = if (fav) "取消喜欢" else "喜欢",
-                                tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.45f),
+                                tint = if (fav) GYPrimary else GYDim,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -3265,7 +3328,7 @@ private fun NowPlayingScreen(
                     ) {
                         Text(
                             "−0.5s",
-                            color = Color.White.copy(alpha = 0.45f),
+                            color = GYDim,
                             fontSize = 10.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3277,13 +3340,13 @@ private fun NowPlayingScreen(
                         )
                         Text(
                             if (offset == 0f) "偏移 0.0s" else "偏移 ${if (offset > 0) "+" else ""}${"%.1f".format(offset)}s",
-                            color = if (offset == 0f) Color.White.copy(alpha = 0.28f) else GYPrimary,
+                            color = if (offset == 0f) GYDim else GYPrimary,
                             fontSize = 10.sp,
                             modifier = Modifier.padding(horizontal = 6.dp),
                         )
                         Text(
                             "+0.5s",
-                            color = Color.White.copy(alpha = 0.45f),
+                            color = GYDim,
                             fontSize = 10.sp,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3315,7 +3378,7 @@ private fun NowPlayingScreen(
                                         track.online -> "音源没有返回歌词，换一首试试"
                                         else -> "把 .lrc 放到音乐目录的任意位置都行，\n服务端会按歌名在整个曲库里找"
                                     },
-                                    color = Color(0xFF5A5A66),
+                                    color = GYDim,
                                     fontSize = 11.sp,
                                     lineHeight = 17.sp,
                                     textAlign = TextAlign.Center,
@@ -3350,7 +3413,7 @@ private fun NowPlayingScreen(
                                 itemsIndexed(lines) { i, line ->
                                     Text(
                                         line.text.ifBlank { "·" },
-                                        color = if (i == active) GYPrimary else Color.White.copy(alpha = 0.34f),
+                                        color = if (i == active) GYPrimary else GYDim,
                                         fontSize = if (i == active) 16.sp else 13.5.sp,
                                         fontWeight = if (i == active) FontWeight.SemiBold else FontWeight.Normal,
                                         textAlign = TextAlign.Center,
@@ -3381,7 +3444,7 @@ private fun NowPlayingScreen(
                         Modifier
                             .size(width = if (page == i) 16.dp else 6.dp, height = 6.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(if (page == i) GYPrimary else Color.White.copy(alpha = 0.22f))
+                            .background(if (page == i) GYPrimary else GYLine)
                             .clickable { page = i },
                     )
                 }
@@ -3398,7 +3461,7 @@ private fun NowPlayingScreen(
         ) {
             Text(
                 infoLineOf(track, detail, onlineInfo),
-                color = Color.White.copy(alpha = 0.42f),
+                color = GYDim,
                 fontSize = 8.sp,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -3419,11 +3482,11 @@ private fun NowPlayingScreen(
             } else {
                 Text(
                     "本地",
-                    color = Color.White.copy(alpha = 0.35f),
+                    color = GYDim,
                     fontSize = 9.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.05f))
+                        .background(GYInkSoft)
                         .clickable { onOpenDetail() }
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
@@ -3443,9 +3506,9 @@ private fun NowPlayingScreen(
                 },
                 valueRange = 0f..durMs.coerceAtLeast(1).toFloat(),
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
+                    thumbColor = GYPrimary,
                     activeTrackColor = GYPrimary,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                    inactiveTrackColor = GYLine,
                 ),
             )
             Row(
@@ -3471,7 +3534,7 @@ private fun NowPlayingScreen(
                 Modifier
                     .size(62.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Brush.linearGradient(listOf(Color(0xFFC4B5FD), Color(0xFF7C5CF5))))
+                    .background(Brush.linearGradient(listOf(Color(0xFFE2604A), GYPrimary)))
                     .clickable(onClick = onToggle),
                 contentAlignment = Alignment.Center,
             ) {
@@ -3491,6 +3554,7 @@ private fun NowPlayingScreen(
         }
 
     }
+    }
 
     // 播放队列：整屏展开，和鸿蒙端一致（点条目直接切歌并收起重回播放页）
     if (showQueue) {
@@ -3501,7 +3565,7 @@ private fun NowPlayingScreen(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF07070A))
+                    .background(GYBackground)
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
@@ -3534,7 +3598,7 @@ private fun NowPlayingScreen(
                         Icon(
                             Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "收起",
-                            tint = Color.White.copy(alpha = 0.75f),
+                            tint = GYText,
                             modifier = Modifier.size(26.dp),
                         )
                     }
@@ -3545,7 +3609,7 @@ private fun NowPlayingScreen(
                     }
                     Text(
                         "收起",
-                        color = Color.White.copy(alpha = 0.5f),
+                        color = GYDim,
                         fontSize = 12.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -3605,7 +3669,7 @@ private fun NowPlayingScreen(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF14141B))
+                    .background(GYSurface)
                     .padding(22.dp),
             ) {
                 Text("睡眠定时", color = GYText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -3615,12 +3679,12 @@ private fun NowPlayingScreen(
                 listOf(15, 30, 45, 60).forEach { m ->
                     Text(
                         "$m 分钟后暂停",
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = GYText,
                         fontSize = 13.5.sp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(13.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
+                            .background(GYInkSoft)
                             .clickable { onSleep(m); showSleep = false }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     )
@@ -3628,19 +3692,19 @@ private fun NowPlayingScreen(
                 }
                 Text(
                     "播完当前这首就停",
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = GYText,
                     fontSize = 13.5.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(Color.White.copy(alpha = 0.05f))
+                        .background(GYInkSoft)
                         .clickable { onSleep(-1); showSleep = false }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "关闭定时",
-                    color = Color(0xFFFCA5A5),
+                    color = GYPrimary,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -3666,7 +3730,7 @@ private fun ModeIcon(mode: Int, onClick: () -> Unit) {
             .size(46.dp)
             .clip(RoundedCornerShape(50))
             // 默认的列表循环低调处理，用户主动切到单曲/随机才亮起来
-            .background(if (mode == 0) Color.White.copy(alpha = 0.04f) else GYPrimary.copy(alpha = 0.16f))
+            .background(if (mode == 0) GYCard else GYPrimary.copy(alpha = 0.14f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -3677,7 +3741,7 @@ private fun ModeIcon(mode: Int, onClick: () -> Unit) {
                 else -> Icons.Rounded.Repeat
             },
             contentDescription = "播放模式",
-            tint = if (mode == 0) Color.White.copy(alpha = 0.6f) else GYPrimary,
+            tint = if (mode == 0) GYText else GYPrimary,
             modifier = Modifier.size(23.dp),
         )
     }
@@ -3689,7 +3753,7 @@ private fun CtrlIcon(icon: ImageVector, active: Boolean = false, onClick: () -> 
         Icon(
             icon,
             contentDescription = null,
-            tint = if (active) GYPrimary else Color.White.copy(alpha = 0.72f),
+            tint = if (active) GYPrimary else GYText,
             modifier = Modifier.size(23.dp),
         )
     }
@@ -3700,18 +3764,18 @@ private fun Pill(label: String, on: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (on) GYPrimary.copy(alpha = 0.17f) else Color.White.copy(alpha = 0.06f))
+            .background(if (on) GYPrimary.copy(alpha = 0.17f) else GYCard)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (on) {
-            Box(Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF4ADE80)))
+            Box(Modifier.size(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFF1E8E4E)))
             Spacer(Modifier.width(6.dp))
         }
         Text(
             label,
-            color = if (on) Color(0xFFDDD6FE) else Color.White.copy(alpha = 0.62f),
+            color = if (on) GYPrimary else GYText.copy(alpha = 0.78f),
             fontSize = 11.sp,
         )
     }
@@ -3722,7 +3786,7 @@ private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text,
-            color = if (on) GYText else Color.White.copy(alpha = 0.42f),
+            color = if (on) GYText else GYDim,
             fontSize = 12.5.sp,
             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.padding(bottom = 7.dp),
@@ -4028,7 +4092,7 @@ private fun PlaylistsDialog(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFF07070A))
+                .background(GYBackground)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .pointerInput(listState) {
@@ -4061,7 +4125,7 @@ private fun PlaylistsDialog(
                     Icon(
                         Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "收起",
-                        tint = Color.White.copy(alpha = 0.75f),
+                        tint = GYText,
                         modifier = Modifier.size(26.dp),
                     )
                 }
@@ -4117,7 +4181,7 @@ private fun PlaylistsDialog(
                 if (importMsg.isNotBlank()) {
                     Text(
                         importMsg,
-                        color = Color(0xFFFCA5A5),
+                        color = GYPrimary,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -4165,7 +4229,7 @@ private fun PlaylistsDialog(
             if (msg.isNotBlank()) {
                 Text(
                     msg,
-                    color = Color(0xFFFCA5A5),
+                    color = GYPrimary,
                     fontSize = 11.sp,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -4260,7 +4324,7 @@ private fun PlaylistOpeningPage(name: String, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF07070A))
+            .background(GYBackground)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -4272,7 +4336,7 @@ private fun PlaylistOpeningPage(name: String, onBack: () -> Unit) {
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "收起",
-                    tint = Color.White.copy(alpha = 0.75f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -4327,7 +4391,7 @@ private fun PlaylistDetailPage(
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF07070A))
+            .background(GYBackground)
             .statusBarsPadding()
             .navigationBarsPadding()
             .pointerInput(listState, merged.size) {
@@ -4362,7 +4426,7 @@ private fun PlaylistDetailPage(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "收起",
-                    tint = Color.White.copy(alpha = 0.75f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -4387,7 +4451,7 @@ private fun PlaylistDetailPage(
                 Icon(
                     Icons.Rounded.Search,
                     contentDescription = "搜索歌单",
-                    tint = Color.White.copy(alpha = 0.7f),
+                    tint = GYText,
                     modifier = Modifier.size(21.dp),
                 )
             }
@@ -4502,7 +4566,7 @@ private fun PlaylistSearchPage(
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF07070A))
+            .background(GYBackground)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -4514,7 +4578,7 @@ private fun PlaylistSearchPage(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "收起",
-                    tint = Color.White.copy(alpha = 0.75f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -4698,7 +4762,7 @@ private fun LogsDialog(api: Api, onClose: () -> Unit) {
                             items(server.asReversed()) { e ->
                                 val c = when (e.level) {
                                     "error" -> Color(0xFFF2657A)
-                                    "warn" -> Color(0xFFF0A35E)
+                                    "warn" -> Color(0xFFB46A1F)
                                     else -> GYText
                                 }
                                 Text("${e.time.takeLast(8)} [${e.level}] ${e.msg}", color = c, fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))

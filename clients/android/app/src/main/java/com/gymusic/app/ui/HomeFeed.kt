@@ -1,6 +1,7 @@
 package com.gymusic.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,7 +123,7 @@ fun HomeFeed(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.055f))
+                .background(GYCard)
                 .clickable { onOpenSearch() }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +283,7 @@ fun HomeFeed(
     }
 }
 
-/** 首推大卡：通栏，带"+ 播放全部"的明确动作。 */
+/** 首推大卡：留白纸白卡，带"+ 播放全部"的明确动作。 */
 @Composable
 private fun DailyHero(
     t: Track,
@@ -289,64 +291,64 @@ private fun DailyHero(
     onPlay: () -> Unit,
     onPlayAll: () -> Unit,
 ) {
-    Box(
+    val shape = RoundedCornerShape(22.dp)
+    Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(150.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(gradientOf(t.id))
-            .clickable { onPlay() },
+            .clip(shape)
+            .background(GYCard)
+            .border(1.dp, GYLine, shape)
+            .clickable { onPlay() }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CoverBox(t.title, 96, t.id.toInt(), coverOf(t), radius = 18)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "今日首推",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    t.title,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    t.artist,
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.2f))
-                        .clickable { onPlayAll() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("播放全部", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                }
+        CoverBox(t.title, 96, t.id.toInt(), coverOf(t), radius = 16)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "今日首推",
+                color = GYPrimary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 1.sp,
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                t.title,
+                color = GYText,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Serif,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                t.artist,
+                color = GYDim,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(GYPrimary)
+                    .clickable { onPlayAll() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("播放全部", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
 }
 
-/** 小卡片：封面铺满，底部压一层暗色保证文字可读。 */
+/** 小卡片：有封面时满铺压暗保证文字可读；无封面时用纸白卡 + 墨色字，不再铺深色渐变块。 */
 @Composable
 private fun DailyCard(
     t: Track,
@@ -354,23 +356,34 @@ private fun DailyCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val cover = coverOf(t)
+    val shape = RoundedCornerShape(18.dp)
     Box(
         modifier
             .height(112.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(gradientOf(t.id))
+            .clip(shape)
+            .then(if (cover != null) Modifier.background(gradientOf(t.id)) else Modifier.background(GYCard).border(1.dp, GYLine, shape))
             .clickable(onClick = onClick),
     ) {
-        if (coverOf(t) != null) {
-            CoverBox(t.title, 112, t.id.toInt(), coverOf(t), radius = 18)
+        if (cover != null) {
+            CoverBox(t.title, 112, t.id.toInt(), cover, radius = 18)
             Box(
                 Modifier
                     .matchParentSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f)),
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
                         ),
                     ),
+            )
+        } else {
+            // 无封面占位：右上角一枚淡墨色音符，撑住卡面的留白
+            Text(
+                "♪",
+                color = GYInkSoft,
+                fontSize = 54.sp,
+                fontFamily = FontFamily.Serif,
+                modifier = Modifier.align(Alignment.Center).padding(bottom = 8.dp),
             )
         }
         Column(
@@ -380,7 +393,7 @@ private fun DailyCard(
         ) {
             Text(
                 t.title,
-                color = Color.White,
+                color = if (cover != null) Color.White else GYText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -388,7 +401,7 @@ private fun DailyCard(
             )
             Text(
                 t.artist,
-                color = Color.White.copy(alpha = 0.7f),
+                color = if (cover != null) Color.White.copy(alpha = 0.72f) else GYDim,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -400,10 +413,16 @@ private fun DailyCard(
                 .padding(10.dp)
                 .size(24.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.Black.copy(alpha = 0.28f)),
+                .background(if (cover != null) Color.Black.copy(alpha = 0.3f) else GYCard)
+                .border(1.dp, if (cover != null) Color.Transparent else GYLine, RoundedCornerShape(50)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
+            Icon(
+                Icons.Rounded.PlayArrow,
+                null,
+                tint = if (cover != null) Color.White else GYPrimary,
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }
@@ -420,7 +439,7 @@ private fun QuickCard(
     Row(
         modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.045f))
+            .background(GYCard)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -713,7 +732,7 @@ private fun RankSection(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f))
+                    .background(if (on) GYText else GYCard)
                     .clickable { onBang(b.id) }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -803,7 +822,7 @@ private fun RankRow(index: Int, song: OnlineSong, current: Boolean, onClick: () 
                 1 -> Color(0xFFF87171)
                 2 -> Color(0xFFFBBF24)
                 3 -> Color(0xFFA78BFA)
-                else -> Color(0xFF5C5C68)
+                else -> GYDim
             },
             fontSize = if (index <= 3) 15.sp else 12.5.sp,
             fontWeight = if (index <= 3) FontWeight.Bold else FontWeight.Normal,
@@ -869,7 +888,7 @@ private fun RankRow(index: Int, song: OnlineSong, current: Boolean, onClick: () 
         if (sec > 0) {
             Text(
                 "%d:%02d".format(sec / 60, sec % 60),
-                color = Color.White.copy(alpha = 0.28f),
+                color = GYDim,
                 fontSize = 10.sp,
             )
         }

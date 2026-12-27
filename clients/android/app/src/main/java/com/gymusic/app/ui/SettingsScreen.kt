@@ -333,7 +333,7 @@ fun SettingsScreen(
                             .clip(RoundedCornerShape(50))
                             .background(
                                 when {
-                                    checking -> Color.White.copy(alpha = 0.08f)
+                                    checking -> GYInkSoft
                                     info?.hasUpdate == true -> GYPrimary.copy(alpha = 0.18f)
                                     else -> Color(0xFF1F9D6B).copy(alpha = 0.16f)
                                 },
@@ -350,7 +350,7 @@ fun SettingsScreen(
                             color = when {
                                 info?.hasUpdate == true -> GYPrimary
                                 checking -> GYDim
-                                info?.latest?.isNotBlank() == true -> Color(0xFF4ADE80)
+                                info?.latest?.isNotBlank() == true -> Color(0xFF1E8E4E)
                                 else -> Color(0xFFF2657A)
                             },
                             fontSize = 11.sp,
@@ -376,7 +376,7 @@ fun SettingsScreen(
                                 Text(
                                     if (low) "服务端 $serverVer · 过低，榜单与在线歌词会缺"
                                     else "服务端 $serverVer",
-                                    color = if (low) Color(0xFFF2657A) else Color.White.copy(alpha = 0.30f),
+                                    color = if (low) Color(0xFFF2657A) else GYDim,
                                     fontSize = 10.5.sp,
                                 )
                             }
@@ -552,7 +552,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(3.dp))
                     Text(
                         "「自动」由音源给最高可用；选具体档位后，若音源没有这一档会自动回落到最接近的",
-                        color = Color.White.copy(alpha = 0.32f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
                     )
@@ -573,7 +573,7 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                                    .background(if (on) GYPrimary else GYCard)
                                     .clickable {
                                         quality = key
                                         Store.onlineQuality = key
@@ -623,7 +623,7 @@ fun SettingsScreen(
                             Text("我的歌单", color = GYText, fontSize = 13.sp)
                             Text(
                                 "查看、播放、新建歌单",
-                                color = Color.White.copy(alpha = 0.32f),
+                                color = GYDim,
                                 fontSize = 10.5.sp,
                             )
                         }
@@ -634,7 +634,7 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .padding(start = 62.dp)
                             .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.05f)),
+                            .background(GYCard),
                     )
                     Row(
                         Modifier
@@ -662,7 +662,7 @@ fun SettingsScreen(
                             Text("导入外部歌单", color = GYText, fontSize = 13.sp)
                             Text(
                                 "QQ音乐 · 酷狗 · 酷我 · 网易云 的分享链接",
-                                color = Color.White.copy(alpha = 0.32f),
+                                color = GYDim,
                                 fontSize = 10.5.sp,
                             )
                         }
@@ -690,7 +690,7 @@ fun SettingsScreen(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 "播放时顺手把整首存下来，下次秒开、断网也能听",
-                                color = Color.White.copy(alpha = 0.32f),
+                                color = GYDim,
                                 fontSize = 10.5.sp,
                             )
                         }
@@ -702,7 +702,7 @@ fun SettingsScreen(
                             },
                         )
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(GYLine))
                     SettingRow("已缓存音频", AudioStore.fmtSize(audioCacheBytes))
                     // 离线数据是另一套账：它是断网时首页还能用的全部依据，
                     // 所以界面上单独列出来，并写明"清音频不会动它"。
@@ -713,19 +713,19 @@ fun SettingsScreen(
                     Text(
                         "曲库、榜单、推荐、歌单和封面图的快照。断网时全靠它把界面还原，" +
                             "所以「清空音频缓存」不会删除它。",
-                        color = Color.White.copy(alpha = 0.32f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                     )
 
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(GYLine))
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text("缓存上限", color = GYText, fontSize = 13.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "超过上限会先删最久没听过的缓存；手动下载的歌不受影响",
-                            color = Color.White.copy(alpha = 0.32f),
+                            color = GYDim,
                             fontSize = 10.5.sp,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -740,7 +740,7 @@ fun SettingsScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(9.dp))
-                                            .background(if (on) GYPrimary else Color.White.copy(alpha = 0.05f))
+                                            .background(if (on) GYPrimary else GYCard)
                                             .clickable {
                                                 limitMb = mb
                                                 Store.cacheLimitMb = mb
@@ -757,7 +757,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(GYLine))
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -778,7 +778,7 @@ fun SettingsScreen(
                     Text(
                         "只删除边听边存下来的音频文件。下载、离线数据、封面缩略图都会保留，" +
                             "清理后断网打开 App 仍有界面和已下载的歌。",
-                        color = Color.White.copy(alpha = 0.32f),
+                        color = GYDim,
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),

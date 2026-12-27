@@ -86,7 +86,7 @@ fun SongDetailScreen(
     val scroll = rememberScrollState()
     val hue = Math.floorMod(track.id * 37, 360L).toFloat()
     val bg = Brush.verticalGradient(
-        listOf(Color.hsl(hue, 0.35f, 0.14f), GYBackground, GYBackground),
+        listOf(Color.hsl(hue, 0.24f, 0.90f), GYBackground, GYBackground),
     )
 
     Column(
@@ -104,7 +104,7 @@ fun SongDetailScreen(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "返回",
-                    tint = Color.White.copy(alpha = 0.8f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -114,7 +114,7 @@ fun SongDetailScreen(
                 Icon(
                     if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (fav) "取消喜欢" else "喜欢",
-                    tint = if (fav) Color(0xFFF472B6) else Color.White.copy(alpha = 0.5f),
+                    tint = if (fav) GYPrimary else GYDim,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -126,7 +126,7 @@ fun SongDetailScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(26.dp))
-                .background(Color.White.copy(alpha = 0.04f))
+                .background(GYCard)
                 .padding(horizontal = 18.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -164,7 +164,7 @@ fun SongDetailScreen(
             Spacer(Modifier.height(6.dp))
             Text(
                 "点封面看详细介绍",
-                color = Color.White.copy(alpha = 0.28f),
+                color = GYDim,
                 fontSize = 10.sp,
             )
 
@@ -174,7 +174,7 @@ fun SongDetailScreen(
                     .fillMaxWidth()
                     .height(48.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Brush.linearGradient(listOf(Color(0xFFC4B5FD), Color(0xFF7C5CF5))))
+                    .background(Brush.linearGradient(listOf(Color(0xFFE2604A), GYPrimary)))
                     .clickable { onPlayNow() },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -263,14 +263,14 @@ private fun DetailPill(
         modifier
             .height(42.dp)
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.06f))
+            .background(GYCard)
             .clickable { onClick() },
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = GYText, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, color = Color.White.copy(alpha = 0.85f), fontSize = 12.5.sp)
+        Text(label, color = GYText, fontSize = 12.5.sp)
     }
 }
 
@@ -313,7 +313,7 @@ fun TrackInfoScreen(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "返回",
-                    tint = Color.White.copy(alpha = 0.8f),
+                    tint = GYText,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -392,7 +392,7 @@ fun TrackInfoScreen(
         Spacer(Modifier.height(16.dp))
         Text(
             "码率与采样率由服务端读音频文件头得出，可直接用来判断音质",
-            color = Color.White.copy(alpha = 0.26f),
+            color = GYDim,
             fontSize = 10.5.sp,
             modifier = Modifier.padding(horizontal = 22.dp),
         )
@@ -421,7 +421,7 @@ private fun InfoRow(
                 Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.05f)),
+                    .background(GYCard),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = GYPrimary.copy(alpha = 0.9f), modifier = Modifier.size(16.dp))
@@ -447,7 +447,7 @@ private fun InfoRow(
                     .fillMaxWidth()
                     .padding(start = 58.dp, end = 16.dp)
                     .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.05f)),
+                    .background(GYCard),
             )
         }
     }
