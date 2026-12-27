@@ -1,0 +1,17 @@
+{
+  "version": "0.10.87",
+  "channel": "stable",
+  "releasedAt": "2026-12-27T13:23:21Z",
+  "notes": "电脑端 0.10.87：修复检查更新仍显示已是最新（桌面环境识别、版本不回落服务器、更新清单增加 CDN 兜底、检查提示带当前版本）",
+  "minVersion": "",
+  "assets": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "name": "GY-Music_0.10.87_x64-setup.exe",
+      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.87/GY-Music_0.10.87_x64-setup.exe",
+      "size": 2253957,
+      "sha256": "ab34bb73073549feeeee605cfc965b9329ea9ab71a665e270c63de2bbe485a66"
+    }
+  ]
+}
