@@ -13,11 +13,11 @@
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
 | Android | [`gy-music-0.10.83.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
-| Windows | [`GY-Music_0.10.87_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.87/GY-Music_0.10.87_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
+| Windows | [`GY-Music_0.10.88_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.88/GY-Music_0.10.88_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
 | HarmonyOS | [`gy-music-0.10.84-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap) | 663 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
 | HarmonyOS 源码 | [`gy-music-harmony-src-0.10.84.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-harmony-src-0.10.84.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.87/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.88/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.87    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.88    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,7 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.87    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.87 更新说明**：修复电脑端「点击检查更新仍显示已是最新」。① 桌面端环境识别同时认 Tauri v2 的 `__TAURI_INTERNALS__` 与 `tauri.localhost`，不会再被当成网页端而跳过 Release 清单；② 桌面端取不到内嵌版本时不再回落成服务器版本（旧服务器 0.10.80 会把本机版本显示成 0.10.80），设置页「应用版本」只反映本机安装的版本；③ 更新清单新增 jsDelivr / GitHub raw 两条直连兜底，加速源不可达时也能发现新版；④ 检查结果直接写出当前版本，例如「已是最新（0.10.87）」。本次只改电脑端（0.10.87）与服务端（0.10.87），安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。若服务器镜像还是 0.10.80，请 `docker compose pull && docker compose up -d --force-recreate server`；电脑端在 0.10.86 及以下版本需先手动安装一次 `GY-Music_0.10.87_x64-setup.exe`。
+> **0.10.88 更新说明**：修复 Windows 端打开后显示成手机竖屏海报布局的问题。桌面端现在固定桌面宽屏（左侧栏 + 宽屏内容）并隐藏原型工具条，仍保留留白（Quiet Paper）配色与安卓一致；只有 URL 手工加 `?preview=1` 才会进入手机原型预览。本次只更新电脑端（0.10.88）与服务端（0.10.88），安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。
 
 ### 环境要求
 

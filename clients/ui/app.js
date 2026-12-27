@@ -2816,14 +2816,17 @@ async function toggleFav(arg) {
 }
 
 /* ---------------- 桌面应用：宽屏布局，隐藏原型工具条 ---------------- */
-const IS_DESKTOP_APP = typeof window !== 'undefined' && (
-  !!window.__TAURI_INTERNALS__
-  || /tauri/i.test(location.protocol + ' ' + location.hostname)
-);
-if (IS_DESKTOP_APP) {
+// Windows 端产品形态就是桌面宽屏，默认直接进桌面布局。
+// 以前靠 __TAURI_INTERNALS__ / tauri.localhost 判断，一旦注入时机或地址变化就会落空，
+// 掉回原型页里的手机预览（居中手机框 + 手机/桌面切换条），看起来像换成了安卓海报 UI。
+// 需要看手机原型时加 ?preview=1 手动切回预览模式。
+const IS_PREVIEW = /[?&]preview=1\b/.test(location.search);
+if (IS_PREVIEW) {
+  document.body.classList.remove('app-window');
+  setDevice('phone');
+} else {
   document.body.classList.add('app-window');
   setDevice('desktop');
-  // Windows 端没有手机预览那套切换按钮，直接进首页
   go('home');
 }
 
@@ -3185,7 +3188,7 @@ const GYLogs = {
  * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
  * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
  */
-let GY_VERSION = '0.10.87';
+let GY_VERSION = '0.10.88';
 
 /**
  * 是否运行在 Tauri 桌面壳里。
