@@ -250,7 +250,7 @@ var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 var platformLatest = map[string]string{
 	"android": "0.10.83",
 	"harmony": "0.10.84",
-	"windows": "0.10.85",
+	"windows": "0.10.86",
 }
 
 // platformAsset 取清单里属于该平台的安装包，没有就返回 nil。
@@ -620,7 +620,7 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 	if platform != "" {
 		// 这一端该升到哪一版：以 platformLatest 这张表为准。
 		//
-		// 表里写的就是"这一端当前对外提供的版本"（安卓 0.10.83、鸿蒙 0.10.84、电脑端 0.10.85）。
+		// 表里写的就是"这一端当前对外提供的版本"（安卓 0.10.83、鸿蒙 0.10.84、电脑端 0.10.86）。
 		// Release 的 latest.json 只有一个全局 version，
 		// 还常常只写了发版那一端的资产，拿它去比，手机 0.10.76 会被直接报成
 		// 0.10.79——而 79 从没为安卓打过包，用户看到 0 B、点下载报网络错误。
@@ -628,9 +628,12 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 		// 以前这里依赖清单里必须有这一端的资产，否则判成"这轮没发版"，
 		// 于是 76 又永远升不到 78。改成查表之后两种情况都对了。
 		want := platformLatest[platform]
-		if want == "" {
-			if as := platformAsset(m, platform); as != nil {
-				want = versionOfAsset(as)
+		// 版本表只是兜底：若清单里已经有这一端更新的安装包（发版了但服务器镜像
+		// 没跟着升），以清单里这一端资产的版本为准，避免旧服务器把用户卡在旧版。
+		// 只取同一 platform 的资产，不会把别的端的版本号串过来。
+		if as := platformAsset(m, platform); as != nil {
+			if av := versionOfAsset(as); av != "" && (want == "" || compareSemver(av, want) > 0) {
+				want = av
 			}
 		}
 		if want == "" {

@@ -40,7 +40,7 @@ fn is_lan(host: String) -> bool {
 /// 有的版本直接不生效。所以走一条本地命令——写到临时目录，再拉起安装程序。
 /// 安装包很小（2MB 级），走 IPC 传字节比在 Rust 侧再加一个 HTTP 客户端省事。
 #[tauri::command]
-fn install_update(data: Vec<u8>, name: String) -> Result<String, String> {
+fn install_update(app: tauri::AppHandle, data: Vec<u8>, name: String) -> Result<String, String> {
     if data.is_empty() {
         return Err("安装包是空的".into());
     }
@@ -69,9 +69,22 @@ fn install_update(data: Vec<u8>, name: String) -> Result<String, String> {
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&path)
+        // 必须先把本进程退掉：GY Music 是托盘常驻，点叉号不退出，
+        // 安装包覆盖 gy-music.exe 时文件仍被占用，NSIS 会卡在
+        // "应用正在运行请关闭" 或直接跳过替换，结果就是「点了更新却还是旧版本」。
+        // 这里交给 cmd 延迟 1 秒拉起安装程序，随后立刻退出应用，文件锁随之释放。
+        let target = path.to_string_lossy().replace('"', "");
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(format!("timeout /t 1 /nobreak >NUL & start \"\" \"{target}\""))
             .spawn()
             .map_err(|e| format!("启动安装程序失败：{e}"))?;
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            // 留一点时间让 IPC 回执送到前端，再退出释放 exe 文件锁
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            handle.exit(0);
+        });
     }
     Ok(path.to_string_lossy().to_string())
 }

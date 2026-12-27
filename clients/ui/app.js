@@ -2911,6 +2911,7 @@ const GYLogout = {
   // 版本号先落地：设置页、更新检查都要用，晚一步就会先显示旧常量
   GY_VERSION = await resolveVersion();
   GYUpdate.renderBasics();
+  GYUpdate.loadServerVersion();
 
   // 没有令牌 = 还没登录：直接把登录窗摆上，别让人对着一个空壳界面
   if (!GY.store.get(GY.KEY.token)) {
@@ -3205,7 +3206,7 @@ async function resolveVersion() {
         const r = await fetch(base + '/api/v1/system/info', { cache: 'no-store', signal: ctrl.signal });
         if (r.ok) {
           const d = await r.json();
-          if (d && d.version) return String(d.version);
+          if (d && d.version) return String(d.version).replace(/^v/i, '');
         }
       } finally {
         clearTimeout(timer);
@@ -3238,6 +3239,64 @@ function renderUser() {
   if (hello) hello.textContent = (name && name !== '—' ? name + ' · ' : '') + 'GY MUSIC · 曲库已就绪';
   const acc = $('#acc-user');
   if (acc) acc.textContent = name;
+}
+
+/** 版本号规整与比较：去掉前缀 v，按 主.次.修订 数字比。 */
+function normVer(v) {
+  return String(v || '').trim().replace(/^v/i, '');
+}
+function cmpVer(a, b) {
+  const pa = normVer(a).split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  const pb = normVer(b).split(/[.\-+]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+function assetVersionOf(a) {
+  const m = /(\d+\.\d+\.\d+)/.exec(String((a && (a.name || a.url)) || ''));
+  return m ? m[1] : '';
+}
+
+/**
+ * 直接读 GitHub Release 的 latest.json。
+ *
+ * 为什么客户端要绕过自己的服务器再查一遍：自建服务器的各端版本表
+ * （platformLatest）写死在镜像里，服务器镜像没跟着升级时，它会一直回答
+ * 「已是最新」，用户永远等不到新版本。桌面端从 Release 清单兜底，
+ * 就算服务端还是旧版也能发现并下载新包。
+ * 加速源带 CORS 且国内可达；GitHub 原站放最后兜底。
+ */
+const RELEASE_MANIFEST = 'https://github.com/1240882294/gy-music/releases/latest/download/latest.json';
+const RELEASE_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+
+async function fetchReleaseManifest() {
+  const urls = RELEASE_MIRRORS.map((m) => m + RELEASE_MANIFEST).concat([RELEASE_MANIFEST]);
+  return await new Promise((resolve) => {
+    let left = urls.length;
+    let settled = false;
+    const done = (v) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    urls.forEach(async (u) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      try {
+        const r = await fetch(u, { cache: 'no-store', signal: ctrl.signal });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.version && Array.isArray(d.assets)) return done(d);
+        }
+      } catch {} finally {
+        clearTimeout(timer);
+        left -= 1;
+        if (left <= 0) done(null);
+      }
+    });
+  });
 }
 
 const GYUpdate = {
@@ -3293,9 +3352,24 @@ const GYUpdate = {
 
   afterConnect() {
     this.renderBasics();
+    this.loadServerVersion();
     this.loadChangelog();
     this.check(false);
     this.reprobe();
+  },
+
+  /** 单独展示服务端版本：方便区分「客户端旧」和「服务器旧」。 */
+  async loadServerVersion() {
+    const el = document.getElementById('about-server-version');
+    if (!el) return;
+    try {
+      const base = (GY.getBase() || '').replace(/\/$/, '');
+      if (!base) return;
+      const r = await fetch(base + '/api/v1/system/info', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d && d.version) el.textContent = normVer(d.version);
+    } catch {}
   },
 
   async loadChangelog() {
@@ -3371,9 +3445,41 @@ const GYUpdate = {
     if (manual && hint) hint.textContent = '检查中…';
     try {
       const p = this.platform();
-      const d = await GY.request(
-        `/api/v1/system/update/check?current=${encodeURIComponent(GY_VERSION)}&platform=${p.platform}`,
-      );
+      const cur = normVer(GY_VERSION);
+      // 两路同时查：自己的服务器 + GitHub Release 清单。
+      // 服务器可能还是旧镜像（版本表写死在镜像里），两边都没发现新版才算最新。
+      let serverErr = null;
+      const [srv, manifest] = await Promise.all([
+        GY.request(`/api/v1/system/update/check?current=${encodeURIComponent(cur)}&platform=${p.platform}`)
+          .catch((e) => { serverErr = e; return null; }),
+        fetchReleaseManifest(),
+      ]);
+
+      let directInfo = null;
+      if (manifest) {
+        const a = (manifest.assets || []).find((x) => x.platform === p.platform);
+        if (a && a.url) {
+          const dv = assetVersionOf(a) || normVer(manifest.version);
+          if (dv && cmpVer(dv, cur) > 0) {
+            directInfo = {
+              hasUpdate: true,
+              latest: dv,
+              current: cur,
+              notes: manifest.notes || '',
+              releasedAt: manifest.releasedAt || '',
+              assets: (manifest.assets || []).filter((x) => x.platform === p.platform),
+              sources: RELEASE_MIRRORS.slice(),
+              direct: true,
+            };
+          }
+        }
+      }
+
+      if (!srv && !manifest) throw serverErr || new Error('网络错误');
+      let d = srv || { current: cur, hasUpdate: false };
+      if (directInfo && (!d.hasUpdate || cmpVer(directInfo.latest, d.latest) > 0)) {
+        d = directInfo;
+      }
       this.info = d;
       const card = document.getElementById('update-card');
       const badge = document.getElementById('btn-settings');
@@ -3391,7 +3497,7 @@ const GYUpdate = {
       } else {
         if (card) card.classList.add('hidden');
         if (badge) badge.classList.remove('has-dot');
-        if (hint) hint.textContent = d.error ? '检查失败' : '已是最新';
+        if (hint) hint.textContent = d.error ? '检查失败' : (serverErr ? '已是最新（服务器较旧，已直连发布页核对）' : '已是最新');
       }
     } catch (e) {
       // 失败原因写出来：没登录、服务端连不上、清单拉不到，处理方式完全不同
@@ -3431,8 +3537,12 @@ const GYUpdate = {
       // 先各测一个字节，挑先回来的那条分片并发下；探测必须带超时，否则
       // Promise.all 会被一个卡死的源拖到永远不返回，界面停在"下载中"。
       const cands = [];
-      if (base) cands.push({ url: `${base}/api/v1/system/update/download?${q}`,
-        headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      // 走直连清单发现的新版时不能再问服务器代理：旧服务器的下载接口按它自己的
+      // 版本表发的是旧包，下下来校验对不上。直接用加速源 / GitHub 地址。
+      if (base && !(this.info && this.info.direct)) {
+        cands.push({ url: `${base}/api/v1/system/update/download?${q}`,
+          headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      }
       const mirrors = (this.info && this.info.sources) || [];
       for (const p of mirrors) {
         if (a.url) {
@@ -3462,24 +3572,26 @@ const GYUpdate = {
       let lastErr = null;
       for (const c of order) {
         try {
-          blob = await GY.downloadChunked(c.url, {
+          const b = await GY.downloadChunked(c.url, {
             size: a.size, concurrency: 8, headers: c.headers,
             onProgress: (got, total) => paint(got, total || a.size),
           });
+          // 校验放在每个候选源里面：某个源发回旧包/错包时丢掉它换下一个源，
+          // 而不是整个更新直接失败。
+          if (a.sha256) {
+            const got = await GY.sha256Hex(b);
+            // 非安全上下文拿不到 subtle，拿不到就跳过校验，别把能装的包拦下来
+            if (got && got.toLowerCase() !== String(a.sha256).toLowerCase()) {
+              throw new Error('安装包校验失败，已丢弃（可能是该下载源返回了旧版）');
+            }
+          }
+          blob = b;
           break;
         } catch (e) {
           lastErr = e;
         }
       }
       if (!blob) throw lastErr || new Error('没有可用的下载地址');
-
-      if (a.sha256) {
-        const got = await GY.sha256Hex(blob);
-        // 非安全上下文拿不到 subtle，拿不到就跳过校验，别把能装的包拦下来
-        if (got && got.toLowerCase() !== String(a.sha256).toLowerCase()) {
-          throw new Error('安装包校验失败，已丢弃');
-        }
-      }
 
       const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
       if (tauri && typeof tauri.invoke === 'function') {
