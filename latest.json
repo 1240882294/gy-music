@@ -1,17 +1,17 @@
 {
-  "version": "0.10.87",
+  "version": "0.10.88",
   "channel": "stable",
-  "releasedAt": "2026-12-27T13:23:21Z",
-  "notes": "电脑端 0.10.87：修复检查更新仍显示已是最新（桌面环境识别、版本不回落服务器、更新清单增加 CDN 兜底、检查提示带当前版本）",
+  "releasedAt": "2026-12-27T13:44:45Z",
+  "notes": "电脑端 0.10.88：固定桌面宽屏布局，修复退回手机海报预览与原型工具条外露",
   "minVersion": "",
   "assets": [
     {
       "platform": "windows",
       "arch": "x64",
-      "name": "GY-Music_0.10.87_x64-setup.exe",
-      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.87/GY-Music_0.10.87_x64-setup.exe",
-      "size": 2253957,
-      "sha256": "ab34bb73073549feeeee605cfc965b9329ea9ab71a665e270c63de2bbe485a66"
+      "name": "GY-Music_0.10.88_x64-setup.exe",
+      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.88/GY-Music_0.10.88_x64-setup.exe",
+      "size": 2257961,
+      "sha256": "bb6316fad1f1bb228652e2e96ac2b1fac04687c42de39638a9b42a2b1ba5a71e"
     }
   ]
 }
