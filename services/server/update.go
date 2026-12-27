@@ -250,7 +250,7 @@ var apkVerRe = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 var platformLatest = map[string]string{
 	"android": "0.10.83",
 	"harmony": "0.10.84",
-	"windows": "0.10.82",
+	"windows": "0.10.85",
 }
 
 // platformAsset 取清单里属于该平台的安装包，没有就返回 nil。
@@ -446,6 +446,13 @@ func (a *App) prefetchAPK(ver, rawURL, sum string, size int64) {
 	if ver == "" || rawURL == "" || !strings.HasPrefix(rawURL, "http") {
 		return
 	}
+	// 只缓存 APK：以前电脑端更新走代理时也会进这里，把 2MB 的 Windows exe
+	// 存成了 gy-music-<ver>.apk，之后安卓本地包命中会把 exe 当 APK 发出去。
+	// 目录只认 .apk，不是 apk 直接跳过。
+	cleanURL := strings.SplitN(strings.ToLower(rawURL), "?", 2)[0]
+	if !strings.HasSuffix(cleanURL, ".apk") {
+		return
+	}
 	if apk, ok := localAPK(ver); ok && (size <= 0 || apk.Size == size) {
 		return
 	}
@@ -613,7 +620,7 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 	if platform != "" {
 		// 这一端该升到哪一版：以 platformLatest 这张表为准。
 		//
-		// 表里写的就是"这一端当前对外提供的版本"（安卓 0.10.83、鸿蒙 0.10.84、电脑端 0.10.82）。
+		// 表里写的就是"这一端当前对外提供的版本"（安卓 0.10.83、鸿蒙 0.10.84、电脑端 0.10.85）。
 		// Release 的 latest.json 只有一个全局 version，
 		// 还常常只写了发版那一端的资产，拿它去比，手机 0.10.76 会被直接报成
 		// 0.10.79——而 79 从没为安卓打过包，用户看到 0 B、点下载报网络错误。
@@ -942,9 +949,12 @@ func (a *App) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 走到这里说明本机没有包，只能实时代理。顺手在后台把包拉下来，
+	// 走到这里说明本机没有包，只能实时代理。安卓包顺手在后台拉下来，
 	// 当前这个用户重试、或者第二台设备再来，就命中本机了。
-	go a.prefetchAPK(info.Latest, hit.URL, hit.SHA256, hit.Size)
+	// 电脑端 exe 不进本地 APK 缓存（prefetchAPK 只处理 .apk，这里再挡一层）。
+	if hit.Platform == "android" {
+		go a.prefetchAPK(info.Latest, hit.URL, hit.SHA256, hit.Size)
+	}
 
 	cctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()

@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version   = "0.10.82"
+	version   = "0.10.85"
 	buildTime = "dev"
 )
 
@@ -287,9 +287,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Vary", "Origin")
 	}
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	// Range 必须放行：桌面端（Tauri）与网页端不同源，更新下载要向本机服务端
+	// 发 Range 做 8 段并发分片；预检里少了 Range，浏览器会直接把请求拦下，
+	// 表现为「远程更新下载失败」。Content-Range/Content-Length 一并暴露，
+	// 客户端才能确认分段长度。
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Expose-Headers", "X-New-Token")
+	w.Header().Set("Access-Control-Expose-Headers", "X-New-Token, Content-Range, Content-Length, Accept-Ranges, X-Checksum-SHA256")
 	// 基础安全头：接口是纯 JSON，这几条不会影响任何客户端，
 	// 但能挡掉「把 JSON 当 HTML 渲染」和「被 iframe 套住」这类边角问题。
 	w.Header().Set("X-Content-Type-Options", "nosniff")
