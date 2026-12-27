@@ -14,10 +14,10 @@
 |---|---|---|---|
 | Android | [`gy-music-0.10.83.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
 | Windows | [`GY-Music_0.10.82_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/GY-Music_0.10.82_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-0.10.83-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83-harmony-unsigned.hap) | 660 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
-| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.83.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-harmony-src-0.10.83.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
+| HarmonyOS | [`gy-music-0.10.84-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap) | 663 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.84.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-harmony-src-0.10.84.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/latest.json) | 0.9 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.83    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.84    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,7 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.83    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.83 更新说明**：安卓端与鸿蒙端移除「动效歌词」入口及 8 套特效歌词页，保留经典滚动歌词；鸿蒙端底部 Dock、我的页、设置页与播放界面全面对齐安卓留白配色（白胶囊 Dock、暖白欢迎卡、暖纸播放页、朱砂进度与红橙播放钮）。**本次只更新安卓与鸿蒙，电脑端保持 0.10.82 不变**。
+> **0.10.84 更新说明**：鸿蒙端右滑菜单抽屉改留白配色（白到暖纸渐变底、白卡播放条、墨色菜单文字、朱砂图标底块、白卡「退出登录」），修复抽屉里菜单文字浅灰看不清的问题；歌单导入/新建输入框与改名弹窗同步去掉深色底。**本次只更新鸿蒙端，安卓保持 0.10.83、电脑端保持 0.10.82 不变**。
 
 ### 环境要求
 
