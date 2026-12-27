@@ -628,12 +628,12 @@ func (a *App) buildUpdateInfoFor(ctx context.Context, current, platform string) 
 		// 以前这里依赖清单里必须有这一端的资产，否则判成"这轮没发版"，
 		// 于是 76 又永远升不到 78。改成查表之后两种情况都对了。
 		want := platformLatest[platform]
-		// 版本表只是兜底：若清单里已经有这一端更新的安装包（发版了但服务器镜像
-		// 没跟着升），以清单里这一端资产的版本为准，避免旧服务器把用户卡在旧版。
-		// 只取同一 platform 的资产，不会把别的端的版本号串过来。
-		if as := platformAsset(m, platform); as != nil {
-			if av := versionOfAsset(as); av != "" && (want == "" || compareSemver(av, want) > 0) {
-				want = av
+		// 注意：不能拿清单里同端资产的版本号覆盖版本表。CI 打的 Release 清单会把
+		// 所有端资产都写上全局 tag 版本（哪怕这一端本次没升版），照它判断会把
+		// Android 0.10.83 误报成 0.10.86。三端独立版本只能认 platformLatest。
+		if want == "" {
+			if as := platformAsset(m, platform); as != nil {
+				want = versionOfAsset(as)
 			}
 		}
 		if want == "" {

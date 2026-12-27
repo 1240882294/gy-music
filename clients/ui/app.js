@@ -3449,10 +3449,14 @@ const GYUpdate = {
       // 两路同时查：自己的服务器 + GitHub Release 清单。
       // 服务器可能还是旧镜像（版本表写死在镜像里），两边都没发现新版才算最新。
       let serverErr = null;
+      const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
+      const isDesktop = !!(tauri && typeof tauri.invoke === 'function');
       const [srv, manifest] = await Promise.all([
         GY.request(`/api/v1/system/update/check?current=${encodeURIComponent(cur)}&platform=${p.platform}`)
           .catch((e) => { serverErr = e; return null; }),
-        fetchReleaseManifest(),
+        // 只有桌面安装版才直连 Release 清单兜底；网页端仍以服务端判断为准，
+        // 免得把别端刚打的包（清单里带着全局版本号）误报给浏览器用户。
+        isDesktop ? fetchReleaseManifest() : Promise.resolve(null),
       ]);
 
       let directInfo = null;
