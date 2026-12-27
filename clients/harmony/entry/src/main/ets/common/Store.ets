@@ -23,8 +23,6 @@ interface StateFile {
   /** 在线播放记录。服务端 /history 只收曲库里的歌，在线歌没有曲库 id，
    *  只能在客户端留一份，否则「最近」里永远看不到在线听过的歌。 */
   onlineHistory?: Track[];
-  /** 动效歌词主题：yunjie（云阶）/ xinxiang（心象） */
-  fxTheme?: string;
 }
 
 /**
@@ -224,17 +222,6 @@ export class Store {
       await this.sp.put('lyricOffset', v);
       await this.sp.flush();
     }
-  }
-
-  /** 动效歌词主题（云阶 / 心象），默认云阶 */
-  get fxTheme(): string {
-    const v = this.state.fxTheme;
-    return v === undefined || v.length === 0 ? 'yunjie' : v;
-  }
-
-  setFxTheme(v: string): void {
-    this.state.fxTheme = v;
-    this.saveState();
   }
 
   /* ------------------------------------------------------------ 在线播放记录 */

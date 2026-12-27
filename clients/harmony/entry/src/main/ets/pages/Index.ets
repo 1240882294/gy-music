@@ -16,16 +16,9 @@ import {
   fmtDuration, fmtSize, qualityLabel, sampleRateLabel, greeting, relTime
 } from '../common/Models';
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
-import {
-  FxBoard, FxGlyph, FxPoint, FxLink, FxBubble, FxLabel,
-  FX_YUNJIE, FX_XINXIANG, FX_FUME, FX_LUMI, FX_CAPPELLA, FX_TILT, FX_DIORAMA, FX_PENDOLO,
-  fxThemeName, fxThemeKey, fxThemeOf, fxNextTheme, fxThemeOrder, fxThemeEn,
-  fxGlyphColor, fxGlyphShadow, fxGlowRgb, fxBgColors,
-  fxBuildBoard, fxFmtTime, fxEmptyBoard
-} from '../common/FxLyrics';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.82';
+const APP_VERSION: string = '0.10.83';
 
 /** 「喜欢」列表排序用的中间条目：显式声明，避免 ArkTS 对内联对象数组的推断歧义 */
 interface FavSortEntry {
@@ -38,14 +31,6 @@ interface FavSortEntry {
 interface HistSortEntry {
   t: Track;
   ts: number;
-}
-
-interface FxDioObj {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  rot: number;
 }
 
 
@@ -154,22 +139,6 @@ struct Index {
   @State lyrics: LyricLine[] = [];
   /** 底部手势条高度：Dock 得自己让开，否则圆形播放钮会被压掉一半 */
   @State bottomInset: number = 0;
-
-  // ---------------- 动效歌词（方案 D · 云阶 / 心象）测试页 ----------------
-  @State fxOpen: boolean = false;
-  @State fxShowPicker: boolean = false;
-  @State fxTheme: number = FX_YUNJIE;
-  @State fxBoard: FxBoard = fxEmptyBoard();
-  @State fxPos: number = 0;
-  @State fxBoardW: number = 360;
-  @State fxBoardH: number = 503;
-  @State fxScale: number = 0.97;
-  @State fxDragging: boolean = false;
-  @State fxDragMs: number = 0;
-  private fxTimer: number = -1;
-  private fxCanvasReady: boolean = false;
-  private fxCanvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
-  private fxCanvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.fxCanvasSettings);
 
   /** Dock 那颗唱片的角度：播放时按时间累加，暂停就停在当前值 */
   @State spinAngle: number = 0;
@@ -333,7 +302,6 @@ struct Index {
         this.syncDisplayName();
         this.store.init(ctx).then(() => {
           this.lyricOffset = this.store.lyricOffset;
-          this.fxTheme = fxThemeOf(this.store.fxTheme);
           this.searchHist = this.store.searchHistory();
           this.rankBang = this.store.rankBang;
           this.onlineQuality = this.store.onlineQuality;
@@ -3219,7 +3187,7 @@ struct Index {
             Text('看榜单')
               .fontSize(12)
               .fontColor('#D2482F')
-              .border({ width: 1, color: '#55C4B5FD' })
+              .border({ width: 1, color: '#33D2482F' })
               .borderRadius(16)
               .padding({ left: 16, right: 16, top: 8, bottom: 8 })
               .onClick(() => {
@@ -3531,8 +3499,9 @@ struct Index {
   PageTitle(title: string, sub: string) {
     Column({ space: 3 }) {
       Text(title)
-        .fontSize(22)
+        .fontSize(27)
         .fontWeight(FontWeight.Medium)
+        .fontFamily('serif')
         .fontColor('#17191D')
       if (sub.length > 0) {
         Text(sub)
@@ -3642,7 +3611,7 @@ struct Index {
                 .height(56)
                 .textAlign(TextAlign.Center)
                 .borderRadius(28)
-                .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#4C3A9E', 1.0]] })
+                .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#D2482F', 1.0]] })
               Column({ space: 3 }) {
                 Text(greeting())
                   .fontSize(12)
@@ -3657,7 +3626,7 @@ struct Index {
                   .textAlign(TextAlign.Start)
                 Text('今天想听点什么？')
                   .fontSize(10.5)
-                  .fontColor('#57FFFFFF')
+                  .fontColor('#8E8C85')
                   .width('100%')
                   .textAlign(TextAlign.Start)
               }
@@ -3667,7 +3636,7 @@ struct Index {
             .width('100%')
             .padding(18)
             .borderRadius(22)
-            .linearGradient({ angle: 135, colors: [['#251C46', 0.0], ['#14131C', 1.0]] })
+            .linearGradient({ angle: 135, colors: [['#FFFFFF', 0.0], ['#FBFAF7', 1.0]] })
 
             /* ---------------- 三个数字格 ---------------- */
             Row({ space: 8 }) {
@@ -3737,7 +3706,7 @@ struct Index {
               .width('100%')
               .padding({ top: 22, bottom: 22 })
               .borderRadius(16)
-              .backgroundColor('#0817191D')
+              .backgroundColor('#FFFFFF')
             } else {
               ForEach(this.playlists, (p: Playlist) => {
                 this.MinePlaylistRow(p)
@@ -3800,7 +3769,7 @@ struct Index {
       .width(34)
       .height(34)
       .borderRadius(17)
-      .backgroundColor('#22C4B5FD')
+      .backgroundColor('#29D2482F')
       .onClick(() => {
         this.playPlaylist(p);
       })
@@ -3829,14 +3798,14 @@ struct Index {
       } else {
         Text(p.name.length > 0 ? p.name.slice(0, 1) : '♫')
           .fontSize(size * 0.38)
-          .fontColor('#D8CCFF')
+          .fontColor('#D2482F')
       }
     }
     .width(size)
     .height(size)
     .borderRadius(size * 0.25)
     .clip(true)
-    .backgroundColor('#241C3E')
+    .backgroundColor('#FFFFFF')
   }
 
   playlistCover(p: Playlist): string {
@@ -3854,7 +3823,7 @@ struct Index {
     Column({ space: 2 }) {
       Text(icon)
         .fontSize(15)
-        .fontColor('#D9C9FF')
+        .fontColor('#D2482F')
       Text(String(n))
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
@@ -3866,7 +3835,7 @@ struct Index {
     .layoutWeight(1)
     .padding({ top: 12, bottom: 12 })
     .borderRadius(16)
-    .backgroundColor('#0817191D')
+    .backgroundColor('#1417191D')
     .onClick(() => {
       onTap();
     })
@@ -3893,8 +3862,8 @@ struct Index {
       .layoutWeight(1)
       .height(58)
       .borderRadius(29)
-      .linearGradient({ angle: 180, colors: [['#1B1B24', 0.0], ['#0C0C11', 1.0]] })
-      .border({ width: 1, color: '#0D17191D' })
+      .linearGradient({ angle: 180, colors: [['#FFFFFF', 0.0], ['#FBFAF7', 1.0]] })
+      .border({ width: 1, color: '#E5E0D6' })
     }
     .width('100%')
     .height(64)
@@ -3910,15 +3879,15 @@ struct Index {
         .width(64)
         .height(64)
         .borderRadius(32)
-        .backgroundColor('#12121A')
-        .border({ width: 1, color: '#0F17191D' })
+        .backgroundColor(this.current !== null ? '#FFFFFF' : '#17191D')
+        .border({ width: 1, color: '#E5E0D6' })
 
       if (this.current !== null) {
         Progress({ value: Math.round(this.progress() * 100), total: 100, type: ProgressType.Ring })
           .width(64)
           .height(64)
-          .color(this.playing ? '#D2482F' : '#6E5AA8')
-          .backgroundColor('#17FFFFFF')
+          .color(this.playing ? '#D2482F' : '#6BD2482F')
+          .backgroundColor('#E5E0D6')
           .style({ strokeWidth: 2.4 })
 
         Stack({ alignContent: Alignment.Center }) {
@@ -4013,10 +3982,11 @@ struct Index {
         .width(21)
         .height(21)
         .objectFit(ImageFit.Contain)
-        .fillColor(this.page === key ? '#D2482F' : '#8E8C85')
+        .fillColor(this.page === key ? '#17191D' : '#8E8C85')
       Text(label)
-        .fontSize(9.5)
-        .fontColor(this.page === key ? '#D2482F' : '#8E8C85')
+        .fontSize(10)
+        .fontWeight(this.page === key ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.page === key ? '#17191D' : '#8E8C85')
     }
     .layoutWeight(1)
     .height(58)
@@ -4446,660 +4416,6 @@ struct Index {
 
   // ---------------------------------------------------------------- 播放页
 
-  // ---------------------------------------------------------------- 动效歌词（方案 D · 云阶 / 心象）
-
-  private fxFavNow(): boolean {
-    const t: Track | null = this.current;
-    if (t === null) return false;
-    return online(t) ? this.isOnlineFav(t) : this.isFavId(t.id);
-  }
-
-  private fxSetBars(dark: boolean): void {
-    const c = this.ctx;
-    if (c === null) return;
-    window.getLastWindow(c).then((w: window.Window) => {
-      const bg: string = dark ? '#07090F' : '#F4F1EB';
-      const fg: string = dark ? '#FFFFFF' : '#17191D';
-      w.setWindowSystemBarProperties({
-        statusBarColor: bg,
-        statusBarContentColor: fg,
-        navigationBarColor: bg,
-        navigationBarContentColor: fg
-      }).catch(() => {});
-    }).catch(() => {});
-  }
-
-  private openFx(): void {
-    this.fxOpen = true;
-    this.fxSetBars(true);
-    this.fxCanvasReady = false;
-    this.fxBoard = fxEmptyBoard();
-    this.fxPos = this.player.position;
-    if (this.fxTimer >= 0) {
-      clearInterval(this.fxTimer);
-      this.fxTimer = -1;
-    }
-    this.fxSync();
-    this.fxTimer = setInterval(() => {
-      this.fxSync();
-    }, 50);
-  }
-
-  private closeFx(): void {
-    this.fxOpen = false;
-    this.fxShowPicker = false;
-    this.fxSetBars(false);
-    if (this.fxTimer >= 0) {
-      clearInterval(this.fxTimer);
-      this.fxTimer = -1;
-    }
-    this.fxBoard = fxEmptyBoard();
-    this.fxCanvasReady = false;
-  }
-
-  private toggleFxTheme(): void {
-    this.fxTheme = fxNextTheme(this.fxTheme);
-    this.store.setFxTheme(fxThemeKey(this.fxTheme));
-    this.fxSync();
-  }
-
-  private fxSync(): void {
-    if (!this.fxOpen) return;
-    if (this.current === null) {
-      this.fxBoard = fxEmptyBoard();
-      return;
-    }
-    const pos: number = this.player.position;
-    this.fxPos = pos;
-    const b: FxBoard | null = fxBuildBoard(this.fxTheme, this.lyrics, pos, this.lyricOffset * 1000);
-    this.fxBoard = b === null ? fxEmptyBoard() : b;
-    this.fxDraw();
-  }
-
-  private fxPlus(c: CanvasRenderingContext2D, x: number, y: number, s: number, color: string, k: number, rot45: boolean): void {
-    c.strokeStyle = color;
-    c.lineWidth = Math.max(1, k);
-    c.beginPath();
-    if (rot45) {
-      const d: number = s * 0.3535;
-      c.moveTo(x - d, y - d);
-      c.lineTo(x + d, y + d);
-      c.moveTo(x - d, y + d);
-      c.lineTo(x + d, y - d);
-    } else {
-      c.moveTo(x - s / 2, y);
-      c.lineTo(x + s / 2, y);
-      c.moveTo(x, y - s / 2);
-      c.lineTo(x, y + s / 2);
-    }
-    c.stroke();
-  }
-
-  /* ---------- 8 套 Folia 动态歌词：背景绘制（372x520 画布，k 为缩放） ---------- */
-
-  private fxRoundPath(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-    const rr: number = Math.min(r, w / 2, h / 2);
-    c.beginPath();
-    c.moveTo(x + rr, y);
-    c.arcTo(x + w, y, x + w, y + h, rr);
-    c.arcTo(x + w, y + h, x, y + h, rr);
-    c.arcTo(x, y + h, x, y, rr);
-    c.arcTo(x, y, x + w, y, rr);
-    c.closePath();
-  }
-
-  private fxCrossShape(c: CanvasRenderingContext2D, x: number, y: number, size: number, rot: number,
-    thick: number, color: string): void {
-    c.save();
-    c.translate(x, y);
-    c.rotate(rot * Math.PI / 180);
-    c.strokeStyle = color;
-    c.lineWidth = thick;
-    c.beginPath();
-    c.moveTo(-size / 2, 0);
-    c.lineTo(size / 2, 0);
-    c.moveTo(0, -size / 2);
-    c.lineTo(0, size / 2);
-    c.stroke();
-    c.restore();
-  }
-
-  private fxStarPath(c: CanvasRenderingContext2D, cx: number, cy: number, big: number, small: number, phase: number): void {
-    c.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const a: number = -Math.PI / 2 + i * Math.PI / 5 + phase;
-      const rr: number = i % 2 === 0 ? big : small;
-      const x: number = cx + Math.cos(a) * rr;
-      const y: number = cy + Math.sin(a) * rr;
-      if (i === 0) c.moveTo(x, y);
-      else c.lineTo(x, y);
-    }
-    c.closePath();
-  }
-
-  private fxGearPath(c: CanvasRenderingContext2D, cx: number, cy: number, r: number, teeth: number): void {
-    const steps: number = teeth * 2;
-    c.beginPath();
-    for (let i = 0; i < steps; i++) {
-      const a: number = i * Math.PI * 2 / steps;
-      const rr: number = i % 2 === 0 ? r : r * 0.86;
-      const x: number = cx + Math.cos(a) * rr;
-      const y: number = cy + Math.sin(a) * rr;
-      if (i === 0) c.moveTo(x, y);
-      else c.lineTo(x, y);
-    }
-    c.closePath();
-  }
-
-  private fxFumeBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    c.save();
-    c.font = 'bold ' + Math.round(420 * k) + 'px serif';
-    c.fillStyle = 'rgba(245,240,230,0.032)';
-    c.textAlign = 'left';
-    c.textBaseline = 'alphabetic';
-    c.fillText('G', -26 * k, 500 * k);
-    c.restore();
-    // 右上描边五角星
-    c.strokeStyle = 'rgba(242,199,119,0.36)';
-    c.lineWidth = Math.max(1, 1.2 * k);
-    this.fxStarPath(c, 304 * k, 92 * k, 30 * k, 12 * k, Math.sin(time / 2800) * 0.05);
-    c.stroke();
-    // 当前字金色方块
-    const b: FxBoard = this.fxBoard;
-    for (let i = 0; i < b.glyphs.length; i++) {
-      const g: FxGlyph = b.glyphs[i];
-      if (g.phase === 1) {
-        this.fxRoundPath(c, (g.x - 3) * k, (g.y + g.size * 0.06) * k, g.size * 1.02 * k, g.size * 0.9 * k, 3 * k);
-        c.fillStyle = 'rgba(232,180,85,0.16)';
-        c.fill();
-        c.strokeStyle = 'rgba(242,199,119,0.45)';
-        c.lineWidth = Math.max(1, k);
-        c.stroke();
-        break;
-      }
-    }
-    c.strokeStyle = 'rgba(245,240,230,0.09)';
-    c.lineWidth = Math.max(1, k);
-    c.beginPath(); c.moveTo(26 * k, 44 * k); c.lineTo(346 * k, 44 * k); c.stroke();
-    c.beginPath(); c.moveTo(26 * k, 482 * k); c.lineTo(346 * k, 482 * k); c.stroke();
-    for (let i = 0; i < 8; i++) {
-      const on: boolean = i / 8 < b.progress;
-      c.fillStyle = on ? 'rgba(242,199,119,0.7)' : 'rgba(245,240,230,0.14)';
-      c.fillRect((28 + i * 10) * k, 490 * k, 6 * k, 3 * k);
-    }
-  }
-
-  private fxLumiBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    let g: CanvasGradient = c.createRadialGradient(88 * k, 74 * k, 0, 88 * k, 74 * k, 132 * k);
-    g.addColorStop(0, 'rgba(94,164,205,0.32)');
-    g.addColorStop(0.5, 'rgba(70,120,160,0.14)');
-    g.addColorStop(1, 'rgba(70,120,160,0)');
-    c.fillStyle = g;
-    c.fillRect(0, 0, 372 * k, 520 * k);
-    g = c.createRadialGradient(310 * k, 210 * k, 0, 310 * k, 210 * k, 160 * k);
-    g.addColorStop(0, 'rgba(242,180,104,0.14)');
-    g.addColorStop(1, 'rgba(242,180,104,0)');
-    c.fillStyle = g;
-    c.fillRect(0, 0, 372 * k, 520 * k);
-    c.save();
-    c.globalAlpha = 0.5;
-    c.beginPath();
-    c.moveTo(118 * k, 196 * k); c.lineTo(176 * k, 140 * k); c.lineTo(196 * k, 214 * k); c.closePath();
-    c.fillStyle = 'rgba(90,150,190,0.12)';
-    c.fill();
-    c.restore();
-    // 底部小胶囊
-    const cx: number = 186;
-    this.fxRoundPath(c, (cx - 88) * k, 452 * k, 176 * k, 34 * k, 17 * k);
-    c.fillStyle = 'rgba(242,199,119,0.12)';
-    c.fill();
-    c.strokeStyle = 'rgba(242,199,119,0.34)';
-    c.lineWidth = Math.max(1, k);
-    c.stroke();
-    c.beginPath();
-    c.arc((cx - 70) * k, 469 * k, 6 * k, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(245,240,230,0.9)';
-    c.fill();
-    c.beginPath();
-    c.moveTo((cx - 69) * k, 466 * k); c.lineTo((cx - 63) * k, 466 * k); c.lineTo((cx - 66) * k, 472 * k); c.closePath();
-    c.fillStyle = '#0A0D14';
-    c.fill();
-    this.fxRoundPath(c, (cx - 30) * k, 468 * k, 88 * k, 3 * k, 2 * k);
-    c.fillStyle = 'rgba(245,240,230,0.14)';
-    c.fill();
-    const pw: number = Math.max(3, 88 * this.fxBoard.progress);
-    this.fxRoundPath(c, (cx - 30) * k, 468 * k, pw * k, 3 * k, 2 * k);
-    c.fillStyle = 'rgba(242,199,119,0.85)';
-    c.fill();
-  }
-
-  private fxCappellaBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    // 大幅淡色符号
-    this.fxCrossShape(c, 58 * k, 120 * k, 96 * k, 18, 20 * k, 'rgba(245,240,230,0.035)');
-    this.fxCrossShape(c, 306 * k, 164 * k, 82 * k, 42, 18 * k, 'rgba(245,240,230,0.045)');
-    this.fxCrossShape(c, 292 * k, 380 * k, 104 * k, 28, 22 * k, 'rgba(245,240,230,0.05)');
-    c.save();
-    c.beginPath();
-    c.moveTo(30 * k, 300 * k); c.lineTo(120 * k, 240 * k); c.lineTo(78 * k, 344 * k); c.closePath();
-    c.fillStyle = 'rgba(245,240,230,0.03)';
-    c.fill();
-    c.restore();
-    const b: FxBoard = this.fxBoard;
-    for (let i = 0; i < b.bubbles.length; i++) {
-      const bb: FxBubble = b.bubbles[i];
-      this.fxRoundPath(c, bb.x * k, bb.y * k, bb.w * k, bb.h * k, 18 * k);
-      if (bb.phase === 1) {
-        const g: CanvasGradient = c.createLinearGradient(bb.x * k, bb.y * k, (bb.x + bb.w) * k, (bb.y + bb.h) * k);
-        g.addColorStop(0, '#8FD8FF');
-        g.addColorStop(1, '#49B6F2');
-        c.fillStyle = g;
-        c.fill();
-        c.beginPath();
-        c.moveTo((bb.x + bb.w - 12) * k, (bb.y + bb.h - 2) * k);
-        c.lineTo((bb.x + bb.w + 2) * k, (bb.y + bb.h + 6) * k);
-        c.lineTo((bb.x + bb.w - 24) * k, (bb.y + bb.h - 1) * k);
-        c.closePath();
-        c.fillStyle = '#49B6F2';
-        c.fill();
-      } else {
-        c.fillStyle = bb.phase === 0 ? 'rgba(245,240,230,0.15)' : 'rgba(245,240,230,0.1)';
-        c.fill();
-        c.strokeStyle = 'rgba(245,240,230,0.08)';
-        c.lineWidth = Math.max(1, k);
-        c.stroke();
-      }
-    }
-    // 头像
-    for (let i = 0; i < b.bubbles.length; i++) {
-      const bb: FxBubble = b.bubbles[i];
-      const r: number = 16;
-      const ax: number = bb.side === 0 ? bb.x - 26 : bb.x + bb.w + 26;
-      const ay: number = bb.y + bb.h / 2;
-      const g: CanvasGradient = c.createRadialGradient((ax - 5) * k, (ay - 6) * k, 1 * k, ax * k, ay * k, r * k);
-      if (bb.phase === 1) {
-        g.addColorStop(0, '#F0C48A'); g.addColorStop(1, '#8A5A34');
-      } else {
-        g.addColorStop(0, '#C9B79A'); g.addColorStop(1, '#6B5A45');
-      }
-      c.beginPath();
-      c.arc(ax * k, ay * k, r * k, 0, Math.PI * 2);
-      c.fillStyle = g;
-      c.fill();
-      c.strokeStyle = 'rgba(255,255,255,0.2)';
-      c.lineWidth = Math.max(1, k);
-      c.stroke();
-      c.save();
-      c.font = '600 ' + Math.round(12 * k) + 'px sans-serif';
-      c.fillStyle = 'rgba(255,255,255,0.85)';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillText(bb.phase === 1 ? '♪' : '♫', ax * k, (ay + 1) * k);
-      c.restore();
-    }
-  }
-
-  private fxTiltBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    // 蒸汽线
-    c.save();
-    c.strokeStyle = 'rgba(245,240,230,0.16)';
-    c.lineWidth = Math.max(1, 1.2 * k);
-    c.lineCap = 'round';
-    for (let j = 0; j < 3; j++) {
-      const bx: number = 138 + j * 46;
-      c.beginPath();
-      for (let y = 0; y <= 34; y += 2) {
-        const x: number = bx + Math.sin(y * 0.28 + time / 900 + j) * 4;
-        if (y === 0) c.moveTo(x * k, (216 + y) * k);
-        else c.lineTo(x * k, (216 + y) * k);
-      }
-      c.stroke();
-    }
-    c.restore();
-    // 线稿涂鸦
-    c.save();
-    c.strokeStyle = 'rgba(245,240,230,0.13)';
-    c.lineWidth = Math.max(1, 1.1 * k);
-    this.fxRoundPath(c, 28 * k, 402 * k, 62 * k, 46 * k, 16 * k);
-    c.stroke();
-    c.beginPath();
-    c.moveTo(42 * k, 446 * k); c.lineTo(36 * k, 458 * k); c.lineTo(54 * k, 447 * k);
-    c.stroke();
-    c.beginPath();
-    c.moveTo(40 * k, 420 * k); c.lineTo(56 * k, 420 * k);
-    c.moveTo(40 * k, 430 * k); c.lineTo(50 * k, 430 * k);
-    c.stroke();
-    this.fxCrossShape(c, 324 * k, 96 * k, 32 * k, 45, 7 * k, 'rgba(245,240,230,0.14)');
-    this.fxStarPath(c, 332 * k, 428 * k, 14 * k, 6 * k, 0);
-    c.stroke();
-    c.beginPath();
-    c.moveTo(246 * k, 472 * k); c.lineTo(318 * k, 472 * k); c.lineTo(296 * k, 418 * k); c.closePath();
-    c.fillStyle = 'rgba(245,240,230,0.035)';
-    c.fill();
-    c.restore();
-  }
-
-  private fxDioramaBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    const objs: FxDioObj[] = [
-      { x: 54, y: 112, w: 46, h: 78, rot: -7 },
-      { x: 244, y: 120, w: 54, h: 88, rot: 8 },
-      { x: 288, y: 312, w: 58, h: 96, rot: 7 },
-      { x: 120, y: 388, w: 32, h: 54, rot: -5 },
-      { x: 28, y: 292, w: 36, h: 62, rot: 4 },
-      { x: 356, y: 212, w: 30, h: 48, rot: -10 }
-    ];
-    c.save();
-    for (let oi = 0; oi < objs.length; oi++) {
-      const o: FxDioObj = objs[oi];
-      const drift: number = Math.sin(time / 2600 + oi * 1.7) * 4;
-      const cols: number = Math.max(5, Math.floor(o.w / 6));
-      const rows: number = Math.max(6, Math.floor(o.h / 6));
-      const rot: number = o.rot * Math.PI / 180;
-      const cr: number = Math.cos(rot);
-      const sr: number = Math.sin(rot);
-      for (let r = 0; r < rows; r++) {
-        for (let col = 0; col < cols; col++) {
-          const lx: number = (col + 0.5) / cols * o.w - o.w / 2;
-          const ly: number = (r + 0.5) / rows * o.h - o.h / 2;
-          const px: number = o.x + lx * cr - ly * sr;
-          const py: number = o.y + drift + lx * sr + ly * cr;
-          const edge: number = Math.min(col, cols - 1 - col) / (cols * 0.5);
-          const a: number = 0.10 + 0.36 * edge + 0.12 * (1 - r / rows);
-          c.beginPath();
-          c.arc(px * k, py * k, Math.max(0.6, 1.0 * k), 0, Math.PI * 2);
-          c.fillStyle = 'rgba(205,225,250,' + a.toFixed(3) + ')';
-          c.fill();
-        }
-      }
-      // 发光体
-      const gx: number = o.x + o.w * 0.16;
-      const gy: number = o.y + o.h * 0.3 + drift;
-      const gr: number = o.w * 0.6;
-      const og: CanvasGradient = c.createRadialGradient(gx * k, gy * k, 1 * k, gx * k, gy * k, gr * k);
-      og.addColorStop(0, 'rgba(255,255,255,0.95)');
-      og.addColorStop(0.35, 'rgba(210,232,255,0.6)');
-      og.addColorStop(1, 'rgba(160,200,255,0)');
-      c.beginPath();
-      c.arc(gx * k, gy * k, gr * k, 0, Math.PI * 2);
-      c.fillStyle = og;
-      c.fill();
-    }
-    // 漂浮钥匙
-    c.save();
-    c.translate(196 * k, (214 + Math.sin(time / 2200) * 3) * k);
-    c.strokeStyle = 'rgba(240,248,255,0.85)';
-    c.lineWidth = Math.max(1, 2 * k);
-    c.beginPath(); c.arc(0, 0, 4.5 * k, 0, Math.PI * 2); c.stroke();
-    c.beginPath(); c.moveTo(5 * k, 0); c.lineTo(24 * k, 0); c.stroke();
-    c.beginPath();
-    c.moveTo(20 * k, 0); c.lineTo(20 * k, 5 * k);
-    c.moveTo(15 * k, 0); c.lineTo(15 * k, 4 * k);
-    c.stroke();
-    c.restore();
-    // 星点
-    for (let i = 0; i < 22; i++) {
-      const x: number = (i * 97 + 31) % 372;
-      const y: number = (i * 53 + 17) % 520;
-      const tw: number = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(time / 1400 + i));
-      c.beginPath();
-      c.arc(x * k, y * k, Math.max(0.5, (0.8 + (i % 3) * 0.3) * k), 0, Math.PI * 2);
-      c.fillStyle = 'rgba(215,232,255,' + (tw * 0.5).toFixed(3) + ')';
-      c.fill();
-    }
-    c.restore();
-  }
-
-  private fxPendoloBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    // 星空
-    c.save();
-    for (let i = 0; i < 44; i++) {
-      const x: number = (i * 83 + 11) % 372;
-      const y: number = (i * 47 + 29) % 520;
-      const tw: number = 0.2 + 0.5 * (0.5 + 0.5 * Math.sin(time / 1700 + i * 1.3));
-      c.beginPath();
-      c.arc(x * k, y * k, Math.max(0.4, (0.6 + (i % 4) * 0.25) * k), 0, Math.PI * 2);
-      c.fillStyle = 'rgba(210,225,245,' + tw.toFixed(3) + ')';
-      c.fill();
-    }
-    c.restore();
-    const cx: number = 96;
-    const cy: number = 180;
-    const R: number = 126;
-    c.save();
-    c.strokeStyle = 'rgba(180,205,230,0.12)';
-    c.lineWidth = Math.max(1, k);
-    c.beginPath(); c.arc(cx * k, cy * k, (R + 14) * k, 0, Math.PI * 2); c.stroke();
-    for (let i = 0; i < 60; i++) {
-      const a: number = i * Math.PI * 2 / 60;
-      const r0: number = R + 10;
-      const r1: number = R + (i % 5 === 0 ? 20 : 15);
-      c.beginPath();
-      c.moveTo((cx + Math.cos(a) * r0) * k, (cy + Math.sin(a) * r0) * k);
-      c.lineTo((cx + Math.cos(a) * r1) * k, (cy + Math.sin(a) * r1) * k);
-      c.stroke();
-    }
-    // 外齿环（正转）
-    c.save();
-    c.translate(cx * k, cy * k);
-    c.rotate(time / 24000);
-    this.fxGearPath(c, 0, 0, (R + 4) * k, 40);
-    c.fillStyle = 'rgba(150,180,210,0.1)';
-    c.fill();
-    c.strokeStyle = 'rgba(190,215,240,0.34)';
-    c.lineWidth = Math.max(1, 1.4 * k);
-    c.stroke();
-    c.restore();
-    // 盘面
-    c.save();
-    c.beginPath();
-    c.arc(cx * k, cy * k, R * k, 0, Math.PI * 2);
-    c.clip();
-    const g: CanvasGradient = c.createRadialGradient((cx - 30) * k, (cy - 40) * k, 10 * k, cx * k, cy * k, R * k);
-    g.addColorStop(0, '#7089A4');
-    g.addColorStop(0.45, '#3D5672');
-    g.addColorStop(0.8, '#17283C');
-    g.addColorStop(1, '#0A1320');
-    c.fillStyle = g;
-    c.fillRect((cx - R) * k, (cy - R) * k, R * 2 * k, R * 2 * k);
-    c.globalAlpha = 0.22;
-    for (let q = 0; q < 3; q++) {
-      c.beginPath();
-      for (let x = cx - R; x <= cx + R; x += 6) {
-        const yy: number = cy + 38 + q * 22 + Math.sin((x + time / 30) * 0.045 + q) * 5;
-        if (x === cx - R) c.moveTo(x * k, yy * k);
-        else c.lineTo(x * k, yy * k);
-      }
-      c.strokeStyle = q === 1 ? '#CFE4E0' : '#A8C7CF';
-      c.lineWidth = Math.max(1, k);
-      c.stroke();
-    }
-    c.globalAlpha = 1;
-    c.strokeStyle = 'rgba(210,230,250,0.12)';
-    c.lineWidth = Math.max(1, k);
-    for (let i = 0; i < 8; i++) {
-      const a: number = i * Math.PI / 8;
-      c.beginPath();
-      c.moveTo((cx + Math.cos(a) * R) * k, (cy + Math.sin(a) * R) * k);
-      c.lineTo((cx - Math.cos(a) * R) * k, (cy - Math.sin(a) * R) * k);
-      c.stroke();
-    }
-    c.restore();
-    // 大齿轮（随进度转）
-    c.save();
-    c.translate((cx + 18) * k, (cy - 18) * k);
-    c.rotate(time / 9000);
-    this.fxGearPath(c, 0, 0, 62 * k, 18);
-    c.fillStyle = 'rgba(20,38,58,0.72)';
-    c.fill();
-    c.strokeStyle = 'rgba(200,222,246,0.55)';
-    c.lineWidth = Math.max(1, 1.6 * k);
-    c.stroke();
-    c.beginPath(); c.arc(0, 0, 40 * k, 0, Math.PI * 2);
-    c.strokeStyle = 'rgba(200,222,246,0.4)';
-    c.stroke();
-    c.beginPath(); c.arc(0, 0, 12 * k, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(180,210,240,0.85)';
-    c.fill();
-    c.strokeStyle = 'rgba(200,222,246,0.34)';
-    c.lineWidth = Math.max(1, 2 * k);
-    for (let i = 0; i < 6; i++) {
-      const a: number = i * Math.PI / 3;
-      c.beginPath();
-      c.moveTo(Math.cos(a) * 14 * k, Math.sin(a) * 14 * k);
-      c.lineTo(Math.cos(a) * 38 * k, Math.sin(a) * 38 * k);
-      c.stroke();
-    }
-    c.restore();
-    // 小齿轮（反向转）
-    c.save();
-    c.translate((cx + 68) * k, (cy + 42) * k);
-    c.rotate(-time / 6000);
-    this.fxGearPath(c, 0, 0, 28 * k, 12);
-    c.fillStyle = 'rgba(16,32,50,0.8)';
-    c.fill();
-    c.strokeStyle = 'rgba(190,216,245,0.5)';
-    c.lineWidth = Math.max(1, 1.2 * k);
-    c.stroke();
-    c.beginPath(); c.arc(0, 0, 6 * k, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(190,216,245,0.8)';
-    c.fill();
-    c.restore();
-    // 进度弧
-    c.beginPath();
-    c.arc(cx * k, cy * k, (R + 8) * k, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * this.fxBoard.progress);
-    c.strokeStyle = 'rgba(242,199,119,0.7)';
-    c.lineWidth = Math.max(1, 2 * k);
-    c.lineCap = 'round';
-    c.stroke();
-    // 中心轴点
-    c.beginPath(); c.arc(cx * k, cy * k, 5 * k, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(230,240,255,0.9)';
-    c.fill();
-  }
-
-  private fxXinxiangBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    this.fxCrossShape(c, 300 * k, 62 * k, 42 * k, 0, 1.2 * k, 'rgba(245,240,230,0.1)');
-    this.fxCrossShape(c, 44 * k, 420 * k, 22 * k, 45, 1.2 * k, 'rgba(245,240,230,0.09)');
-    c.save();
-    c.setLineDash([2 * k, 6 * k]);
-    c.strokeStyle = 'rgba(245,240,230,0.08)';
-    c.lineWidth = Math.max(1, k);
-    c.beginPath(); c.arc(-36 * k, 330 * k, 128 * k, 0, Math.PI * 2); c.stroke();
-    c.restore();
-  }
-
-  private fxYunjieBack(c: CanvasRenderingContext2D, k: number, time: number): void {
-    this.fxCrossShape(c, 300 * k, 62 * k, 42 * k, 0, 1.2 * k, 'rgba(245,240,230,0.1)');
-    this.fxCrossShape(c, 44 * k, 420 * k, 22 * k, 45, 1.2 * k, 'rgba(245,240,230,0.09)');
-    c.save();
-    c.setLineDash([2 * k, 6 * k]);
-    c.strokeStyle = 'rgba(245,240,230,0.07)';
-    c.lineWidth = Math.max(1, k);
-    c.beginPath(); c.arc(-36 * k, 330 * k, 128 * k, 0, Math.PI * 2); c.stroke();
-    c.restore();
-    const ax = this.fxBoard.axis;
-    if (ax.label.length > 0) {
-      c.save();
-      const g: CanvasGradient = c.createLinearGradient(ax.x0 * k, 0, ax.x1 * k, 0);
-      g.addColorStop(0, 'rgba(242,199,119,0.9)');
-      g.addColorStop(0.6, 'rgba(242,199,119,0.42)');
-      g.addColorStop(1, 'rgba(242,199,119,0)');
-      c.strokeStyle = g;
-      c.lineWidth = Math.max(1, k);
-      c.beginPath(); c.moveTo(ax.x0 * k, ax.y * k); c.lineTo(ax.x1 * k, ax.y * k); c.stroke();
-      const vg: CanvasGradient = c.createLinearGradient(0, (ax.y - 11) * k, 0, (ax.y + 11) * k);
-      vg.addColorStop(0, 'rgba(242,199,119,0)');
-      vg.addColorStop(0.5, 'rgba(242,199,119,0.85)');
-      vg.addColorStop(1, 'rgba(242,199,119,0)');
-      c.strokeStyle = vg;
-      c.beginPath();
-      c.moveTo(ax.x0 * k, (ax.y - 11) * k); c.lineTo(ax.x0 * k, (ax.y + 11) * k);
-      c.stroke();
-      c.beginPath(); c.arc(ax.x0 * k, ax.y * k, 3 * k, 0, Math.PI * 2);
-      c.fillStyle = '#FFE4AD';
-      c.fill();
-      c.restore();
-    }
-  }
-
-  private fxDraw(): void {
-    if (!this.fxCanvasReady) return;
-    const c: CanvasRenderingContext2D = this.fxCanvasCtx;
-    const w: number = this.fxBoardW;
-    const h: number = this.fxBoardH;
-    if (w <= 0 || h <= 0) return;
-    c.clearRect(0, 0, w, h);
-    const k: number = w / 372;
-    const time: number = Date.now();
-    // 背景渐变 + 主题装饰
-    const bg: string[] = fxBgColors(this.fxTheme);
-    const bgg: CanvasGradient = c.createLinearGradient(0, 0, 0, h);
-    bgg.addColorStop(0, bg[0]);
-    bgg.addColorStop(0.55, bg[1]);
-    bgg.addColorStop(1, bg[2]);
-    c.fillStyle = bgg;
-    c.fillRect(0, 0, w, h);
-    if (this.fxTheme === FX_FUME) this.fxFumeBack(c, k, time);
-    else if (this.fxTheme === FX_LUMI) this.fxLumiBack(c, k, time);
-    else if (this.fxTheme === FX_XINXIANG) this.fxXinxiangBack(c, k, time);
-    else if (this.fxTheme === FX_YUNJIE) this.fxYunjieBack(c, k, time);
-    else if (this.fxTheme === FX_CAPPELLA) this.fxCappellaBack(c, k, time);
-    else if (this.fxTheme === FX_TILT) this.fxTiltBack(c, k, time);
-    else if (this.fxTheme === FX_DIORAMA) this.fxDioramaBack(c, k, time);
-    else if (this.fxTheme === FX_PENDOLO) this.fxPendoloBack(c, k, time);
-
-    const b: FxBoard = this.fxBoard;
-    if (b.glyphs.length === 0) return;
-    if (b.hasGlow) {
-      const rgb: string = fxGlowRgb(this.fxTheme);
-      const gx: number = b.gx * k;
-      const gy: number = b.gy * k;
-      const r: number = 132 * k;
-      const grad: CanvasGradient = c.createRadialGradient(gx, gy, 0, gx, gy, r);
-      grad.addColorStop(0, 'rgba(' + rgb + ',0.30)');
-      grad.addColorStop(0.4, 'rgba(' + rgb + ',0.13)');
-      grad.addColorStop(1, 'rgba(' + rgb + ',0)');
-      c.fillStyle = grad;
-      c.beginPath();
-      c.arc(gx, gy, r, 0, Math.PI * 2);
-      c.fill();
-    }
-    if (b.net.length > 1) {
-      const rgb: string = fxGlowRgb(this.fxTheme);
-      c.save();
-      c.strokeStyle = 'rgba(' + rgb + ',0.22)';
-      c.lineWidth = Math.max(1, k);
-      c.beginPath();
-      for (let i = 0; i < b.net.length; i++) {
-        const p: FxPoint = b.net[i];
-        if (i === 0) c.moveTo(p.x * k, p.y * k);
-        else c.lineTo(p.x * k, p.y * k);
-      }
-      c.stroke();
-      c.strokeStyle = 'rgba(' + rgb + ',0.26)';
-      c.setLineDash([2 * k, 5 * k]);
-      for (let i = 0; i < b.netLinks.length; i++) {
-        const l: FxLink = b.netLinks[i];
-        if (l.a >= 0 && l.a < b.net.length && l.b >= 0 && l.b < b.net.length) {
-          const pa: FxPoint = b.net[l.a];
-          const pb: FxPoint = b.net[l.b];
-          c.beginPath();
-          c.moveTo(pa.x * k, pa.y * k);
-          c.lineTo(pb.x * k, pb.y * k);
-          c.stroke();
-        }
-      }
-      c.setLineDash([]);
-      c.fillStyle = 'rgba(' + rgb + ',0.55)';
-      for (let i = 0; i < b.net.length; i++) {
-        const p: FxPoint = b.net[i];
-        c.beginPath();
-        c.arc(p.x * k, p.y * k, 2.2 * k, 0, Math.PI * 2);
-        c.fill();
-      }
-      c.restore();
-    }
-  }
-
   /**
    * 播放页：照主流播放器的做法重排成两页——
    *   第 1 页 封面 + 歌名 + 进度 + 控制键（点封面进歌词）
@@ -5110,33 +4426,13 @@ struct Index {
   @Builder
   NowPage() {
     Stack() {
-      if (this.fxOpen) {
-        this.FxPlayerView()
-      } else {
-      // 底：不透明深色，先把下层页面挡住（之前半透明会透出首页的文字）
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#F4F1EB')
-      // 中：一层淡紫径向光做氛围。
-      // 以前这里铺的是整屏封面（objectFit Cover），方形封面在长屏上会被裁成
-      // 一块带直角边的板子，压在唱片后面四角露边，看着像张"方纸"贴着；
-      // 换成纯光晕，唱片周围干净，也不再跟着封面分辨率糊成一片。
-      Column()
-        .width('100%')
-        .height('100%')
-        .radialGradient({
-          center: [this.winW * 0.5, this.winH * 0.3],
-          radius: this.winW * 0.95,
-          colors: [['#2EC4B5FD', 0.0], ['#1A7C5CF5', 0.42], ['#00000000', 0.92]]
-        })
-      // 上：竖向压暗，保证文字可读
+      // 留白底：和安卓播放页一致的暖纸竖向渐变
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           angle: 180,
-          colors: [['#CC07070A', 0.0], ['#E607070A', 0.45], ['#FF07070A', 1.0]]
+          colors: [['#FFF7F4EE', 0.0], ['#FFF4F1EB', 0.35], ['#FFF4F1EB', 1.0]]
         })
 
       Column() {
@@ -5144,9 +4440,10 @@ struct Index {
         Row() {
           Stack() {
             Image($rawfile('ic/down.svg'))
-              .width(22)
-              .height(22)
+              .width(24)
+              .height(24)
               .objectFit(ImageFit.Contain)
+              .fillColor('#17191D')
           }
           .width(44)
           .height(44)
@@ -5231,12 +4528,12 @@ struct Index {
             .width(this.nowTab === 0 ? 16 : 6)
             .height(6)
             .borderRadius(3)
-            .backgroundColor(this.nowTab === 0 ? '#D2482F' : '#383842')
+            .backgroundColor(this.nowTab === 0 ? '#D2482F' : '#E5E0D6')
           Row()
             .width(this.nowTab === 1 ? 16 : 6)
             .height(6)
             .borderRadius(3)
-            .backgroundColor(this.nowTab === 1 ? '#D2482F' : '#383842')
+            .backgroundColor(this.nowTab === 1 ? '#D2482F' : '#E5E0D6')
         }
         .height(20)
         .margin({ bottom: 4 })
@@ -5246,7 +4543,6 @@ struct Index {
       // 底部多留一截：把进度条/控制键整排往屏幕中间抬，别贴着手势条。
       // Swiper 因此变矮，唱片与标题也跟着上移，标题到进度条那段割裂空白被压掉。
       .padding({ bottom: this.bottomInset + 30 })
-      }
     }
     .width('100%')
     .height('100%')
@@ -5265,20 +4561,11 @@ struct Index {
           })
           .onActionEnd((e: GestureEvent) => {
             if (this.edgeStartX < 64 && e.offsetX > 48 && Math.abs(e.offsetY) < 130) {
-              if (this.fxOpen) {
-                this.closeFx();
-              } else {
-                this.back();
-              }
+              this.back();
             }
           }),
         PanGesture({ direction: PanDirection.Vertical, distance: 20 })
           .onActionEnd((e: GestureEvent) => {
-            // 动效歌词页：往下拉收起的是动效页，不是整个播放页
-            if (this.fxOpen) {
-              if (e.offsetY > 100) this.closeFx();
-              return;
-            }
             // 封面页往下拉是「收起」；歌词页那是滚歌词，不能退
             if (this.nowTab !== 0) return;
             if (Math.abs(e.offsetX) > 70) return;
@@ -5325,7 +4612,7 @@ struct Index {
             Text(this.current !== null ? this.current.title : '')
               .fontSize(21)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#F4F2FA')
+              .fontColor('#17191D')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -5347,7 +4634,7 @@ struct Index {
               .width(21)
               .height(21)
               .objectFit(ImageFit.Contain)
-              .fillColor('#7A7A86')
+              .fillColor('#8E8C85')
           }
           .width(40)
           .height(44)
@@ -5363,7 +4650,7 @@ struct Index {
               .objectFit(ImageFit.Contain)
               .fillColor((this.current !== null &&
                 (online(this.current) ? this.isOnlineFav(this.current) : this.isFavId(this.current.id)))
-                ? '#D2482F' : '#7A7A86')
+                ? '#D2482F' : '#8E8C85')
           }
           .width(44)
           .height(44)
@@ -5374,28 +4661,6 @@ struct Index {
         .width('100%')
         .padding({ left: 22, right: 10 })
         .alignItems(VerticalAlign.Center)
-
-        // 动效歌词入口（方案 D · 云阶 / 心象）
-        Row({ space: 6 }) {
-          Text('✦')
-            .fontSize(9)
-            .fontColor('#D2482F')
-          Text('动效歌词 · ' + fxThemeName(this.fxTheme))
-            .fontSize(11.5)
-            .fontColor('#17191D')
-          Text('进入')
-            .fontSize(9.5)
-            .fontColor('#8E8C85')
-            .margin({ left: 2 })
-        }
-        .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-        .borderRadius(16)
-        .backgroundColor('#14D2482F')
-        .border({ width: 1, color: '#33D2482F' })
-        .margin({ top: 2 })
-        .onClick(() => {
-          this.openFx();
-        })
         }
         .width('100%')
         .padding({ top: 2, bottom: 6 })
@@ -5413,19 +4678,19 @@ struct Index {
         // 用户反馈鸿蒙这行字偏小，从 11vp 放大到 13vp；其余（时间、控制键）保持原位。
         Row() {
           Text(this.infoLine())
-            .fontSize(13)
-            .fontColor('#9A9AA8')
+            .fontSize(8)
+            .fontColor('#8E8C85')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
           if (this.current !== null && online(this.current)) {
             Text('音质 ' + this.qualityText() + '  ⇄')
-              .fontSize(13)
+              .fontSize(8)
               .fontColor('#D2482F')
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .borderRadius(10)
-              .backgroundColor('#24C4B5FD')
+              .backgroundColor('#24D2482F')
               .margin({ left: 8 })
               .onClick(() => {
                 this.switchQuality();
@@ -5457,8 +4722,8 @@ struct Index {
             style: SliderStyle.OutSet
           })
             .selectedColor('#D2482F')
-            .trackColor('#20FFFFFF')
-            .blockColor('#F4F2FA')
+            .trackColor('#E5E0D6')
+            .blockColor('#D2482F')
             .blockSize({ width: 14, height: 14 })
             .width('100%')
             .onChange((v: number, mode: SliderChangeMode) => {
@@ -5473,11 +4738,11 @@ struct Index {
             })
           Row() {
             Text(this.fmt(this.dragging ? this.dragMs : this.posMs))
-              .fontSize(11.5)
+              .fontSize(10)
               .fontColor('#8E8C85')
             Blank()
             Text(this.fmt(this.durMs))
-              .fontSize(11.5)
+              .fontSize(10)
               .fontColor('#8E8C85')
           }
           .width('100%')
@@ -5494,20 +4759,20 @@ struct Index {
           // 靠 margin 硬凑位置，字号一变数字就漂，看着很脏。
           Stack({ alignContent: Alignment.Center }) {
             Column()
-              .width(38)
-              .height(38)
-              .borderRadius(19)
-              // 默认的列表循环低调处理，用户主动切到单曲/随机才亮起来
-              .backgroundColor(this.playMode === 0 ? '#0817191D' : '#26C4B5FD')
+              .width(46)
+              .height(46)
+              .borderRadius(23)
+              // 默认的列表循环用白卡低调处理，主动切到单曲/随机才亮朱砂
+              .backgroundColor(this.playMode === 0 ? '#FFFFFF' : '#24D2482F')
             Image(this.playMode === 0 ? $rawfile('ic/repeat_off.svg') :
               (this.playMode === 1 ? $rawfile('ic/repeat_one.svg') : $rawfile('ic/shuffle_on.svg')))
-              .width(24)
-              .height(24)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
-              .opacity(this.playMode === 0 ? 0.9 : 1)
+              .fillColor(this.playMode === 0 ? '#17191D' : '#D2482F')
           }
-          .width(54)
-          .height(54)
+          .width(46)
+          .height(46)
           .onClick(() => {
             // 三态循环；底色和图标亮度走 200ms 过渡，不再"啪"一下跳变
             animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
@@ -5517,34 +4782,34 @@ struct Index {
 
           Stack() {
             Image($rawfile('ic/prev.svg'))
-              .width(26)
-              .height(26)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
               .fillColor('#17191D')
           }
-          .width(54)
-          .height(54)
+          .width(46)
+          .height(46)
           .onClick(() => {
             this.prev();
           })
 
           Stack({ alignContent: Alignment.Center }) {
             Column()
-              .width(78)
-              .height(78)
-              .borderRadius(39)
+              .width(62)
+              .height(62)
+              .borderRadius(31)
               .linearGradient({
                 angle: 135,
-                colors: [['#D2482F', 0.0], ['#7C5CF5', 1.0]]
+                colors: [['#E2604A', 0.0], ['#D2482F', 1.0]]
               })
             Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-              .width(36)
-              .height(36)
+              .width(30)
+              .height(30)
               .objectFit(ImageFit.Contain)
               .fillColor('#FFFFFF')
           }
-          .width(78)
-          .height(78)
+          .width(62)
+          .height(62)
           .margin({ left: 2, right: 2 })
           .onClick(() => {
             this.togglePlay();
@@ -5552,26 +4817,26 @@ struct Index {
 
           Stack() {
             Image($rawfile('ic/next.svg'))
-              .width(26)
-              .height(26)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
               .fillColor('#17191D')
           }
-          .width(54)
-          .height(54)
+          .width(46)
+          .height(46)
           .onClick(() => {
             this.next(false);
           })
 
           Stack() {
             Image($rawfile('ic/list.svg'))
-              .width(24)
-              .height(24)
+              .width(23)
+              .height(23)
               .objectFit(ImageFit.Contain)
-              .fillColor('#8E8C85')
+              .fillColor('#17191D')
           }
-          .width(54)
-          .height(54)
+          .width(46)
+          .height(46)
           .onClick(() => {
             this.openQueue();
           })
@@ -5598,10 +4863,10 @@ struct Index {
             .width(30)
             .height(30)
             .objectFit(ImageFit.Contain)
-            .fillColor('#33333D')
+            .fillColor('#D8D3C8')
           Text(this.lyricHint.length > 0 ? this.lyricHint : '正在找歌词…')
             .fontSize(12)
-            .fontColor('#5C5C6A')
+            .fontColor('#8E8C85')
             .textAlign(TextAlign.Center)
             .padding({ left: 40, right: 40 })
           Text('重新取词')
@@ -5609,7 +4874,7 @@ struct Index {
             .fontColor('#D2482F')
             .padding({ left: 16, right: 16, top: 6, bottom: 6 })
             .borderRadius(14)
-            .backgroundColor('#1017191D')
+            .backgroundColor('#0D17191D')
             .onClick(() => {
               // 手动重取：先把本地那份删掉，否则会原样读回旧结果
               if (this.current !== null) {
@@ -5631,7 +4896,7 @@ struct Index {
               Text(l.text.length > 0 ? l.text : '♪')
                 .fontSize(i === this.activeLyric ? 16 : 13.5)
                 .fontWeight(i === this.activeLyric ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(i === this.activeLyric ? '#D2482F' : '#57575F')
+                .fontColor(i === this.activeLyric ? '#D2482F' : '#8E8C85')
                 .lineHeight(i === this.activeLyric ? 26 : 21)
                 .width('100%')
                 .textAlign(TextAlign.Center)
@@ -5691,13 +4956,6 @@ struct Index {
           .fontSize(10)
           .fontColor('#8E8C85')
         Blank()
-        Text('✦ 动效歌词')
-          .fontSize(11)
-          .fontColor('#D8B878')
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .onClick(() => {
-            this.openFx();
-          })
         Text('封面')
           .fontSize(11)
           .fontColor('#8E8C85')
@@ -5712,430 +4970,6 @@ struct Index {
     .width('100%')
     .height('100%')
   }
-
-  // ---------------------------------------------------------------- 动效歌词页（方案 D · 云阶 / 心象）
-
-  /**
-   * 整屏动效歌词：墨夜底 + 暖金焦点，顶部收起/封面/队列，中间主题胶囊，
-   * 舞台是逐字排版的歌词（云阶 / 心象），底部玻璃控制面板。
-   */
-  @Builder
-  FxPlayerView() {
-    Stack() {
-      // 墨夜底 + 两团氛围光（暖金主光 / 封面色副光）
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#080B12')
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({
-          angle: 180,
-          colors: [['#0B1119', 0.0], ['#080B12', 0.55], ['#05070B', 1.0]]
-        })
-      Column()
-        .width(360)
-        .height(360)
-        .position({ x: this.winW - 276, y: -96 })
-        .radialGradient({
-          center: [180, 180],
-          radius: 180,
-          colors: [['#66C68C3A', 0.0], ['#00C68C3A', 1.0]]
-        })
-      Column()
-        .width(340)
-        .height(340)
-        .position({ x: -104, y: this.winH - 430 })
-        .radialGradient({
-          center: [170, 170],
-          radius: 170,
-          colors: [['#33546EA8', 0.0], ['#00546EA8', 1.0]]
-        })
-
-      Column() {
-        // 顶栏：收起 + 封面 + 歌名/歌手 + 队列
-        Row() {
-          Stack() {
-            Image($rawfile('ic/down.svg'))
-              .width(19)
-              .height(19)
-              .objectFit(ImageFit.Contain)
-              .fillColor('#E6F5F0E6')
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#12F5F0E6')
-          .border({ width: 1, color: '#22F5F0E6' })
-          .onClick(() => {
-            this.closeFx();
-          })
-
-          if (this.current !== null) {
-            Row() {
-              this.Cover(this.current as Track, 34)
-              Column({ space: 2 }) {
-                Text(this.current !== null ? this.current.title : '')
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#F5F0E6')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width('100%')
-                Text(this.current !== null ? this.current.artist : '')
-                  .fontSize(10)
-                  .fontColor('#80F5F0E6')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width('100%')
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              .margin({ left: 10 })
-            }
-            .layoutWeight(1)
-            .margin({ left: 10 })
-            .alignItems(VerticalAlign.Center)
-          } else {
-            Blank().layoutWeight(1)
-          }
-
-          Stack() {
-            Image($rawfile('ic/list.svg'))
-              .width(19)
-              .height(19)
-              .objectFit(ImageFit.Contain)
-              .fillColor('#CCF5F0E6')
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#12F5F0E6')
-          .border({ width: 1, color: '#22F5F0E6' })
-          .onClick(() => {
-            this.openQueue();
-          })
-        }
-        .width('100%')
-        .height(54)
-        .padding({ left: 16, right: 16 })
-        .alignItems(VerticalAlign.Center)
-
-        // 主题胶囊：点一下在 云阶 / 心象 之间切
-        Row() {
-          Row({ space: 6 }) {
-            Text('✦')
-              .fontSize(9)
-              .fontColor('#F2C777')
-            Text('歌词动效 · ' + fxThemeName(this.fxTheme))
-              .fontSize(9.5)
-              .fontColor('#B8F5F0E6')
-              .letterSpacing(1.6)
-            Text('⇄')
-              .fontSize(10)
-              .fontColor('#B3F2C777')
-              .margin({ left: 2 })
-          }
-          .height(26)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(13)
-          .backgroundColor('#10F5F0E6')
-          .border({ width: 1, color: '#22F5F0E6' })
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.fxShowPicker = true;
-          })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .margin({ top: 2 })
-
-        // 歌词舞台
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.fxBoard.glyphs.length === 0) {
-            Column({ space: 12 }) {
-              Text(this.lyricHint.length > 0 ? this.lyricHint :
-                (this.lyrics.length === 0 ? '正在找歌词…' : '这首歌还没有匹配到歌词'))
-                .fontSize(12)
-                .fontColor('#8AF5F0E6')
-                .textAlign(TextAlign.Center)
-                .padding({ left: 36, right: 36 })
-              Text('返回经典播放页')
-                .fontSize(11.5)
-                .fontColor('#F2C777')
-                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                .borderRadius(16)
-                .backgroundColor('#1AF2C777')
-                .onClick(() => {
-                  this.closeFx();
-                })
-            }
-            .justifyContent(FlexAlign.Center)
-          } else {
-            Stack() {
-              Canvas(this.fxCanvasCtx)
-                .width(this.fxBoardW)
-                .height(this.fxBoardH)
-                .onReady(() => {
-                  this.fxCanvasReady = true;
-                  this.fxDraw();
-                })
-
-              ForEach(this.fxBoard.glyphs, (g: FxGlyph, idx: number) => {
-                Text(g.ch)
-                  .fontSize((g.size * this.fxScale) + 'vp')
-                  .fontWeight(g.phase === 1 ? FontWeight.Bold : FontWeight.Medium)
-                  .fontFamily('serif')
-                  .fontColor(fxGlyphColor(this.fxTheme, g.phase, g.tone))
-                  .textShadow({
-                    radius: g.phase === 1 ? Math.max(2, (this.fxTheme === FX_LUMI ? 26 : 16) * this.fxScale) : 0,
-                    color: fxGlyphShadow(this.fxTheme, g.phase, g.tone),
-                    offsetX: 0,
-                    offsetY: 0
-                  })
-                  .rotate({ angle: g.rot })
-                  .position({ x: g.x * this.fxScale, y: g.y * this.fxScale })
-                  .zIndex(g.phase === 1 ? 2 : 1)
-              }, (g: FxGlyph, idx: number) => this.fxTheme + ':' + idx + ':' + g.ch + ':' + g.phase + ':' + g.tone + ':' +
-                Math.round(g.x) + ',' + Math.round(g.y) + ',' + Math.round(g.size))
-
-              ForEach(this.fxBoard.labels, (l: FxLabel, idx: number) => {
-                Text(l.text)
-                  .fontSize((l.size * this.fxScale) + 'vp')
-                  .fontFamily(l.serif ? 'serif' : 'sans-serif')
-                  .fontColor(l.color)
-                  .maxLines(l.text.length > 18 ? 2 : 1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(l.w * this.fxScale)
-                  .textAlign(l.align === 1 ? TextAlign.Center : (l.align === 2 ? TextAlign.End : TextAlign.Start))
-                  .position({ x: l.x * this.fxScale, y: l.y * this.fxScale })
-                  .zIndex(3)
-              }, (l: FxLabel, idx: number) => this.fxTheme + ':' + idx + ':' + l.text + ':' + Math.round(l.x) + ',' + Math.round(l.y))
-            }
-            .width(this.fxBoardW)
-            .height(this.fxBoardH)
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .onAreaChange((o: Area, n: Area) => {
-          const w: number = Number(n.width);
-          const h: number = Number(n.height);
-          if (w <= 0 || h <= 0) return;
-          const s: number = Math.min(w / 372, h / 520);
-          if (s > 0 && Math.abs(s - this.fxScale) > 0.002) {
-            this.fxScale = s;
-            this.fxBoardW = 372 * s;
-            this.fxBoardH = 520 * s;
-            setTimeout(() => {
-              this.fxDraw();
-            }, 30);
-          }
-        })
-
-        // 玻璃底栏
-        Column() {
-          Slider({
-            value: this.fxDragging ? this.fxDragMs : this.fxPos,
-            min: 0,
-            max: this.durMs > 0 ? this.durMs : 1,
-            step: 1,
-            style: SliderStyle.OutSet
-          })
-            .trackThickness(3)
-            .trackColor('#26F5F0E6')
-            .selectedColor('#F2C777')
-            .blockColor('#FFF7E6')
-            .blockSize({ width: 9, height: 9 })
-            .width('100%')
-            .onChange((v: number, mode: SliderChangeMode) => {
-              if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                this.fxDragging = true;
-                this.fxDragMs = v;
-              } else {
-                this.fxDragging = false;
-                this.fxPos = v;
-                this.player.seek(v);
-              }
-            })
-          Row() {
-            Text(fxFmtTime(this.fxDragging ? this.fxDragMs : this.fxPos))
-              .fontSize(9.5)
-              .fontColor('#75F5F0E6')
-            Blank()
-            Text(fxFmtTime(this.durMs))
-              .fontSize(9.5)
-              .fontColor('#75F5F0E6')
-          }
-          .width('100%')
-          .margin({ top: 1 })
-
-          Row() {
-            Stack() {
-              Image($rawfile('ic/heart.svg'))
-                .width(20)
-                .height(20)
-                .objectFit(ImageFit.Contain)
-                .fillColor(this.fxFavNow() ? '#F2C777' : '#8CF5F0E6')
-            }
-            .width(36)
-            .height(46)
-            .onClick(() => {
-              if (this.current !== null) this.toggleFav(this.current as Track);
-            })
-
-            Stack() {
-              Image($rawfile('ic/prev.svg'))
-                .width(25)
-                .height(25)
-                .objectFit(ImageFit.Contain)
-                .fillColor('#F5F0E6')
-            }
-            .width(40)
-            .height(46)
-            .onClick(() => {
-              this.prev();
-            })
-
-            Stack({ alignContent: Alignment.Center }) {
-              Column()
-                .width(60)
-                .height(60)
-                .borderRadius(30)
-                .linearGradient({
-                  angle: 180,
-                  colors: [['#FFFAF0', 0.0], ['#EFE3CE', 1.0]]
-                })
-              Image(this.playing ? $rawfile('ic/pause.svg') : $rawfile('ic/play.svg'))
-                .width(23)
-                .height(23)
-                .objectFit(ImageFit.Contain)
-                .fillColor('#0A0D14')
-            }
-            .width(60)
-            .height(60)
-            .onClick(() => {
-              this.togglePlay();
-            })
-
-            Stack() {
-              Image($rawfile('ic/next.svg'))
-                .width(25)
-                .height(25)
-                .objectFit(ImageFit.Contain)
-                .fillColor('#F5F0E6')
-            }
-            .width(40)
-            .height(46)
-            .onClick(() => {
-              this.next(false);
-            })
-
-            Stack() {
-              Image($rawfile('ic/list.svg'))
-                .width(20)
-                .height(20)
-                .objectFit(ImageFit.Contain)
-                .fillColor('#8CF5F0E6')
-            }
-            .width(36)
-            .height(46)
-            .onClick(() => {
-              this.openQueue();
-            })
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.SpaceBetween)
-          .alignItems(VerticalAlign.Center)
-          .margin({ top: 2 })
-        }
-        .width('93%')
-        .padding({ left: 16, right: 16, top: 12, bottom: 10 })
-        .margin({ bottom: 14, top: 4 })
-        .borderRadius(30)
-        .linearGradient({
-          angle: 180,
-          colors: [['#17F5F0E6', 0.0], ['#09F5F0E6', 1.0]]
-        })
-        .border({ width: 1, color: '#22F5F0E6' })
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ bottom: this.bottomInset })
-
-      if (this.fxShowPicker) {
-        Column() {
-          Column({ space: 12 }) {
-            Row() {
-              Text('歌词主题')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#F5F0E6')
-                .fontFamily('serif')
-              Blank()
-              Text('FOLIA · 8 THEMES')
-                .fontSize(9)
-                .fontColor('#80F5F0E6')
-                .letterSpacing(1.5)
-            }
-            .width('100%')
-
-            Grid() {
-              ForEach(fxThemeOrder(), (t: number) => {
-                GridItem() {
-                  Column({ space: 4 }) {
-                    Text(fxThemeName(t))
-                      .fontSize(14)
-                      .fontFamily('serif')
-                      .fontColor(this.fxTheme === t ? '#FFE7C2' : '#D9F5F0E6')
-                    Text(fxThemeEn(t).toUpperCase())
-                      .fontSize(8.5)
-                      .fontColor(this.fxTheme === t ? '#CCF2C777' : '#66F5F0E6')
-                      .letterSpacing(1)
-                  }
-                  .width('100%')
-                  .height(58)
-                  .justifyContent(FlexAlign.Center)
-                  .borderRadius(14)
-                  .backgroundColor(this.fxTheme === t ? '#24F2C777' : '#0FF5F0E6')
-                  .border({ width: 1, color: this.fxTheme === t ? '#AAF2C777' : '#22F5F0E6' })
-                  .onClick(() => {
-                    this.fxTheme = t;
-                    this.store.setFxTheme(fxThemeKey(t));
-                    this.fxShowPicker = false;
-                    this.fxSync();
-                  })
-                }
-              }, (t: number) => String(t))
-            }
-            .columnsTemplate('1fr 1fr 1fr 1fr')
-            .rowsGap(8)
-            .columnsGap(8)
-            .height(132)
-          }
-          .width('92%')
-          .padding(16)
-          .borderRadius(22)
-          .backgroundColor('#F20A0E16')
-          .border({ width: 1, color: '#26F5F0E6' })
-          .onClick(() => {
-          })
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor('#99000000')
-        .onClick(() => {
-          this.fxShowPicker = false;
-        })
-      }
-    }
-    .width('100%')
-    .height('100%')
-  }
-
   /** 播放队列页：打开就把正在播的那首滚到屏幕正中 */
   @Builder
   QueuePage() {
@@ -6359,7 +5193,7 @@ struct Index {
           .textAlign(TextAlign.Center)
           .padding({ top: 14, bottom: 14 })
           .borderRadius(16)
-          .backgroundColor('#14F2657A')
+          .backgroundColor('#1FD2482F')
           .onClick(() => {
             this.logout();
           })
@@ -6729,7 +5563,7 @@ struct Index {
             .height(34)
             .padding({ left: 13, right: 13 })
             .borderRadius(17)
-            .backgroundColor('#2EC4B5FD')
+            .backgroundColor('#29D2482F')
             .onClick(() => {
               this.playFromPlaylist(this.plTracks[0], this.plTracks);
             })
@@ -7072,7 +5906,7 @@ struct Index {
                 .height(42)
                 .textAlign(TextAlign.Center)
                 .borderRadius(21)
-                .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#3B2E6E', 1.0]] })
+                .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#D2482F', 1.0]] })
               Column({ space: 3 }) {
                 Text('GY Music').fontSize(15).fontColor('#17191D').fontWeight(FontWeight.Medium)
                 Text('版本 ' + APP_VERSION).fontSize(11).fontColor('#8E8C85')
@@ -7300,7 +6134,7 @@ struct Index {
             .textAlign(TextAlign.Center)
             .padding({ top: 14, bottom: 14 })
             .borderRadius(16)
-            .backgroundColor('#14F2657A')
+            .backgroundColor('#1FD2482F')
             .onClick(() => {
               this.logout();
             })
@@ -7508,7 +6342,7 @@ struct Index {
     Column({ space: 14 }) {
       Text('GY').fontSize(30).fontWeight(FontWeight.Bold).fontColor(Color.White)
         .width(74).height(74).textAlign(TextAlign.Center).borderRadius(37)
-        .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#3B2E6E', 1.0]] })
+        .linearGradient({ angle: 135, colors: [['#B33A23', 0.0], ['#D2482F', 1.0]] })
       Text('GY Music').fontSize(22).fontWeight(FontWeight.Medium).fontColor('#17191D')
       Text('连上你自己的音乐库').fontSize(11.5).fontColor('#8E8C85')
 

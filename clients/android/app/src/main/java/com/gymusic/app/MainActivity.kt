@@ -1,6 +1,5 @@
 package com.gymusic.app
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
@@ -76,7 +75,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -114,11 +112,9 @@ import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -147,8 +143,6 @@ import com.gymusic.app.data.UpdateInfo
 import com.gymusic.app.player.PlaybackService
 import com.gymusic.app.ui.CoverBox
 import com.gymusic.app.ui.DimText
-import com.gymusic.app.ui.FxNowPlayingScreen
-import com.gymusic.app.ui.FxTheme
 import com.gymusic.app.ui.GYBackground
 import com.gymusic.app.ui.GYCard
 import com.gymusic.app.ui.GYDim
@@ -3039,22 +3033,6 @@ private fun NowPlayingScreen(
     var dragMs by remember { mutableStateOf(0L) }
     // 0 封面页 / 1 歌词页：左右滑动切换（和鸿蒙端一致）
     var page by remember { mutableStateOf(0) }
-    // 动效歌词（方案 D · 云阶 / 心象）测试页：整屏接管，主题存本地
-    var fxOpen by remember { mutableStateOf(false) }
-    var fxTheme by remember { mutableStateOf(FxTheme.of(Store.fxTheme)) }
-    BackHandler(enabled = fxOpen) { fxOpen = false }
-    // 系统栏跟随页面：普通页暖纸底 + 深色图标；全屏动效歌词页墨底 + 浅色图标
-    val fxView = LocalView.current
-    SideEffect {
-        val win = (fxView.context as? Activity)?.window ?: return@SideEffect
-        val bar = if (fxOpen) 0xFF07090F.toInt() else 0xFFF4F1EB.toInt()
-        win.statusBarColor = bar
-        win.navigationBarColor = bar
-        WindowCompat.getInsetsController(win, fxView).apply {
-            isAppearanceLightStatusBars = !fxOpen
-            isAppearanceLightNavigationBars = !fxOpen
-        }
-    }
     var showQueue by remember { mutableStateOf(false) }
     var swipeX by remember { mutableStateOf(0f) }
     // 竖向下拉的位移：在图4 这个封面页往下拖就收起播放页
@@ -3148,33 +3126,6 @@ private fun NowPlayingScreen(
         listOf(Color(0xFFF7F4EE), GYBackground, GYBackground),
     )
 
-    // 动效歌词测试页（方案 D · 云阶 / 心象）：整屏接管，收起后回到经典播放页
-    if (fxOpen) {
-        FxNowPlayingScreen(
-            track = track,
-            playing = playing,
-            fav = fav,
-            lines = lines,
-            loading = loading,
-            lyricHint = lyricHint,
-            offsetSec = offset,
-            controller = controller,
-            posMs = posMs,
-            theme = fxTheme,
-            onTheme = {
-                fxTheme = it
-                Store.fxTheme = it.key
-            },
-            coverUrl = api.coverOf(track) ?: coverFix.ifBlank { null },
-            onBack = { fxOpen = false },
-            onToggle = onToggle,
-            onPrev = onPrev,
-            onNext = onNext,
-            onFav = onFav,
-            onQueue = { showQueue = true },
-            onSeek = onSeek,
-        )
-    } else {
     // 版式（自上而下）：顶栏 → 可滑内容（封面 / 歌词）→ 进度 → 控制
     // 左滑看歌词、右滑回封面；队列单独全屏，不再和歌词挤同一块地方。
     Column(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding()) {
@@ -3208,20 +3159,8 @@ private fun NowPlayingScreen(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            // 右上角：动效歌词入口（方案 D · 云阶 / 心象），和左侧收起键等宽，歌名保持居中。
-            Text(
-                "动效",
-                color = GYPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .width(44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(GYPrimary.copy(alpha = 0.13f))
-                    .clickable { fxOpen = true }
-                    .padding(vertical = 6.dp),
-            )
+            // 和左侧收起键等宽留白，歌名保持居中
+            Spacer(Modifier.width(44.dp))
         }
 
         // 内容区：封面页 ↔ 歌词页，横向滑动切换；封面页往下拖则收起播放页。
@@ -3552,8 +3491,6 @@ private fun NowPlayingScreen(
                 onClick = { showQueue = true },
             )
         }
-
-    }
     }
 
     // 播放队列：整屏展开，和鸿蒙端一致（点条目直接切歌并收起重回播放页）
