@@ -3185,16 +3185,48 @@ const GYLogs = {
  * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
  * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
  */
-let GY_VERSION = '0.10.59';
+let GY_VERSION = '0.10.87';
 
-/** 拿真实版本号：Tauri → 服务器系统信息 → 兜底常量。 */
+/**
+ * 是否运行在 Tauri 桌面壳里。
+ *
+ * 不能只看 window.__TAURI__：它受 withGlobalTauri 控制，而且 WebView2 里
+ * 有时只有 __TAURI_INTERNALS__。认错了就会把桌面端当网页端——
+ * 不拉 Release 清单、只信服务端，服务端镜像是旧版时永远回答「已是最新」。
+ * 再看一眼主机名兜底：Tauri 的本地资源固定在 tauri.localhost。
+ */
+function isTauri() {
+  if (window.__TAURI_INTERNALS__) return true;
+  if (window.__TAURI__ && (window.__TAURI__.core || typeof window.__TAURI__.invoke === 'function')) return true;
+  try {
+    return location.hostname === 'tauri.localhost' || location.hostname === 'localhost.tauri';
+  } catch { return false; }
+}
+
+/** 调 Tauri 命令，兼容 __TAURI__.core 与 __TAURI_INTERNALS__ 两种注入方式。 */
+function tauriApi() {
+  const t = (window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__))
+    || window.__TAURI_INTERNALS__;
+  return (t && typeof t.invoke === 'function') ? t : null;
+}
+function tauriInvoke(cmd, args) {
+  const t = tauriApi();
+  return t ? t.invoke(cmd, args) : null;
+}
+
+/** 拿真实版本号：桌面端 → Tauri 内嵌版本；网页端 → 服务器系统信息；最后兜底常量。 */
 async function resolveVersion() {
-  const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
-  if (tauri && typeof tauri.invoke === 'function') {
+  if (isTauri()) {
     try {
-      const v = await tauri.invoke('app_version');
-      if (v) return String(v);
+      const p = tauriInvoke('app_version');
+      if (p) {
+        const v = await p;
+        if (v) return normVer(v);
+      }
     } catch {}
+    // 桌面端拿不到 Tauri 版本时绝不能退回服务器版本：
+    // 服务器还停在 0.10.80 时会把本机装的 0.10.x 显示成 0.10.80，误导排查。
+    return GY_VERSION;
   }
   try {
     const base = (GY.getBase() || '').replace(/\/$/, '');
@@ -3206,7 +3238,7 @@ async function resolveVersion() {
         const r = await fetch(base + '/api/v1/system/info', { cache: 'no-store', signal: ctrl.signal });
         if (r.ok) {
           const d = await r.json();
-          if (d && d.version) return String(d.version).replace(/^v/i, '');
+          if (d && d.version) return normVer(d.version);
         }
       } finally {
         clearTimeout(timer);
@@ -3270,9 +3302,15 @@ function assetVersionOf(a) {
  */
 const RELEASE_MANIFEST = 'https://github.com/1240882294/gy-music/releases/latest/download/latest.json';
 const RELEASE_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+// 加速源全挂时的直连兜底：jsDelivr 读仓库根目录的 latest.json（发版时同步），
+// raw.githubusercontent 是 GitHub 原生 raw。两条都带 CORS。
+const RELEASE_CDN = [
+  'https://cdn.jsdelivr.net/gh/1240882294/gy-music@main/latest.json',
+  'https://raw.githubusercontent.com/1240882294/gy-music/main/latest.json',
+];
 
 async function fetchReleaseManifest() {
-  const urls = RELEASE_MIRRORS.map((m) => m + RELEASE_MANIFEST).concat([RELEASE_MANIFEST]);
+  const urls = RELEASE_MIRRORS.map((m) => m + RELEASE_MANIFEST).concat(RELEASE_CDN, [RELEASE_MANIFEST]);
   return await new Promise((resolve) => {
     let left = urls.length;
     let settled = false;
@@ -3283,7 +3321,8 @@ async function fetchReleaseManifest() {
     };
     urls.forEach(async (u) => {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 4000);
+      // 4 秒对国内链路偏紧，放宽到 6 秒；反正其它源先回来就立刻用
+      const timer = setTimeout(() => ctrl.abort(), 6000);
       try {
         const r = await fetch(u, { cache: 'no-store', signal: ctrl.signal });
         if (r.ok) {
@@ -3449,15 +3488,15 @@ const GYUpdate = {
       // 两路同时查：自己的服务器 + GitHub Release 清单。
       // 服务器可能还是旧镜像（版本表写死在镜像里），两边都没发现新版才算最新。
       let serverErr = null;
-      const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
-      const isDesktop = !!(tauri && typeof tauri.invoke === 'function');
+      const desktop = isTauri();
       const [srv, manifest] = await Promise.all([
         GY.request(`/api/v1/system/update/check?current=${encodeURIComponent(cur)}&platform=${p.platform}`)
           .catch((e) => { serverErr = e; return null; }),
         // 只有桌面安装版才直连 Release 清单兜底；网页端仍以服务端判断为准，
         // 免得把别端刚打的包（清单里带着全局版本号）误报给浏览器用户。
-        isDesktop ? fetchReleaseManifest() : Promise.resolve(null),
+        desktop ? fetchReleaseManifest() : Promise.resolve(null),
       ]);
+      console.info('[update]', { cur, platform: p.platform, desktop, srv, manifest: manifest && manifest.version, serverErr: serverErr && serverErr.message });
 
       let directInfo = null;
       if (manifest) {
@@ -3497,11 +3536,14 @@ const GYUpdate = {
         const notes = document.getElementById('update-notes');
         if (notes) notes.textContent = d.notes || '点下方按钮下载安装包，数据不受影响。';
         if (badge) badge.classList.add('has-dot');
-        if (hint) hint.textContent = '有新版本';
+        if (hint) hint.textContent = `有新版本 ${d.latest}`;
       } else {
         if (card) card.classList.add('hidden');
         if (badge) badge.classList.remove('has-dot');
-        if (hint) hint.textContent = d.error ? '检查失败' : (serverErr ? '已是最新（服务器较旧，已直连发布页核对）' : '已是最新');
+        // 把当前版本写进提示里：用户一眼能看出「已是最新」是拿哪一版比出来的，
+        // 不会再出现「装完新版却以为还在旧版」的困惑。
+        if (hint) hint.textContent = d.error ? '检查失败'
+          : (serverErr ? `已是最新（${cur}，服务器较旧）` : `已是最新（${cur}）`);
       }
     } catch (e) {
       // 失败原因写出来：没登录、服务端连不上、清单拉不到，处理方式完全不同
@@ -3597,8 +3639,8 @@ const GYUpdate = {
       }
       if (!blob) throw lastErr || new Error('没有可用的下载地址');
 
-      const tauri = window.__TAURI__ && (window.__TAURI__.core || window.__TAURI__);
-      if (tauri && typeof tauri.invoke === 'function') {
+      const tauri = tauriApi();
+      if (tauri) {
         if (hint) hint.textContent = '下载完成，正在启动安装…';
         if (btn) btn.textContent = '正在启动安装…';
         try {
