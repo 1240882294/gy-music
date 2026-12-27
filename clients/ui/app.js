@@ -3188,7 +3188,7 @@ const GYLogs = {
  * 以前只有这一行写死的常量，改了 tauri.conf.json 它也不会跟着变，
  * 于是装了 0.10.5x 的包，设置页还写着 0.10.29。
  */
-let GY_VERSION = '0.10.88';
+let GY_VERSION = '0.10.89';
 
 /**
  * 是否运行在 Tauri 桌面壳里。

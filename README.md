@@ -13,11 +13,11 @@
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
 | Android | [`gy-music-0.10.83.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
-| Windows | [`GY-Music_0.10.88_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.88/GY-Music_0.10.88_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
+| Windows | [`GY-Music_0.10.89_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.89/GY-Music_0.10.89_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
 | HarmonyOS | [`gy-music-0.10.84-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap) | 663 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
 | HarmonyOS 源码 | [`gy-music-harmony-src-0.10.84.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-harmony-src-0.10.84.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.88/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.89/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.88    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.89    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,7 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.88    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.88 更新说明**：修复 Windows 端打开后显示成手机竖屏海报布局的问题。桌面端现在固定桌面宽屏（左侧栏 + 宽屏内容）并隐藏原型工具条，仍保留留白（Quiet Paper）配色与安卓一致；只有 URL 手工加 `?preview=1` 才会进入手机原型预览。本次只更新电脑端（0.10.88）与服务端（0.10.88），安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。
+> **0.10.89 更新说明**：修复电脑端点击更新后弹出「Windows 找不到 '\'」和空 cmd 黑框的问题（安装程序启动命令改用原始命令行并隐藏窗口）。0.10.88 及更早版本内置的启动逻辑有误，请先托盘右键「退出 GY Music」，再手动安装一次本包；从 0.10.89 起 App 内更新可正常拉起安装程序。本次只更新电脑端（0.10.89）与服务端（0.10.89），安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。
 
 ### 环境要求
 

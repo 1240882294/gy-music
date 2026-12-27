@@ -69,14 +69,24 @@ fn install_update(app: tauri::AppHandle, data: Vec<u8>, name: String) -> Result<
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+
         // 必须先把本进程退掉：GY Music 是托盘常驻，点叉号不退出，
         // 安装包覆盖 gy-music.exe 时文件仍被占用，NSIS 会卡在
         // "应用正在运行请关闭" 或直接跳过替换，结果就是「点了更新却还是旧版本」。
-        // 这里交给 cmd 延迟 1 秒拉起安装程序，随后立刻退出应用，文件锁随之释放。
+        // 这里交给 cmd 延迟约 1 秒拉起安装程序，随后立刻退出应用，文件锁随之释放。
+        //
+        // 注意不能把整条命令塞进 .arg()：Rust 在 Windows 上会为含空格的参数自动
+        // 加引号，并把内部引号转义成 \"，而 cmd.exe 不认这种转义，`start "" "路径"`
+        // 会被解析坏，弹出「Windows 找不到 '\'」报错，还带一条空 cmd 黑框。
+        // 用 raw_arg 传未经处理的命令行，配 CREATE_NO_WINDOW 隐藏控制台窗口。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let target = path.to_string_lossy().replace('"', "");
+        // ping 只作延时（约 1 秒），不依赖控制台输入；timeout 在无控制台时可能直接失败
+        let line = format!("/C ping -n 2 127.0.0.1 >NUL & start \"\" \"{target}\"");
         std::process::Command::new("cmd")
-            .arg("/C")
-            .arg(format!("timeout /t 1 /nobreak >NUL & start \"\" \"{target}\""))
+            .raw_arg(line)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("启动安装程序失败：{e}"))?;
         let handle = app.clone();
