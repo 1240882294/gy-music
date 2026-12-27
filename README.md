@@ -13,11 +13,11 @@
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
 | Android | [`gy-music-0.10.83.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
-| Windows | [`GY-Music_0.10.82_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/GY-Music_0.10.82_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
+| Windows | [`GY-Music_0.10.85_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.85/GY-Music_0.10.85_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
 | HarmonyOS | [`gy-music-0.10.84-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap) | 663 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
 | HarmonyOS 源码 | [`gy-music-harmony-src-0.10.84.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-harmony-src-0.10.84.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.85/latest.json) | 0.6 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.84    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.85    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,7 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.84    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.84 更新说明**：鸿蒙端右滑菜单抽屉改留白配色（白到暖纸渐变底、白卡播放条、墨色菜单文字、朱砂图标底块、白卡「退出登录」），修复抽屉里菜单文字浅灰看不清的问题；歌单导入/新建输入框与改名弹窗同步去掉深色底。**本次只更新鸿蒙端，安卓保持 0.10.83、电脑端保持 0.10.82 不变**。
+> **0.10.85 更新说明**：修复电脑端远程更新。① 服务端跨域规则放行 `Range` 并暴露 `Content-Range / Content-Length / Accept-Ranges / X-Checksum-SHA256`，桌面端（不同源）分片下载不再被浏览器预检拦下；② 重新发布电脑端 0.10.85 安装包并写入更新清单（带大小与 SHA256）；③ 修掉服务端把 Windows 安装包预取成 `.apk` 的串包问题。**需先把服务端升级到 0.10.85**（`docker compose pull && docker compose up -d`），电脑端才能检测并下载新版；安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。
 
 ### 环境要求
 
