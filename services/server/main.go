@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version   = "0.10.81"
+	version   = "0.10.82"
 	buildTime = "dev"
 )
 
@@ -243,8 +243,42 @@ func migrate(db *sql.DB) error {
 
 // ---------------------------------------------------------------- http
 
+// statusWriter 记住最终写出的状态码，供访问日志打出来。
+// 以前日志只有「POST /api/v1/auth/login 0s」，401/429/200 长得一模一样，
+// 用户在后台看日志根本分不清是密码错、被限流还是成功了。
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// Flush 透传，流式接口（在线歌试听/搜歌进度）依赖它逐块刷出。
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *statusWriter) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
+}
+
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	w = sw
+	defer func() { a.logRequest(r, sw.status, time.Since(start)) }()
 
 	// CORS：回显来源而不是写死 *，并带上 Vary。
 	// 这里不用 Cookie 鉴权（Bearer 头 + query token），所以不存在 CSRF；
@@ -308,13 +342,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defer func() { a.logRequest(r, time.Since(start)) }()
-
 	ctx := context.WithValue(r.Context(), paramsKey{}, params)
 	rt.fn(w, r.WithContext(ctx))
 }
 
-func (a *App) logRequest(r *http.Request, d time.Duration) {
+func (a *App) logRequest(r *http.Request, status int, d time.Duration) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/stream/") ||
 		strings.HasPrefix(r.URL.Path, "/api/v1/plugins/sqmusic/stream") {
 		return // 流式请求不刷日志
@@ -322,7 +354,7 @@ func (a *App) logRequest(r *http.Request, d time.Duration) {
 	if r.URL.Path == "/api/v1/system/logs" {
 		return // 看日志这个动作本身别刷屏
 	}
-	log.Printf("%s %s %s", r.Method, r.URL.Path, d.Round(time.Millisecond))
+	log.Printf("%s %s %d %s", r.Method, r.URL.Path, status, d.Round(time.Millisecond))
 }
 
 func (a *App) routes() *Router {

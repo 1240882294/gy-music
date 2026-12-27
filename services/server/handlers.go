@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,16 +71,29 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := loginKey(r, in.Username)
+	uname := strings.TrimSpace(in.Username)
 	if left, locked := loginLimiter.blocked(key); locked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(left.Seconds())+1))
+		secs := int(left.Seconds()) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		log.Printf("login blocked user=%q ip=%s retry_after=%ds", uname, clientIP(r), secs)
 		writeErr(w, http.StatusTooManyRequests, "too_many_attempts",
 			"登录尝试过于频繁，请 "+strconv.Itoa(int(left.Minutes())+1)+" 分钟后再试")
 		return
 	}
-	u, err := a.loginWithDB(r.Context(), strings.TrimSpace(in.Username), in.Password)
+	u, err := a.loginWithDB(r.Context(), uname, in.Password)
 	if err != nil {
 		loginLimiter.fail(key)
-		writeErr(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
+		switch {
+		case errors.Is(err, errWrongPassword):
+			log.Printf("login failed user=%q ip=%s reason=wrong_password", uname, clientIP(r))
+			writeErr(w, http.StatusUnauthorized, "wrong_password", "密码错误")
+		case errors.Is(err, errUserNotFound):
+			log.Printf("login failed user=%q ip=%s reason=user_not_found", uname, clientIP(r))
+			writeErr(w, http.StatusUnauthorized, "user_not_found", "账号不存在")
+		default:
+			log.Printf("login failed user=%q ip=%s reason=db_error: %v", uname, clientIP(r), err)
+			writeErr(w, http.StatusInternalServerError, "login_failed", "登录失败，请稍后重试")
+		}
 		return
 	}
 	loginLimiter.reset(key)

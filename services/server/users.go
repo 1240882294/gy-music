@@ -253,17 +253,24 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// 登录失败的两类业务原因。handler 按它们给出不同的提示，
+// 不再把「密码错」「账号不存在」和数据库故障混成一句含糊的 401。
+var (
+	errUserNotFound  = errors.New("账号不存在")
+	errWrongPassword = errors.New("密码错误")
+)
+
 // loginWithDB 校验账号密码，成功返回用户。
 func (a *App) loginWithDB(ctx context.Context, username, password string) (User, error) {
 	u, hash, err := a.findUserByName(ctx, username)
 	if errors.Is(err, sql.ErrNoRows) {
-		return u, errors.New("用户名或密码错误")
+		return u, errUserNotFound
 	}
 	if err != nil {
 		return u, err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
-		return u, errors.New("用户名或密码错误")
+		return u, errWrongPassword
 	}
 	a.touchLogin(ctx, u.ID)
 	return u, nil

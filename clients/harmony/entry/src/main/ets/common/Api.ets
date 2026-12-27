@@ -311,7 +311,6 @@ export class Api {
     if (this.token.length > 0) {
       header['Authorization'] = 'Bearer ' + this.token;
     }
-    let text = '';
     try {
       // 空 body 不传 extraData：DELETE 带一个空串时，有些系统版本会在发请求前
       // 就抛「参数错误」，看起来像连不上服务器。
@@ -325,8 +324,33 @@ export class Api {
         // 纯 ASCII 走字符串（现成可用），带中文才改发字节，避免长度按字符数算
         opt.extraData = isAscii(body) ? body : utf8Body(body);
       }
-      const resp = await req.request(this.base + path, opt);
-      text = resp.result as string;
+
+      // 第一段只包住「真正发请求」：原生层抛错才算网络不通。
+      // 以前把整段响应处理（含 401/429 等业务错误）一起放进 try，
+      // 非 2xx 时抛出的「密码错误」「登录过于频繁」没有 HTTP 前缀，
+      // 又被 catch 当成网络异常改写成「连接不上服务器」——登录失败永远看不出真实原因。
+      let resp: http.HttpResponse | null = null;
+      try {
+        resp = await req.request(this.base + path, opt);
+      } catch (e) {
+        const err = e as Error;
+        this.offline = true;
+        /*
+         * 原生层抛错时把原因写进日志：以前一律显示「连接不上服务器」，
+         * 但超时、编码长度对不上、TLS 失败、域名解析失败其实是不同的病，
+         * 不打出来就没法定位。
+         */
+        hilog.error(0x0000, 'GYApi', 'request failed: ' + path + ' -> ' + err.message);
+        if (cacheKey.length > 0 && this.cache !== null) {
+          const cached = this.cache.get(cacheKey);
+          if (cached.length > 0) return cached;
+        }
+        throw new Error('连接不上服务器');
+      }
+      if (resp === null) {
+        throw new Error('连接不上服务器');
+      }
+      const text: string = resp.result as string;
       // 滑动续期：服务端在 token 过半时静默换发新 token，存下后就不会再过期。
       // 头名大小写按系统实现可能不同，忽略大小写找一次。
       if (resp.header !== undefined && resp.header !== null) {
@@ -355,34 +379,20 @@ export class Api {
         }
         return text;
       }
+      // 非 2xx：服务端明确回了 JSON，就把真实原因原样交给界面。
+      // 401 显示「密码错误 / 账号不存在」，429 显示「登录尝试过于频繁…」，
+      // 只有连响应都收不到时才叫「连接不上服务器」。
       let msg = 'HTTP ' + resp.responseCode;
       try {
         const err = JSON.parse(text) as Record<string, string>;
-        if (err['message'] !== undefined) msg = err['message'];
+        const m: string | undefined = err['message'];
+        if (m !== undefined && m.length > 0) msg = m;
       } catch (e) {
         // 保持原始状态码
       }
+      if (msg === 'HTTP 401') msg = '账号或密码错误';
+      if (msg === 'HTTP 429') msg = '登录尝试过于频繁，请稍后再试';
       throw new Error(msg);
-    } catch (e) {
-      const err = e as Error;
-      // 认证拦截是服务端明确回的响应，不是网络不通：别标离线、别走缓存、别改写文案
-      if (err.message === AUTH_GATE_MSG) throw err;
-      const isHttp = err.message.indexOf('HTTP ') === 0;
-      if (!isHttp) {
-        this.offline = true;
-        /*
-         * 原生层抛错时把原因写进日志：以前一律显示「连接不上服务器」，
-         * 但超时、编码长度对不上、TLS 失败、域名解析失败其实是不同的病，
-         * 不打出来就没法定位。
-         */
-        hilog.error(0x0000, 'GYApi', 'request failed: ' + path + ' -> ' + err.message);
-        if (cacheKey.length > 0 && this.cache !== null) {
-          const cached = this.cache.get(cacheKey);
-          if (cached.length > 0) return cached;
-        }
-        throw new Error('连接不上服务器');
-      }
-      throw err;
     } finally {
       req.destroy();
     }

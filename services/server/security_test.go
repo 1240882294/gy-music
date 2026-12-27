@@ -135,3 +135,30 @@ func TestTokenSlidingRenewal(t *testing.T) {
 		t.Fatal("换发的 token 有效期应重新给满 7 天")
 	}
 }
+
+// 登录被限流时必须明确告诉客户端「尝试过于频繁」，
+// 而不是让客户端把 429 当成网络故障显示「连接不上服务器」。
+func TestLoginRateLimitedReturnsClearMessage(t *testing.T) {
+	app := &App{cfg: Config{Secret: "test-secret-1234567890"}}
+	loginLimiter.reset("192.0.2.1|admin")
+	req := httptest.NewRequest("POST", "/api/v1/auth/login",
+		strings.NewReader(`{"username":"admin","password":"whatever"}`))
+	req.Header.Set("Content-Type", "application/json")
+	key := loginKey(req, "admin")
+	for i := 0; i < loginMaxFails; i++ {
+		loginLimiter.fail(key)
+	}
+	defer loginLimiter.reset(key)
+
+	rr := httptest.NewRecorder()
+	app.handleLogin(rr, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("限流应返回 429，实际 %d：%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "登录尝试过于频繁") {
+		t.Fatalf("限流提示文案不对：%s", rr.Body.String())
+	}
+	if rr.Header().Get("Retry-After") == "" {
+		t.Fatal("限流响应应带 Retry-After")
+	}
+}
