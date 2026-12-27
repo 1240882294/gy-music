@@ -12,12 +12,12 @@
 
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
-| Android | [`gy-music-0.10.81.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.81/gy-music-0.10.81.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
-| Windows | [`GY-Music_0.10.81_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.81/GY-Music_0.10.81_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
-| HarmonyOS | [`gy-music-0.10.81-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.81/gy-music-0.10.81-harmony-unsigned.hap) | 740 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
-| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.81.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.81/gy-music-harmony-src-0.10.81.zip) | 195 KB | 完整 DevEco 工程，想自己构建时用 |
+| Android | [`gy-music-0.10.82.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/gy-music-0.10.82.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
+| Windows | [`GY-Music_0.10.82_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/GY-Music_0.10.82_x64-setup.exe) | 2.2 MB | 双击安装，x64 |
+| HarmonyOS | [`gy-music-0.10.82-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/gy-music-0.10.82-harmony-unsigned.hap) | 740 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
+| HarmonyOS 源码 | [`gy-music-harmony-src-0.10.82.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/gy-music-harmony-src-0.10.82.zip) | 196 KB | 完整 DevEco 工程，想自己构建时用 |
 | 服务端 | Docker 镜像 | — | 见下节，`docker compose up -d` |
-| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.81/latest.json) | 1.3 KB | 客户端自动读取，无需手动下载 |
+| 更新清单 | [`latest.json`](https://github.com/1240882294/gy-music/releases/download/v0.10.82/latest.json) | 1.3 KB | 客户端自动读取，无需手动下载 |
 
 不想开浏览器逐个点，用仓库里的脚本一条命令拉到本地（默认取最新版，自动校验 APK 完整性并打印 SHA256）：
 
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.81    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.82    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,9 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.81    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.81 更新说明**：三端换装「留白（Quiet Paper）」界面，动态歌词升级 Folia 8 套主题（浮名 / 流光 / 心象 / 云阶 / 群唱 / 倾诉 / 镜台 / 时计）。服务端仅版本号与更新清单变化，**无需修改 docker-compose.yml / .env**，`docker compose pull server && docker compose up -d --force-recreate server` 即可；客户端直接装新包覆盖。
->
-> 上一版 0.10.80 的 compose 升级步骤见 **[docs/COMPOSE-0.10.80.md](docs/COMPOSE-0.10.80.md)**（仍然适用）。
+> **0.10.82 更新说明**：登录失败不再误报「连接不上服务器」。服务端登录接口现在明确返回「密码错误」「账号不存在」「登录尝试过于频繁，请 N 分钟后再试」，访问日志也带上状态码（如 `POST /api/v1/auth/login 429 0s`）与失败原因；鸿蒙端同步修正错误提示，原样显示服务端原因。连续输错 5 次会锁 5 分钟，重启服务端即可清空限流记录。**服务端与鸿蒙端都需要升级**，安卓/电脑端仅版本随发。
 
 ### 环境要求
 
