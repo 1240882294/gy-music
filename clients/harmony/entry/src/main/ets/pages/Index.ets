@@ -18,7 +18,7 @@ import {
 import { LOCAL_CHANGELOG } from '../common/ChangelogData';
 
 const SPEEDS: number[] = [1, 1.25, 1.5, 2, 0.75];
-const APP_VERSION: string = '0.10.83';
+const APP_VERSION: string = '0.10.84';
 
 /** 「喜欢」列表排序用的中间条目：显式声明，避免 ArkTS 对内联对象数组的推断歧义 */
 interface FavSortEntry {
@@ -5109,22 +5109,45 @@ struct Index {
           this.showMenu = false;
         })
       Column() {
-        Row({ space: 12 }) {
+        // 顶部标题行：和安卓抽屉一致，左「GY Music」右「收起」
+        Row() {
+          Text('GY Music')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#17191D')
+          Blank()
+          Text('收起')
+            .fontSize(11.5)
+            .fontColor('#8E8C85')
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(14)
+            .backgroundColor('#FFFFFF')
+            .border({ width: 1, color: '#E5E0D6' })
+            .onClick(() => {
+              this.showMenu = false;
+            })
+        }
+        .width('100%')
+        .padding({ left: 2, right: 2 })
+        .margin({ bottom: 18 })
+
+        Row({ space: 10 }) {
           if (this.current !== null) {
-            this.Cover(this.current, 54)
+            this.Cover(this.current, 44)
           } else {
             Text('♪')
-              .fontSize(20)
-              .fontColor('#8E8C85')
-              .width(54)
-              .height(54)
+              .fontSize(18)
+              .fontColor('#D2482F')
+              .width(44)
+              .height(44)
               .textAlign(TextAlign.Center)
-              .borderRadius(14)
-              .backgroundColor('#0A17191D')
+              .borderRadius(12)
+              .backgroundColor('#24D2482F')
           }
-          Column({ space: 3 }) {
+          Column({ space: 2 }) {
             Text(this.current !== null ? this.current.title : '还没有在放歌')
-              .fontSize(13.5)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
               .fontColor('#17191D')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -5134,18 +5157,24 @@ struct Index {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-          Text(this.playing ? '❚❚' : '▶')
-            .fontSize(15)
-            .fontColor('#D2482F')
-            .padding(8)
-            .onClick(() => {
-              this.togglePlay();
-            })
+          Stack({ alignContent: Alignment.Center }) {
+            Text(this.playing ? '❚❚' : '▶')
+              .fontSize(12)
+              .fontColor('#FFFFFF')
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor('#D2482F')
+          .onClick(() => {
+            this.togglePlay();
+          })
         }
         .width('100%')
-        .padding(14)
+        .padding(10)
         .borderRadius(18)
-        .backgroundColor('#0A17191D')
+        .backgroundColor('#FFFFFF')
+        .border({ width: 1, color: '#E5E0D6' })
         .onClick(() => {
           if (this.current !== null) {
             this.showMenu = false;
@@ -5182,28 +5211,32 @@ struct Index {
         .width('100%')
         .borderRadius(18)
         .backgroundColor('#FFFFFF')
-        .margin({ top: 14 })
+        .border({ width: 1, color: '#E5E0D6' })
+        .margin({ top: 16 })
 
         Blank()
 
         Text('退出登录')
-          .fontSize(12.5)
-          .fontColor('#B83227')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#D2482F')
           .width('100%')
           .textAlign(TextAlign.Center)
           .padding({ top: 14, bottom: 14 })
           .borderRadius(16)
-          .backgroundColor('#1FD2482F')
+          .backgroundColor('#FFFFFF')
+          .border({ width: 1, color: '#33D2482F' })
           .onClick(() => {
             this.logout();
           })
       }
       .width('76%')
       .height('100%')
-      .padding({ left: 16, right: 16, top: 54, bottom: 20 })
-      .backgroundColor('#0D0D13')
+      .padding({ left: 18, right: 18, top: 54, bottom: 20 })
+      .linearGradient({ angle: 90, colors: [['#FFFFFF', 0.0], ['#F4F1EB', 1.0]] })
+      .border({ width: { left: 1 }, color: '#E5E0D6' })
       .position({ x: '24%', y: 0 })
-      .shadow({ radius: 30, color: '#AA000000' })
+      .shadow({ radius: 30, color: '#33000000' })
     }
     .width('100%')
     .height('100%')
@@ -5212,12 +5245,19 @@ struct Index {
   @Builder
   MenuItem(icon: string, label: string, onTap: () => void) {
     Row({ space: 12 }) {
-      Text(icon).fontSize(14).fontColor('#D2482F').width(20).textAlign(TextAlign.Center)
-      Text(label).fontSize(13).fontColor('#D5D5DE').layoutWeight(1)
-      Text('›').fontSize(14).fontColor('#B0ABA0')
+      Stack({ alignContent: Alignment.Center }) {
+        Text(icon).fontSize(15).fontColor('#D2482F')
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(11)
+      .backgroundColor('#24D2482F')
+      Text(label).fontSize(13.5).fontColor('#17191D').layoutWeight(1)
+      Text('›').fontSize(15).fontColor('#C9C3B6')
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 14, bottom: 14 })
+    .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+    .margin({ left: 4, right: 4 })
     .onClick(() => {
       onTap();
     })
@@ -5319,7 +5359,7 @@ struct Index {
             .fontColor('#17191D')
             .fontSize(12)
             .height(38)
-            .backgroundColor('#1A1A22')
+            .backgroundColor('#0C17191D')
             .borderRadius(10)
             .layoutWeight(1)
             .onChange((v: string) => {
@@ -5357,7 +5397,7 @@ struct Index {
             .fontColor('#17191D')
             .fontSize(12)
             .height(38)
-            .backgroundColor('#1A1A22')
+            .backgroundColor('#0C17191D')
             .borderRadius(10)
             .layoutWeight(1)
             .onChange((v: string) => {
@@ -6275,7 +6315,7 @@ struct Index {
           .height(38)
           .textAlign(TextAlign.Center)
           .borderRadius(19)
-          .backgroundColor(this.renameText.trim().length > 0 ? '#B33A23' : '#22FFFFFF')
+          .backgroundColor(this.renameText.trim().length > 0 ? '#D2482F' : '#0C17191D')
           .onClick(() => {
             this.submitRename();
           })
@@ -6285,7 +6325,8 @@ struct Index {
     }
     .width('86%')
     .padding(18)
-    .backgroundColor('#16161E')
+    .backgroundColor('#FFFFFF')
+    .border({ width: 1, color: '#E5E0D6' })
     .borderRadius(20)
   }
 
