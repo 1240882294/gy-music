@@ -1,10 +1,18 @@
 {
-  "version": "0.10.89",
+  "version": "0.10.90",
   "channel": "stable",
-  "releasedAt": "2026-12-27T14:10:25Z",
-  "notes": "电脑端 0.10.89：修复点击更新后弹出「Windows 找不到 '\\'」报错与空 cmd 黑框，改为原始命令行启动安装程序并隐藏控制台窗口",
+  "releasedAt": "2026-12-28T11:42:05Z",
+  "notes": "安卓 0.10.90：检查更新直连发布清单（多源兜底），服务器未升级也能发现新版。电脑端 0.10.89、鸿蒙 0.10.84 保持。",
   "minVersion": "",
   "assets": [
+    {
+      "platform": "android",
+      "arch": "arm64-v8a",
+      "name": "gy-music-0.10.90.apk",
+      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.90/gy-music-0.10.90.apk",
+      "size": 13823535,
+      "sha256": "ec7c31a46a28f742d195d8658d084712f651ab625203ed8e178e3cba059ff993"
+    },
     {
       "platform": "windows",
       "arch": "x64",
@@ -12,6 +20,14 @@
       "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.89/GY-Music_0.10.89_x64-setup.exe",
       "size": 2256775,
       "sha256": "6e43a534aeec0ff626c72be6051a5e7d9b7e6bc78263f89454178f21b1091332"
+    },
+    {
+      "platform": "harmony",
+      "arch": "universal",
+      "name": "gy-music-0.10.84-harmony-unsigned.hap",
+      "url": "https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap",
+      "size": 679085,
+      "sha256": "db35947daf6ec2f4c59dedf619a9771a3cf64b872872364261ba14305f666fd3"
     }
   ]
 }
