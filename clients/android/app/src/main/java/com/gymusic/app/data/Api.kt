@@ -5,8 +5,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -60,6 +64,34 @@ class Api {
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * 查发布清单用的客户端：不带用户 token、短超时。
+     *
+     * 直连的是 jsDelivr / GitHub raw / 加速源这类公开地址，跟自家服务器没关系；
+     * 超时压到 4 秒，免得某个被墙的源把「检查更新」拖得转圈半天。
+     */
+    private val feedHttp = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    /** 直连发布清单的候选地址（国内优先走 CDN / 加速源，最后才是 GitHub 原站）。 */
+    private val feedUrls = listOf(
+        "https://cdn.jsdelivr.net/gh/1240882294/gy-music@main/latest.json",
+        "https://raw.githubusercontent.com/1240882294/gy-music/main/latest.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/1240882294/gy-music/main/latest.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/1240882294/gy-music/main/latest.json",
+        "https://gh-proxy.com/https://github.com/1240882294/gy-music/releases/latest/download/latest.json",
+        "https://ghfast.top/https://github.com/1240882294/gy-music/releases/latest/download/latest.json",
+        "https://github.com/1240882294/gy-music/releases/latest/download/latest.json",
+    )
+
+    /** 直连清单发现新版时，下载走这些加速源（服务端 version 不变时用来拼镜像地址）。 */
+    private val feedMirrors = listOf("https://gh-proxy.com", "https://ghfast.top")
+
+    private val feedVerRe = Regex("""(\d+\.\d+\.\d+)""")
 
     /**
      * 服务器前面套了反向代理认证（Lucky 网页认证、Nginx auth_request）时，
@@ -1225,9 +1257,49 @@ class Api {
      *
      * current 必须传客户端自己的 versionName：服务端要拿它和清单比，
      * 否则会把自己的版本当成客户端版本，永远回"已是最新"。
+     *
+     * 同时直连仓库根的 latest.json 兜底：自建服务器常常停在旧镜像，
+     * 它内置的平台版本表（platformLatest）比实际发布进度落后，
+     * 只问服务端就会出现「明明有新包却一直显示已是最新」。
+     * 两路都查，谁给出的版本更高就以谁为准。
      */
     suspend fun checkUpdate(current: String): UpdateInfo = withContext(Dispatchers.IO) {
-        val text = request("/api/v1/system/update/check?current=$current&platform=android")
+        var srv: UpdateInfo? = null
+        var srvErr = ""
+        try {
+            val text = request("/api/v1/system/update/check?current=$current&platform=android")
+            srv = parseUpdateInfo(text)
+        } catch (e: Exception) {
+            srvErr = e.message ?: "网络错误"
+            Logs.add("update", "服务端检查更新失败：$srvErr")
+        }
+        val direct = fetchDirectUpdate(current)
+        Store.lastCheckAt = System.currentTimeMillis()
+
+        // 直连清单只有版本确实更高时才用（或服务端那路挂了）
+        if (direct != null && (srv == null || !srv.hasUpdate || compareVersion(direct.latest, srv.latest) > 0)) {
+            return@withContext if (srv != null && srv.sources.isNotEmpty()) {
+                // 服务端下发的加速源也带上（各家镜像不同，多几条更稳）
+                direct.copy(sources = (direct.sources + srv.sources).distinct())
+            } else direct
+        }
+        if (srv != null) return@withContext srv
+        // 两路都失败：带回错误原因，界面里有本地安装包入口兜底
+        UpdateInfo(
+            current = current,
+            latest = "",
+            hasUpdate = false,
+            mandatory = false,
+            notes = "",
+            assets = emptyList(),
+            sources = emptyList(),
+            warning = "",
+            error = srvErr,
+        )
+    }
+
+    /** 解析服务端 /update/check 返回的 JSON。 */
+    private fun parseUpdateInfo(text: String): UpdateInfo {
         val o = JSONObject(text)
         val assets = mutableListOf<UpdateAsset>()
         o.optJSONArray("assets")?.let { arr ->
@@ -1249,8 +1321,7 @@ class Api {
         o.optJSONArray("sources")?.let { arr ->
             for (i in 0 until arr.length()) sources.add(arr.getString(i))
         }
-        Store.lastCheckAt = System.currentTimeMillis()
-        UpdateInfo(
+        return UpdateInfo(
             current = o.optString("current"),
             latest = o.optString("latest"),
             hasUpdate = o.optBoolean("hasUpdate"),
@@ -1261,6 +1332,94 @@ class Api {
             warning = o.optString("warning"),
             error = o.optString("error"),
         )
+    }
+
+    /**
+     * 并行请求各条直连源，取最先回来的有效结果。
+     *
+     * 某个源被墙或返回 HTML 都会很快失败，由下一个源顶上；
+     * 全部失败返回 null，不影响服务端那一路的判断。
+     */
+    private suspend fun fetchDirectUpdate(current: String): UpdateInfo? = coroutineScope {
+        val ch = Channel<UpdateInfo?>(Channel.UNLIMITED)
+        feedUrls.forEach { u ->
+            launch(Dispatchers.IO) {
+                val r = runCatching {
+                    val req = Request.Builder().url(u).header("Cache-Control", "no-cache").get().build()
+                    feedHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.trimStart().startsWith("{")) return@use null
+                        parseFeedUpdate(current, body)
+                    }
+                }.getOrNull()
+                ch.send(r)
+            }
+        }
+        var found: UpdateInfo? = null
+        var left = feedUrls.size
+        while (left > 0) {
+            val r = ch.receive()
+            left -= 1
+            if (r != null) {
+                found = r
+                break
+            }
+        }
+        coroutineContext.cancelChildren()
+        found
+    }
+
+    /** 从发布清单里抠出安卓那一项，版本比当前高才算有效。 */
+    private fun parseFeedUpdate(current: String, text: String): UpdateInfo? {
+        val o = JSONObject(text)
+        val arr = o.optJSONArray("assets") ?: return null
+        var hit: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val a = arr.getJSONObject(i)
+            if (a.optString("platform") == "android") {
+                hit = a
+                break
+            }
+        }
+        val a = hit ?: return null
+        val name = a.optString("name")
+        val url = a.optString("url")
+        val ver = feedVerRe.find(name)?.groupValues?.get(1)
+            ?: feedVerRe.find(url)?.groupValues?.get(1)
+            ?: return null
+        if (compareVersion(ver, current) <= 0) return null
+        val asset = UpdateAsset(
+            platform = "android",
+            arch = a.optString("arch").ifBlank { "arm64-v8a" },
+            name = name.ifBlank { "gy-music-$ver.apk" },
+            url = url,
+            size = a.optLong("size"),
+            sha256 = a.optString("sha256"),
+        )
+        return UpdateInfo(
+            current = current,
+            latest = ver,
+            hasUpdate = true,
+            mandatory = false,
+            notes = o.optString("notes"),
+            assets = listOf(asset),
+            sources = feedMirrors,
+            warning = "",
+            error = "",
+            direct = true,
+        )
+    }
+
+    /** 版本号逐段按数字比，段数不同时缺的补 0（0.10.4 与 0.10.40 不能按字符串比）。 */
+    private fun compareVersion(a: String, b: String): Int {
+        val pa = a.trim().removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
+        val pb = b.trim().removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val d = pa.getOrElse(i) { 0 } - pb.getOrElse(i) { 0 }
+            if (d != 0) return d
+        }
+        return 0
     }
 
     /** 版本更新历史。设置页用它渲染"更新内容"，失败时返回空表由本地兜底。 */

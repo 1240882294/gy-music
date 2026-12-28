@@ -56,6 +56,8 @@ data class UpdateInfo(
     /** 降级提示：版本号可用，但清单来自内置兜底而非外网 */
     val warning: String,
     val error: String,
+    /** true = 版本来自直连发布清单（服务端没跟上），下载时跳过服务端代理 */
+    val direct: Boolean = false,
 )
 
 /** 一条版本更新说明，来自服务端 changelog.json。 */

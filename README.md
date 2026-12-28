@@ -12,7 +12,7 @@
 
 | 端 | 文件 | 大小 | 安装方式 |
 |---|---|---|---|
-| Android | [`gy-music-0.10.83.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.83/gy-music-0.10.83.apk) | 13.2 MB | 直接安装，支持覆盖升级；App 内可自动更新 |
+| Android | [`gy-music-0.10.90.apk`](https://github.com/1240882294/gy-music/releases/download/v0.10.90/gy-music-0.10.90.apk) | 13 MB | 覆盖安装即可；App 内可检查更新 |
 | Windows | [`GY-Music_0.10.89_x64-setup.exe`](https://github.com/1240882294/gy-music/releases/download/v0.10.89/GY-Music_0.10.89_x64-setup.exe) | 2.2 MB | 双击安装，x64；App 内可自动更新 |
 | HarmonyOS | [`gy-music-0.10.84-harmony-unsigned.hap`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-0.10.84-harmony-unsigned.hap) | 663 KB | **未签名 HAP**，用自己的证书签完即可侧载 |
 | HarmonyOS 源码 | [`gy-music-harmony-src-0.10.84.zip`](https://github.com/1240882294/gy-music/releases/download/v0.10.84/gy-music-harmony-src-0.10.84.zip) | 180 KB | 完整 DevEco 工程，想自己构建时用 |
@@ -31,7 +31,7 @@
 ```
 ghcr.io/1240882294/gy-music-server:latest   # 最新发布，linux/amd64 + linux/arm64
 ghcr.io/1240882294/gy-music-admin:latest
-ghcr.io/1240882294/gy-music-server:0.10.89    # 也可以钉具体版本
+ghcr.io/1240882294/gy-music-server:0.10.90    # 也可以钉具体版本
 ```
 
 **关于签名**：
@@ -46,7 +46,7 @@ ghcr.io/1240882294/gy-music-server:0.10.89    # 也可以钉具体版本
 
 > 第一次装、或者装完打不开，直接看 **[docs/INSTALL.md](docs/INSTALL.md)**——从空机器到三端能播放的完整步骤，含验证命令和故障排查表。本节只讲关键配置。
 >
-> **0.10.89 更新说明**：修复电脑端点击更新后弹出「Windows 找不到 '\'」和空 cmd 黑框的问题（安装程序启动命令改用原始命令行并隐藏窗口）。0.10.88 及更早版本内置的启动逻辑有误，请先托盘右键「退出 GY Music」，再手动安装一次本包；从 0.10.89 起 App 内更新可正常拉起安装程序。本次只更新电脑端（0.10.89）与服务端（0.10.89），安卓保持 0.10.83、鸿蒙保持 0.10.84 不变。
+> **0.10.90 更新说明**：修复安卓端「检查更新一直显示已是最新」。安卓端现在会并行直连仓库的 latest.json（jsDelivr / GitHub raw / 加速源），即使服务器镜像还停在 0.10.80，也能发现新版并从加速源或 GitHub 下载。本次更新安卓端（0.10.90）与服务端（0.10.90）；电脑端保持 0.10.89、鸿蒙保持 0.10.84 不变。旧的安卓 0.10.80 内置逻辑还只问服务器，请先手动安装一次 `gy-music-0.10.90.apk`；或先把服务器升级到 0.10.90 后再在旧版里检查更新。
 
 ### 环境要求
 

@@ -253,8 +253,12 @@ fun SettingsScreen(
                 Updater.configure(Store.server, Store.token)
                 val urls = buildList {
                     // 顺序就是优先级：自家服务器（局域网）→ 加速源 → 官方
-                    add("${Store.server}/api/v1/system/update/download?platform=android&arch=${asset.arch}")
-                    add("${Store.server}/api/v1/system/update/apk?version=${target.latest}")
+                    // 直连清单发现的新版不走服务端：旧服务器的版本表还停在旧版，
+                    // 它的下载接口只会给旧包或 404，白白浪费一次尝试
+                    if (!target.direct) {
+                        add("${Store.server}/api/v1/system/update/download?platform=android&arch=${asset.arch}")
+                        add("${Store.server}/api/v1/system/update/apk?version=${target.latest}")
+                    }
                     if (asset.url.startsWith("http")) {
                         target.sources.forEach { src -> add(src.trimEnd('/') + "/" + asset.url) }
                         add(asset.url)
